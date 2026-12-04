@@ -22,6 +22,7 @@ from crossby.api import (
     TextOutput,
     UsageReport,
 )
+from tests.conftest import git
 
 from magoo import store
 from magoo.cli.review import _as_json
@@ -407,7 +408,10 @@ def test_quick_recipe_runs_every_phase_even_with_no_findings(
         if explicit_final_seat:
             assert request.backend.model == "gpt-6.2-sol"
             assert request.backend.effort is not None and request.backend.effort.value == "high"
-            assert request.workspace.instructions == "Check release assumptions."
+            assert isinstance(request.workspace, api.OwnedWorkspace)
+            assert (
+                request.workspace.path / request.workspace.layout.instructions
+            ).read_text().strip() == ("Check release assumptions.")
         return _ok_result(request, _final_challenge_payload(prompt))
 
     result = pipeline.execute_run(run_folder, ask=fake_ask, target=target, config=config)
@@ -432,6 +436,131 @@ def test_quick_recipe_runs_every_phase_even_with_no_findings(
     summary = json.loads(run_folder.report_json.read_text())["usage"]["tokens_by_tool"]
     assert summary["claude"]["output_tokens"] == 0
     assert summary["claude"]["total_tokens"] is None
+
+
+@pytest.mark.parametrize(
+    ("tool", "model"),
+    [
+        ("claude", "claude-sonnet-5.5"),
+        ("codex", "gpt-6.2-sol"),
+        ("cursor", "composer-2.5"),
+        ("grok", "grok-4.7"),
+        ("copilot", "gpt-6.2-sol"),
+        ("opencode", "anthropic/claude-opus-5.5"),
+        ("antigravity-cli", "gemini-4-argon"),
+    ],
+)
+def test_all_review_backends_use_owned_workspaces_and_the_pinned_tree(
+    tool: str, model: str, repo_with_branch: Path, magoo_home: Path, tmp_path: Path
+) -> None:
+    repo = repo_with_branch
+    hook_paths = (".cursor/hooks.json", ".agents/hooks.json")
+    git("switch", "feature", cwd=repo)
+    for hook_path in hook_paths:
+        hook = repo / hook_path
+        hook.parent.mkdir()
+        hook.write_text('{"hooks": {"preToolUse": [{"command": "true"}]}}', encoding="utf-8")
+    git("add", "--", *hook_paths, cwd=repo)
+    git("commit", "-qm", "Add checkout hook fixtures", cwd=repo)
+    git("switch", "main", cwd=repo)
+    target = branch_target.resolve(repo, "feature")
+    config = resolve_run_config(
+        repo_root=repo,
+        trusted_source=target.trusted_source,
+        recipe_ref="quick",
+        overrides={"tool": tool, "model": model, "effort": None},
+    )
+    preview_workspaces: list[Path] = []
+
+    def preflight(request: AskRequest) -> api.PreflightReport:
+        if request.readable_dirs:
+            assert isinstance(request.workspace, api.OwnedWorkspace)
+            assert request.readable_dirs == (repo.resolve(),)
+            assert all(not (request.workspace.path / item).exists() for item in hook_paths)
+            preview_workspaces.append(request.workspace.path)
+        else:
+            assert isinstance(request.workspace, api.ProjectWorkspace)
+        return _preflight(request)
+
+    plan, inputs = build_plan(
+        repo_root=repo, target=target, config=config, preflight=preflight, env={}, home=tmp_path
+    )
+    assert plan.repo_workspace == "owned"
+    assert not plan.refusals
+    assert len(preview_workspaces) == 4
+    assert all(not path.exists() for path in preview_workspaces)
+    run = pipeline.prepare_run(
+        repo_root=repo, target=target, config=config, plan=plan, inputs=inputs
+    )
+    assert store.read_json(run.plan)["repo_workspace"] == "owned"
+    worktree = run.worktree.resolve()
+    launch_paths: list[Path] = []
+
+    def ask(request: AskRequest, **_kwargs: object) -> AskResult:
+        prompt = request.prompt
+        if "blind baseline code review" in prompt:
+            assert not request.readable_dirs
+            assert isinstance(request.workspace, api.ProjectWorkspace)
+            return _ok_result(request, {"concerns": [], "no_concerns_reason": "None."})
+        assert isinstance(request.workspace, api.OwnedWorkspace)
+        launch = request.workspace.path
+        launch_paths.append(launch)
+        assert request.readable_dirs == (worktree,)
+        assert str(worktree) in prompt
+        assert not launch.is_relative_to(worktree)
+        assert RestrictionChannel.FILE_EDITS in request.require_blocked
+        assert RestrictionChannel.SHELL_WRITES in request.require_blocked
+        assert not request.allow_project_hooks
+        assert all((worktree / item).is_file() for item in hook_paths)
+        assert all(not (launch / item).exists() for item in hook_paths)
+        if tool == "antigravity-cli":
+            assert "native file reader with absolute paths" in prompt
+        if "Phases 2-4" in prompt:
+            return _ok_result(request, _reviewer_payload(list(LENSES), with_finding=False))
+        if "Phase 5 (Adversarial Challenge)" in prompt:
+            return _ok_result(request, _challenge_payload([]))
+        if "Phases 7-8" in prompt:
+            return _ok_result(request, _reconcile_payload(finding_ids=[], baseline_id=None))
+        assert "Final Challenge (Phase 9)" in prompt
+        return _ok_result(request, _final_challenge_payload(prompt))
+
+    result = pipeline.execute_run(run, ask=ask, target=target, config=config)
+    assert result.trustworthy, run.read_state()
+    assert len(set(launch_paths)) == 4
+    assert all(not path.exists() for path in launch_paths)
+
+
+def test_resume_rejects_a_legacy_workspace_plan_before_an_ask(
+    repo_with_branch: Path, magoo_home: Path, tmp_path: Path
+) -> None:
+    target = branch_target.resolve(repo_with_branch, "feature")
+    config = resolve_run_config(
+        repo_root=repo_with_branch,
+        trusted_source=target.trusted_source,
+        overrides={"tool": "claude"},
+    )
+    plan, inputs = build_plan(
+        repo_root=repo_with_branch,
+        target=target,
+        config=config,
+        preflight=_preflight,
+        env={},
+        home=tmp_path,
+    )
+    run = pipeline.prepare_run(
+        repo_root=repo_with_branch, target=target, config=config, plan=plan, inputs=inputs
+    )
+    legacy = plan.dump()
+    del legacy["repo_workspace"]
+    store.write_json(run.plan, legacy)
+
+    def unexpected_ask(_request: AskRequest, **_kwargs: object) -> AskResult:
+        pytest.fail("A legacy workspace plan reached a model turn")
+
+    with pytest.raises(RuntimeError, match="Preview and start a new review"):
+        pipeline.execute_run(run, ask=unexpected_ask, resume=True)
+    assert not run.events.exists()
+    assert not run.worktree.exists()
 
 
 def test_deep_recipe_parallel_lenses_and_resume_after_partial_failure(

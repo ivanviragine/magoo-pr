@@ -130,7 +130,6 @@ def test_prompts_include_untrusted_boundary_and_strict_instructions() -> None:
         diff_text="+x = 1",
         diff_file_path="/tmp/target.diff",
         worktree_path="/tmp/wt",
-        own_folder=False,
         context_items=["Never use eval"],
         instructions=["Check auth bypass"],
         seat_instructions=None,

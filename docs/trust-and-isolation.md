@@ -38,6 +38,19 @@ repository snapshots. [Configuration and recipes](configuration.md)
 
 ## Workspace and provider access
 
+Each repository-reading seat starts in a separate Magoo-owned directory and
+reads the pinned checkout through Crossby. Magoo provisions the seat's
+explicit recipe instructions, skills, and MCP servers there. Checkout hooks
+and project startup configuration stay outside the launch directory. Use
+personal CLI configuration for provider settings that would otherwise come
+from the checkout. Tool-native hook blocking still applies where Crossby
+verifies it. User-level hooks follow the tool's own restrictions.
+
+CLI and browser preview check this layout before approving a run. Plans
+saved before owned workspaces can still be opened and inspected. Starting
+or resuming an incomplete review with one of those plans requires a fresh
+preview and review.
+
 `--repo` takes the root of a sibling Git repository and pins its `HEAD`. Magoo
 exports committed Git blobs into a temporary read-only snapshot and supplies
 that path to Crossby through `readable_dirs`. Snapshots honor the committed

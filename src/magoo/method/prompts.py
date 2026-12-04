@@ -170,7 +170,6 @@ def reviewer_prompt(
     diff_text: str,
     diff_file_path: str,
     worktree_path: str,
-    own_folder: bool,
     context_items: Sequence[str],
     instructions: Sequence[str],
     seat_instructions: str | None,
@@ -183,13 +182,8 @@ def reviewer_prompt(
 ) -> str:
     """Phases 2-4 — comprehension pass, deep review through assigned lenses, draft candidates."""
     location_note = (
-        f"You answer from your own skill/persona folder. The disposable checkout of the "
-        f"repository under review is at `{worktree_path}` — open full files and trace callers "
-        "there."
-        if own_folder
-        else f"Your current working directory (`{worktree_path}`) is a disposable checkout of the "
-        "code under review. Read whole functions, callers, and callees here — never review "
-        "diff hunks in isolation."
+        f"Open files in the pinned checkout at `{worktree_path}` using absolute paths. "
+        "Read whole functions, callers, and callees to review the change in context."
     )
     release_note = (
         f"Release context (given): **{release_context}**."

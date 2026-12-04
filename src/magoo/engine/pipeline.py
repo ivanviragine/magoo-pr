@@ -24,6 +24,7 @@ from magoo.engine import receipts as rc
 from magoo.engine import routes
 from magoo.engine.plan import (
     Plan,
+    PlanError,
     PlanInputs,
     PlanSeat,
     capture_target_material,
@@ -36,9 +37,8 @@ from magoo.engine.runner import (
     StoppedError,
     TurnOutcome,
     TurnRunner,
-    cleanup_workspace,
-    provision_seat_workspace,
 )
+from magoo.engine.workspaces import review_directory
 from magoo.findings import evidence as ev
 from magoo.findings.models import (
     Disagreement,
@@ -195,6 +195,10 @@ def execute_run(
             if not isinstance(code, int):
                 code = exit_code_for(receipts_passed=True, outcome=saved_result)
             return SessionResult(run.id, code, run.path, plan, saved_receipts, outcome=saved_result)
+    if plan.repo_workspace != "owned":
+        raise PlanError(
+            "Preview and start a new review. This saved plan predates owned workspaces."
+        )
     inputs = PlanInputs.model_validate(store.read_json(run.inputs))
     meta = store.read_json(run.target_meta)
     repo_root = Path(plan.root)
@@ -337,8 +341,7 @@ def execute_run(
             reused = _try_reuse(kept_turns, "baseline", "baseline", BaselineOutput)
             if reused is not None and (not plan.require_baseline_isolation or reused.isolated):
                 return reused.parsed, reused
-            with tempfile.TemporaryDirectory(prefix="magoo-baseline-") as empty_dir:
-                empty_path = Path(empty_dir)
+            with review_directory(run.worktree) as empty_path:
                 diff_bytes = len(diff_text.encode("utf-8"))
                 diff_file_name: str | None = None
                 if diff_bytes > _MAX_INLINE_BASELINE_DIFF_BYTES:
@@ -370,50 +373,37 @@ def execute_run(
             reused = _try_reuse(kept_turns, "reviewer", seat.id, ReviewerOutput, _validate_reviewer)
             if reused is not None:
                 return seat.id, reused.parsed, reused
-            own_folder = run.participants / seat.id
-            workspace, owned = provision_seat_workspace(
-                seat,
-                worktree=run.worktree,
-                own_root=own_folder,
-                inputs=inputs,
+            prompt_text = prompts.reviewer_prompt(
+                seat_id=seat.id,
+                lenses=seat.lenses,
+                weighted=inputs.weight,
+                target_summary=target_summary,
+                intent=str(meta.get("intent") or ""),
+                diff_text=diff_text,
+                diff_file_path=str(diff_path),
+                worktree_path=str(run.worktree),
+                context_items=inputs.context,
+                instructions=inputs.user_instructions,
+                seat_instructions=inputs.instructions.get(seat.id),
+                related_snapshots=related_pairs,
+                omissions=omissions,
+                release_context=inputs.release_context,
+                search_commands=seat.search_commands,
+                files=_files_for(seat),
+                ci_block=ci_block,
             )
-            try:
-                read_dirs: list[Path] = [*related_dirs, *diff_dirs]
-                if owned:
-                    read_dirs.insert(0, run.worktree)
-                prompt_text = prompts.reviewer_prompt(
-                    seat_id=seat.id,
-                    lenses=seat.lenses,
-                    weighted=inputs.weight,
-                    target_summary=target_summary,
-                    intent=str(meta.get("intent") or ""),
-                    diff_text=diff_text,
-                    diff_file_path=str(diff_path),
-                    worktree_path=str(run.worktree),
-                    own_folder=owned,
-                    context_items=inputs.context,
-                    instructions=inputs.user_instructions,
-                    seat_instructions=inputs.instructions.get(seat.id),
-                    related_snapshots=related_pairs,
-                    omissions=omissions,
-                    release_context=inputs.release_context,
-                    search_commands=seat.search_commands,
-                    files=_files_for(seat),
-                    ci_block=ci_block,
-                )
 
-                out = runner.run_turn(
-                    seat=seat,
-                    phase="reviewer",
-                    prompt=prompt_text,
-                    workspace=workspace,
-                    model_cls=ReviewerOutput,
-                    validate_extra=_validate_reviewer,
-                    readable_dirs=read_dirs,
-                )
-                return seat.id, out.parsed, out
-            finally:
-                cleanup_workspace(workspace, owned)
+            out = runner.run_project_turn(
+                seat=seat,
+                phase="reviewer",
+                prompt=prompt_text,
+                worktree=run.worktree,
+                inputs=inputs,
+                model_cls=ReviewerOutput,
+                validate_extra=_validate_reviewer,
+                readable_dirs=[*related_dirs, *diff_dirs],
+            )
+            return seat.id, out.parsed, out
 
         diff_dirs: list[Path] = []
         diff_path = run.diff
@@ -827,7 +817,6 @@ def _run_quick_stage2(
             phase="quick_challenge",
             prompt=prompt_text,
             worktree=run.worktree,
-            own_root=run.participants / challenger_seat.id,
             inputs=inputs,
             model_cls=QuickChallengeClassifyOutput,
             validate_extra=validate_quick,
@@ -991,7 +980,6 @@ def _run_full_stages2_and_3(
                 phase="challenger",
                 prompt=prompt_text,
                 worktree=run.worktree,
-                own_root=run.participants / challenger_seat.id,
                 inputs=inputs,
                 model_cls=ChallengeOutput,
                 validate_extra=validate_challenge,
@@ -1096,7 +1084,6 @@ def _run_full_stages2_and_3(
             phase="synthesizer",
             prompt=prompt_text,
             worktree=run.worktree,
-            own_root=run.participants / synthesizer_seat.id,
             inputs=inputs,
             model_cls=ReconcileClassifyOutput,
             validate_extra=validate_synthesis,
@@ -1290,12 +1277,10 @@ def _run_final_challenge(
     ci_snapshot: CISnapshot | None = None,
     ci_block: str = "",
     worktree: Path | None = None,
-    own_root: Path | None = None,
     write_final_md: bool = True,
     final_md_out: list[str] | None = None,
 ) -> RunOutcome | None:
     active_worktree = worktree or run.worktree
-    active_own_root = own_root or (run.participants / "final-challenge")
     candidates = {
         finding.id: finding for finding in outcome.raw_findings if finding.status == "open"
     }
@@ -1409,7 +1394,6 @@ def _run_final_challenge(
             phase="final-challenge",
             prompt=prompt,
             worktree=active_worktree,
-            own_root=active_own_root,
             inputs=inputs,
             model_cls=FinalChallengeOutput,
             validate_extra=validate,
@@ -2007,7 +1991,6 @@ def run_discuss(
                 phase=f"dig:{finding.id}",
                 prompt=prompt_text,
                 worktree=wt_path,
-                own_root=Path(tmp_dir) / seat.id,
                 inputs=inputs,
                 model_cls=DigOutput,
                 readable_dirs=[Path(path) for _, path in related_pairs],
@@ -2252,7 +2235,6 @@ def apply_finding_revision(
                         ci_snapshot=ci_snapshot,
                         ci_block=ci_block,
                         worktree=wt_path,
-                        own_root=Path(tmp_dir) / "final-challenge",
                         write_final_md=False,
                         final_md_out=final_md_buf,
                     )

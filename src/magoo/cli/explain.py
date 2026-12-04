@@ -74,7 +74,6 @@ def explain(
                     diff_text="<target diff>",
                     diff_file_path="<run>/target.diff",
                     worktree_path="<worktree>",
-                    own_folder=bool(first.skills or first.mcp),
                     context_items=config.context,
                     instructions=config.instruction,
                     seat_instructions=first.instructions,

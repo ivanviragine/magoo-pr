@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import contextlib
 import json
-import shutil
 import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -19,7 +18,6 @@ from crossby.api import (
     AskStatus,
     CliBackend,
     EffortLevel,
-    MCPServerConfig,
     RestrictionChannel,
 )
 from pydantic import BaseModel, ValidationError
@@ -33,6 +31,7 @@ from magoo.engine.plan import (
     PlanSeat,
     review_restrictions,
 )
+from magoo.engine.workspaces import owned_seat_workspace
 from magoo.method.prompts import repair_prompt
 from magoo.method.schemas import JsonParseError, extract_json_object, strict_json_schema
 from magoo.review_events import EventType
@@ -86,69 +85,6 @@ def supports_response_schema(tool: str) -> bool:
         return tool in _DEFAULT_SCHEMA_TOOLS
 
 
-def provision_seat_workspace(
-    seat: PlanSeat,
-    *,
-    worktree: Path,
-    own_root: Path,
-    inputs: PlanInputs,
-) -> tuple[Any, bool]:
-    """Build either a ``ProjectWorkspace`` or an ``OwnedWorkspace`` for ``seat``."""
-    has_own = bool(seat.skills or seat.mcp)
-    if not has_own:
-        return (
-            api.ProjectWorkspace(
-                path=worktree,
-                instructions=inputs.instructions.get(seat.id),
-            ),
-            False,
-        )
-    skills_stage = own_root.parent / f".skills-{seat.id}"
-    shutil.rmtree(skills_stage, ignore_errors=True)
-    skill_dirs: list[Path] = []
-    executable_files: dict[Path, int] = {}
-    for name, files in inputs.skills.get(seat.id, {}).items():
-        for rel, resource in files.items():
-            relative_path = Path(name) / rel
-            dest = skills_stage / relative_path
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(
-                resource.encode("utf-8") if isinstance(resource, str) else resource.to_bytes()
-            )
-            if not isinstance(resource, str) and (execute_bits := resource.execute_bits & 0o111):
-                dest.chmod(dest.stat().st_mode | execute_bits)
-                executable_files[relative_path] = execute_bits
-        skill_dirs.append(skills_stage / name)
-
-    mcp_servers = {
-        name: MCPServerConfig(**entry) for name, entry in inputs.mcp_defs.get(seat.id, {}).items()
-    }
-    owned = api.provision(
-        api.OwnedWorkspaceSpec(
-            path=own_root,
-            tool=AIToolID(seat.tool),
-            instructions=inputs.instructions.get(seat.id),
-            skills=tuple(skill_dirs),
-            mcp_servers=mcp_servers,
-        )
-    )
-    # Crossby 0.63 copies skill contents with fixed file permissions.
-    try:
-        for relative_path, execute_bits in executable_files.items():
-            dest = owned.path / owned.layout.skills / relative_path
-            dest.chmod(dest.stat().st_mode | execute_bits)
-    except OSError:
-        cleanup_workspace(owned, True)
-        raise
-    return owned, True
-
-
-def cleanup_workspace(workspace: Any, owned: bool) -> None:
-    if owned:
-        with contextlib.suppress(api.WorkspaceError):
-            api.cleanup(workspace)
-
-
 class TurnRunner:
     """Executes structured-JSON turns via ``crossby.api.ask`` and journals every event."""
 
@@ -189,16 +125,19 @@ class TurnRunner:
         phase: str,
         prompt: str,
         worktree: Path,
-        own_root: Path,
         inputs: PlanInputs,
         model_cls: type[T],
         validate_extra: Callable[[T], list[str]] | None = None,
         readable_dirs: Sequence[Path] = (),
     ) -> TurnOutcome:
-        workspace, owned = provision_seat_workspace(
-            seat, worktree=worktree, own_root=own_root, inputs=inputs
-        )
-        try:
+        with owned_seat_workspace(
+            seat_id=seat.id, tool=AIToolID(seat.tool), checkout=worktree, inputs=inputs
+        ) as workspace:
+            if seat.tool in CANNOT_SEARCH_TOOLS and not seat.search_commands:
+                prompt = (
+                    "Use the native file reader with absolute paths for checkout files.\n\n"
+                    + prompt
+                )
             return self.run_turn(
                 seat=seat,
                 phase=phase,
@@ -206,10 +145,8 @@ class TurnRunner:
                 workspace=workspace,
                 model_cls=model_cls,
                 validate_extra=validate_extra,
-                readable_dirs=(worktree, *readable_dirs) if owned else readable_dirs,
+                readable_dirs=(worktree, *readable_dirs),
             )
-        finally:
-            cleanup_workspace(workspace, owned)
 
     def run_turn(
         self,

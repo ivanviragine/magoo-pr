@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import json
-import tempfile
 from collections.abc import Callable, Mapping
 from math import ceil
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from crossby import api
 from crossby.api import (
@@ -24,9 +24,9 @@ from pydantic import BaseModel, ConfigDict, Field, model_serializer
 
 from magoo import store
 from magoo.engine import catalog, routes
+from magoo.engine.workspaces import owned_seat_workspace, review_directory
 from magoo.findings.evidence import FindingError, load_completed_outcome
 from magoo.git.trusted import TrustedTree, TrustedTreeError, normalize_tree_path
-from magoo.method.prompts import MAX_INLINE_DIFF_BYTES
 from magoo.recipes.models import PostMode, ResolvedRunConfig, Rigor, Seat
 from magoo.targets.base import ReviewTarget, TrustedSource
 from magoo.targets.ci import CIStatus
@@ -62,6 +62,7 @@ class PlanSeat(_Model):
     family: str | None = None
     companies: list[str] = Field(default_factory=list)
     route_source: str | None = None
+    route_notice: str | None = None
     version: str | None = None
     restrictions: dict[str, str] = Field(default_factory=dict)
     search_commands: bool = False
@@ -90,6 +91,7 @@ class Plan(_Model):
     root: str
     recipe: str
     recipe_source: str
+    repo_workspace: Literal["owned"] | None = None
     combine_challenge_and_classify: bool = False
     challenger_rigor: Rigor | None = None
     target: PlanTargetSummary
@@ -347,7 +349,7 @@ def _preflight_seat(
     env: Mapping[str, str] | None,
     home: Path | None,
     refusals: list[str],
-    has_extra_repos: bool,
+    inputs: PlanInputs,
     require_baseline_isolation: bool = False,
 ) -> PlanSeat:
     tool_str = seat.tool or "claude"
@@ -375,12 +377,20 @@ def _preflight_seat(
     family: str | None = None
     companies: list[str] = []
     route_source: str | None = None
+    route_notice: str | None = None
     try:
-        launch_project = None if stage == "baseline" or seat.skills or seat.mcp else root
-        found_route = routes.route(tool_id, seat.model, project=launch_project, env=env, home=home)
+        found_route = routes.route(tool_id, seat.model, project=None, env=env, home=home)
         family = found_route.family
         companies = list(found_route.companies)
         route_source = found_route.source
+        if stage != "baseline" and not (seat.skills or seat.mcp):
+            with contextlib.suppress(routes.RouteError):
+                project_route = routes.route(tool_id, seat.model, project=root, env=env, home=home)
+                if set(project_route.companies) != set(companies):
+                    previous = ", ".join(
+                        routes.display(company) for company in project_route.companies
+                    )
+                    route_notice = f"Local project settings would route through {previous}."
     except routes.RouteError as exc:
         refusals.append(f"{seat_id}: route cannot be determined: {exc}")
 
@@ -398,20 +408,30 @@ def _preflight_seat(
                 raise ValueError(
                     f"Model {seat.model!r} cannot preserve effort={seat.effort!r}. {guidance}"
                 )
-        with tempfile.TemporaryDirectory(prefix="magoo-preflight-") as scratch:
+        with contextlib.ExitStack() as stack:
+            workspace: api.Workspace
+            readable_dirs: tuple[Path, ...] = ()
+            if stage == "baseline":
+                workspace = api.ProjectWorkspace(path=stack.enter_context(review_directory(root)))
+            else:
+                workspace = stack.enter_context(
+                    owned_seat_workspace(
+                        seat_id=seat_id, tool=tool_id, checkout=root, inputs=inputs
+                    )
+                )
+                readable_dirs = (root.resolve(),)
             probe = AskRequest(
                 backend=CliBackend(tool=tool_id, model=seat.model, effort=effort_enum),
                 prompt="preflight",
-                workspace=api.ProjectWorkspace(path=Path(scratch)),
+                workspace=workspace,
                 timeout_seconds=timeout,
                 require_blocked=review_restrictions(
                     tool_id,
                     baseline=stage == "baseline",
                     require_baseline_isolation=require_baseline_isolation,
+                    project=workspace.path,
                 ),
-                readable_dirs=(root.resolve(),)
-                if (has_extra_repos and stage != "baseline")
-                else (),
+                readable_dirs=readable_dirs,
                 allow_search_commands=seat.search_commands,
             )
             report = preflight(probe)
@@ -441,7 +461,7 @@ def _preflight_seat(
                 f"{seat_id}: {tool_id.value} did not report verified outside-workspace read "
                 "isolation (required by baseline isolation policy)."
             )
-    except (api.AskError, ValueError) as exc:
+    except (api.AskError, api.WorkspaceError, OSError, ValueError) as exc:
         refusals.append(f"{seat_id}: {tool_id.value} cannot run this seat: {exc}")
 
     return PlanSeat(
@@ -455,6 +475,7 @@ def _preflight_seat(
         family=family,
         companies=companies,
         route_source=route_source,
+        route_notice=route_notice,
         version=version,
         restrictions=dict(sorted(restrictions.items())),
         search_commands=seat.search_commands,
@@ -566,8 +587,7 @@ def build_plan(
                 env=env,
                 home=home,
                 refusals=refusals,
-                has_extra_repos=bool(config.extra_repos or seat.skills or seat.mcp)
-                or len(diff_bytes) > MAX_INLINE_DIFF_BYTES,
+                inputs=inputs,
                 require_baseline_isolation=config.require_baseline_isolation,
             )
         )
@@ -628,6 +648,7 @@ def build_plan(
         root=str(repo_root.resolve()),
         recipe=config.recipe_name,
         recipe_source=config.recipe_source,
+        repo_workspace="owned",
         combine_challenge_and_classify=recipe.combine_challenge_and_classify,
         challenger_rigor=recipe.challenger.rigor,
         target=target_summary,
@@ -722,6 +743,11 @@ def render_plan(plan: Plan) -> str:
         lines.append(f"Challenger rigor: {plan.challenger_rigor}")
     companies = ", ".join(routes.display(c) for c in plan.companies) or "none"
     lines.append(f"Companies on route: {companies}")
+    if plan.repo_workspace == "owned":
+        lines.append(
+            "Review workspace: Magoo-owned launch folders with read access to the pinned checkout."
+        )
+        lines.append("Checkout hooks and project settings are outside the launch folder.")
     if plan.require_baseline_isolation:
         lines.append("Baseline read isolation: required (reads outside workspace must be enforced)")
     timeout_mode = " automatic" if plan.auto_turn_timeout else ""
@@ -743,6 +769,8 @@ def render_plan(plan: Plan) -> str:
         stage = "Phase 9" if seat.stage == "final-challenge" else seat.stage
         lines.append(f"  - {seat.id} [{stage}]: {seat.tool} / {model}{effort}{ver}{lens_info}")
         details = [routes.display(company) for company in seat.companies]
+        if seat.route_notice:
+            details.append(seat.route_notice)
         if seat.model_source:
             details.append(f"model source: {seat.model_source}")
         if seat.id in plan.provider_overrides:

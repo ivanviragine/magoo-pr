@@ -193,8 +193,8 @@ def test_pipeline_passes_related_snapshot_via_read_only_readable_dirs(
         if "blind baseline code review" in request.prompt:
             assert not request.readable_dirs
             return _reply(request, {"concerns": [], "no_concerns_reason": "Unchanged contract."})
-        assert len(request.readable_dirs) == 1
-        snap = request.readable_dirs[0]
+        checkout, snap = request.readable_dirs
+        assert (checkout / "app.py").is_file()
         captured.append(snap)
         assert snap != sibling.resolve()
         assert (snap / "contract.txt").read_text() == "version one\n"
@@ -276,8 +276,8 @@ def test_pipeline_passes_related_snapshot_via_read_only_readable_dirs(
     git("commit", "-qm", "advance the live related repository", cwd=sibling)
 
     def fake_dig(request: AskRequest, **_kwargs: object) -> AskResult:
-        assert len(request.readable_dirs) == 1
-        snap = request.readable_dirs[0]
+        checkout, snap = request.readable_dirs
+        assert (checkout / "app.py").is_file()
         assert snap != captured[0] and snap != sibling.resolve()
         assert str(snap) in request.prompt
         assert (snap / "contract.txt").read_text() == "version one\n"

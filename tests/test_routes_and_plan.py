@@ -24,7 +24,7 @@ from magoo import store
 from magoo.cli.main import app
 from magoo.engine import pipeline, routes
 from magoo.engine import plan as plan_mod
-from magoo.engine.runner import cleanup_workspace, provision_seat_workspace
+from magoo.engine.workspaces import owned_seat_workspace
 from magoo.recipes.loader import resolve_run_config
 from magoo.targets import branch as branch_target
 from magoo.targets import local as local_target
@@ -577,17 +577,44 @@ def test_skill_resources_preserve_bytes_and_execute_bits_in_the_provisioned_work
         home=tmp_path,
     )
     saved = plan_mod.PlanInputs.model_validate_json(inputs.model_dump_json())
-    workspace, owned = provision_seat_workspace(
-        plan.seat("challenger"), worktree=repo, own_root=tmp_path / "seat", inputs=saved
-    )
-    try:
+    assert not plan.refusals
+    with owned_seat_workspace(
+        seat_id="challenger", checkout=repo, tool=AIToolID.CLAUDE, inputs=saved
+    ) as workspace:
         installed = workspace.path / workspace.layout.skills / "focus"
         assert (installed / "assets/diagram.png").read_bytes() == original
         assert (installed / "check.sh").stat().st_mode & 0o111 == 0o111
         assert (installed / "assets/diagram.png").stat().st_mode & 0o111 == 0
-    finally:
-        cleanup_workspace(workspace, owned)
     assert not workspace.path.exists()
+
+
+def test_owned_workspace_plan_reports_project_route_change(
+    repo_with_branch: Path, magoo_home: Path, tmp_path: Path
+) -> None:
+    project = repo_with_branch / ".claude"
+    project.mkdir()
+    (project / "settings.json").write_text(
+        '{"env": {"CLAUDE_CODE_USE_BEDROCK": "1"}}', encoding="utf-8"
+    )
+    target = branch_target.resolve(repo_with_branch, "feature")
+    config = resolve_run_config(
+        repo_root=repo_with_branch,
+        trusted_source=target.trusted_source,
+        overrides={"tool": "claude"},
+    )
+    plan, _ = plan_mod.build_plan(
+        repo_root=repo_with_branch,
+        target=target,
+        config=config,
+        preflight=fake_preflight,
+        env={},
+        home=tmp_path,
+    )
+    assert not plan.refusals
+    assert plan.companies == ["anthropic"]
+    assert "Local project settings would route through Amazon, Anthropic" in plan_mod.render_plan(
+        plan
+    )
 
 
 def test_cli_check_records_shown_plan_and_outputs_json(
