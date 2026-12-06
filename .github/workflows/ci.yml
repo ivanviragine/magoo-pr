@@ -12,7 +12,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   lint:
@@ -81,6 +81,23 @@ jobs:
       - name: Install locked dependencies
         run: uv sync --all-extras --locked --python 3.13
       - name: Check release metadata
-        run: uv run --no-sync --python 3.13 python scripts/release_preflight.py
+        run: python3 scripts/release.py check
       - name: Build and smoke-test distributions
         run: ./scripts/check-package.sh
+
+  release-contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the engine bundled in the pinned Release Please action
+        run: >-
+          npm install --prefix "$RUNNER_TEMP/release-engine" --ignore-scripts
+          --no-audit --no-fund release-please@17.6.0
+      - name: Exercise actual version, lockfile and explicit override paths
+        env:
+          RELEASE_PLEASE_MODULE: ${{ runner.temp }}/release-engine/node_modules/release-please
+        run: node scripts/check-release-config.cjs
+      - name: Check release metadata before dependency synchronization
+        run: python3 scripts/release.py check

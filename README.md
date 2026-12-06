@@ -165,4 +165,8 @@ the tool's accounting semantics. `report.json` includes these values under
 Run the tests, Ruff, mypy, and package checks before opening a PR.
 [Contribution guide](https://github.com/ivanviragine/magoo-pr/blob/main/CONTRIBUTING.md)
 
+Release preparation keeps one reviewed release PR. Merging it approves automatic
+verified PyPI publication and GitHub release notes. See the
+[release guide](https://github.com/ivanviragine/magoo-pr/blob/main/docs/releases.md).
+
 Magoo is MIT licensed.

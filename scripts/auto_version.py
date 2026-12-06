@@ -295,6 +295,14 @@ def bootstrap_initial_release(*, dry_run: bool, push: bool) -> None:
 
 def main() -> int:
     """Bump, commit, tag, and optionally push a release."""
+    if (ROOT / "release-please-config.json").exists():
+        print(
+            "Releases are prepared in reviewed PRs by Prepare Release. "
+            "This legacy script no longer edits managed versions or tags; "
+            "see docs/releases.md.",
+            file=sys.stderr,
+        )
+        return 2
     args = sys.argv[1:]
     if args == ["--bump-since-tag"]:
         print(bump_since_last_tag() or "")

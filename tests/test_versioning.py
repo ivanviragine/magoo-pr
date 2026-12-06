@@ -19,6 +19,12 @@ versioning = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(versioning)
 
 
+@pytest.fixture(autouse=True)
+def unmanaged_legacy_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Exercise legacy standalone helpers outside the managed repository."""
+    monkeypatch.setattr(versioning, "ROOT", tmp_path)
+
+
 @pytest.mark.parametrize(
     ("bump", "expected"),
     [("patch", "1.2.4"), ("minor", "1.3.0"), ("major", "2.0.0")],
@@ -353,3 +359,15 @@ def test_bootstrap_pushes_only_the_new_tag_when_explicitly_requested(
 
     assert versioning.main() == 0
     assert commands[-1] == ("push", "origin", "refs/tags/v0.1.0")
+
+
+@pytest.mark.parametrize("argument", ["patch", "bootstrap", "--bump-since-tag"])
+def test_managed_repository_refuses_legacy_version_mutation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, argument: str
+) -> None:
+    (tmp_path / "release-please-config.json").write_text("{}")
+    monkeypatch.setattr(versioning.sys, "argv", ["auto_version.py", argument])
+    monkeypatch.setattr(
+        versioning, "run", lambda *args: pytest.fail("Legacy release must not run Git")
+    )
+    assert versioning.main() == 2

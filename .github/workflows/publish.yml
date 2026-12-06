@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing release tag (vMAJOR.MINOR.PATCH)
+        description: Existing vMAJOR.MINOR.PATCH tag; dispatch this workflow at that tag ref
         required: true
         type: string
 
@@ -18,16 +18,12 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  publish:
+  build:
     runs-on: ubuntu-latest
-    environment: pypi
     outputs:
       tag: ${{ steps.tag.outputs.value }}
-    permissions:
-      contents: read
-      id-token: write
     steps:
-      - name: Resolve the triggering tag
+      - name: Validate the triggering tag ref
         id: tag
         env:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
@@ -36,37 +32,85 @@ jobs:
             echo "Release tag must be exactly vMAJOR.MINOR.PATCH." >&2
             exit 1
           fi
+          if [[ "$GITHUB_REF" != "refs/tags/$RELEASE_TAG" ]]; then
+            echo "Dispatch the workflow at the matching tag ref." >&2
+            exit 1
+          fi
           echo "value=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: refs/tags/${{ steps.tag.outputs.value }}
           fetch-depth: 0
+      - name: Fetch the reviewed main branch explicitly
+        run: git fetch --no-tags origin refs/heads/main:refs/remotes/origin/main
       - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
         with:
           version: "latest"
-      - name: Set up Python
-        run: uv python install 3.13
-      - name: Install locked dependencies
+          enable-cache: false
+      - name: Check versions, changelog, tag identity and main ancestry
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.tag.outputs.value }}
+        run: python3 scripts/release.py check --tag "$RELEASE_TAG"
+      - name: Install locked development dependencies
         run: uv sync --all-extras --locked --python 3.13
-      - name: Validate tagged release metadata
-        run: >-
-          uv run --no-sync --python 3.13 python scripts/release_preflight.py
-          --tag "${{ steps.tag.outputs.value }}"
-      - name: Run the full quality gate for the tagged commit
+      - name: Run the release quality gate
         run: ./scripts/check-all.sh
-      - name: Build and smoke-test tagged distributions
+      - name: Build once and clean-install wheel and source archive
         run: ./scripts/check-package.sh --out-dir dist
-      - name: Publish to PyPI via Trusted Publishing
-        uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # release/v1
+      - name: Reject conflicting existing PyPI artifacts
+        run: python3 scripts/release.py registry --dist-dir dist
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: distributions
+          path: dist/
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: distributions
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           packages-dir: dist/
+          # The build job rejects different bytes for existing filenames.
           skip-existing: true
 
+  verify:
+    needs: [build, publish]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: refs/tags/${{ needs.build.outputs.tag }}
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          version: "latest"
+          enable-cache: false
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: distributions
+          path: dist/
+      - name: Verify public PyPI artifact hashes
+        run: python3 scripts/release.py registry --dist-dir dist --require-all
+      - name: Clean-install the public release
+        run: python3 scripts/check_package.py --published
+
   release-notes:
-    needs: publish
+    needs: [build, verify]
     permissions:
       contents: write
     uses: ./.github/workflows/release.yml
     with:
-      tag: ${{ needs.publish.outputs.tag }}
+      tag: ${{ needs.build.outputs.tag }}

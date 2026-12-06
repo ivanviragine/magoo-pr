@@ -36,6 +36,11 @@ _BROWSER_RESOURCES = (
 )
 
 
+def required_runtime_files() -> tuple[str, ...]:
+    """Return the skill and browser assets required in every installation."""
+    return (*required_skill_files(), *_BROWSER_RESOURCES)
+
+
 def _single_distribution(dist_dir: Path, suffix: str) -> Path:
     candidates = sorted(dist_dir.glob(f"*{suffix}"))
     if len(candidates) != 1:
@@ -146,7 +151,7 @@ for relative_path in json.loads(sys.argv[1]):
 def check_distribution(dist_dir: Path, installed_python: Path) -> str:
     """Run every artifact and installed-wheel assertion, returning the checked version."""
     version = check_versions()
-    resources = (*required_skill_files(), *_BROWSER_RESOURCES)
+    resources = required_runtime_files()
     inspect_wheel(_single_distribution(dist_dir, ".whl"), version=version, required_files=resources)
     inspect_sdist(_single_distribution(dist_dir, ".tar.gz"), required_files=resources)
     smoke_test_install(installed_python, version=version, required_files=resources)

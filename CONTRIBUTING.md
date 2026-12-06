@@ -28,9 +28,10 @@ basic file checks, and mypy before a commit.
 
 ## Pull requests
 
-Use Conventional Commit titles. `feat:` and `update:` imply a minor release;
-`fix:`, `docs:`, `refactor:`, `chore:`, `test:`, `ci:`, and similar maintenance
-types imply a patch release; a `!` after the type denotes a major release.
+Use Conventional Commit titles: `fix:` produces a patch release, `feat:` a
+minor release, and `!` or a `BREAKING CHANGE:` footer a major release, including
+below 1.0. Documentation, tests and maintenance can accumulate until the next
+release-worthy change.
 
 Keep the CLI layer thin: command modules parse Typer input and delegate to
 targets, session orchestration, delivery, or reporting modules. Preserve the
@@ -41,53 +42,13 @@ related repository must never reach an adapter as a writable trusted directory.
 
 ## Releases
 
-The first public release uses a manually pushed tag. Later releases can use
-Conventional Commit automation. Create release tags from a verified `main`
-checkout.
+Normal main merges maintain one pending release PR. Review its changelog and
+version changes, wait for required CI and review to be clear, then merge it to
+approve shipping. The dedicated release App tags that exact merge; the publisher
+tests and clean-installs both distributions, uploads via PyPI Trusted Publishing,
+verifies public hashes and a fresh installation, then publishes GitHub notes.
 
-### Cut a release
-
-Release automation is opt-in. For a manual release, run
-`uv run python scripts/auto_version.py patch` without `--push` on a release
-branch. Choose `minor` for a compatible feature and record compatibility
-changes in the release notes. The script creates a local tag. Push just the
-branch with `git push --no-follow-tags -u origin HEAD` and review it in a PR.
-
-After the PR merges and required CI succeeds, check out the exact merged
-commit. Verify the version with
-`uv run python scripts/release_preflight.py --tag vX.Y.Z` and confirm that
-`git ls-remote origin refs/tags/vX.Y.Z` returns no ref. Update the
-unpublished local tag on the verified merged commit, then push just that tag.
-
-```bash
-git tag -a -f vX.Y.Z -m "Magoo PR vX.Y.Z"
-git push origin refs/tags/vX.Y.Z
-```
-
-For a published version that needs correction, cut a new version.
-
-`publish.yml` checks the tagged source, runs the quality gate, smoke-tests
-the distributions, and uploads with PyPI Trusted Publishing. It creates
-GitHub release notes after the upload. PyPI holds the distributions. The
-publisher is `ivanviragine/magoo-pr`, `publish.yml`, environment `pypi`,
-restricted to version tags.
-
-```bash
-uv tool run --from magoo-pr==X.Y.Z magoo --version
-```
-
-To opt into automatic Conventional Commit releases, install a GitHub App with
-repository Contents write and Pull requests read. Configure the release App
-secrets, set `RELEASE_AUTOMATION_ENABLED` to `true`, and grant only that app
-an exception to the main-branch rule for its version commit. The workflow
-derives the bump from merged PRs and pushes the version commit and tag
-atomically.
-
-### Recovery
-
-| Situation | Operator action |
-| --- | --- |
-| PyPI name unavailable | Stop before tagging and make the distribution-name decision explicitly; preserve the `magoo` import and command unless that decision changes them. |
-| Trusted Publisher/OIDC fails | Compare the pending publisher owner, repository, workflow, and environment to the checklist; correct external configuration, then rerun the same immutable tag workflow. |
-| Tag or release already exists | Do not replace it. Inspect its commit and workflow runs; the release workflow keeps an existing release and PyPI publishing uses safe duplicate handling. |
-| PyPI upload succeeded but GitHub Release is missing | Rerun the failed release-notes job in the same publishing run; it reuses the validated tag. Never rebuild a different commit for the same version. |
+The registered publisher stays `ivanviragine/magoo-pr`, `publish.yml`, environment
+`pypi`, restricted to version tags. Local manual version/tag scripts and the old
+opt-in per-merge bump workflow are retired. Follow [Releases](docs/releases.md)
+for App setup, strict SemVer, version overrides, cost controls and recovery.
