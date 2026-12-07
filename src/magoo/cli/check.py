@@ -88,6 +88,8 @@ def _check_target(
         )
 
         data = plan.dump()
+        if plan.capacity_options:
+            data["capacity_options"] = plan.capacity_options
         data["run_command"] = run_command
 
         if plan.refusals:

@@ -14,6 +14,13 @@ from pathlib import Path
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def shared_usage_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    state = str(tmp_path / "shared-usage")
+    monkeypatch.setenv("XDG_STATE_HOME", state)
+    monkeypatch.setenv("LOCALAPPDATA", state)
+
+
 def git(*args: str, cwd: Path) -> str:
     """Run git in *cwd* and return stdout, raising on failure."""
     proc = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=True)

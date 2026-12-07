@@ -236,6 +236,7 @@ class ResolvedRunConfig(BaseModel):
     instruction: list[str] = Field(default_factory=list)
     weight: list[str] = Field(default_factory=list)
     scoped_lenses: list[str] = Field(default_factory=list)
+    capacity_candidates: tuple[str, ...] = ()
     context: list[str] = Field(default_factory=list)
     extra_repos: list[RelatedRepository] = Field(default_factory=list)
     release_context: ReleaseContext | None = None

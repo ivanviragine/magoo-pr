@@ -82,6 +82,7 @@ from magoo.sandbox import related as related_snapshots
 from magoo.sandbox.worktree import Sandbox, create_detached_worktree, write_untracked_snapshot
 from magoo.targets.base import ReviewTarget, UntrackedSnapshot
 from magoo.targets.ci import CISnapshot, verify_ci_evidence
+from magoo.usage import finished_attempts, recorded_usage
 
 log = structlog.get_logger(__name__)
 
@@ -215,6 +216,8 @@ def execute_run(
         turn_timeout=plan.turn_timeout,
         initial_turn_counter=max_turn_num,
         on_progress=on_progress,
+        project=repo_root,
+        diff_lines=len(diff_text.splitlines()),
     )
 
     def _progress(msg: str) -> None:
@@ -1959,6 +1962,7 @@ def run_discuss(
         cancel=threading.Event(),
         turn_timeout=min(plan.turn_timeout, 300.0),
         initial_turn_counter=max_turn,
+        project=repo_root,
     )
 
     with tempfile.TemporaryDirectory(prefix="magoo-dig-") as tmp_dir:
@@ -2185,6 +2189,7 @@ def apply_finding_revision(
                 cancel=threading.Event(),
                 turn_timeout=min(plan.turn_timeout, 300.0),
                 initial_turn_counter=max_turn,
+                project=repo_root,
             )
             final_seat = plan.final_challenge_seat()
             target_summary = (
@@ -2517,26 +2522,27 @@ def session_usage_summary(run: store.RunFolder) -> dict[str, Any]:
     cost_tools: set[str] = set()
     families: list[str] = []
     tokens: dict[str, dict[str, Any]] = {}
-    for event in store.read_events(run.events):
-        if event.type is EventType.TURN_FINISHED and event.data.get("status") != "refused":
-            count += 1
-            seconds += float(event.data.get("duration_seconds") or 0.0)
-            usage = event.data.get("usage") or {}
-            prov = event.data.get("provenance") or {}
-            tool = prov.get("tool") or "unknown"
-            group = tokens.setdefault(tool, {"turns": 0, "reported_turns": {}})
-            group["turns"] += 1
-            for field in ("input_tokens", "output_tokens", "cached_tokens", "total_tokens"):
-                value = usage.get(field)
-                group.setdefault(field, None)
-                if value is not None:
-                    group[field] = (group[field] or 0) + value
-                    group["reported_turns"][field] = group["reported_turns"].get(field, 0) + 1
-            if usage.get("reported_cost_usd") is not None:
-                cost += float(usage["reported_cost_usd"])
-                if prov.get("tool"):
-                    cost_tools.add(str(prov["tool"]))
-        elif event.type is EventType.MESSAGE_COMMITTED:
+    events = store.read_events(run.events)
+    for event in finished_attempts(events):
+        count += 1
+        seconds += float(event.data.get("duration_seconds") or 0.0)
+        usage = recorded_usage(event)
+        prov = event.data.get("provenance") or {}
+        tool = prov.get("tool") or "unknown"
+        group = tokens.setdefault(tool, {"turns": 0, "reported_turns": {}})
+        group["turns"] += 1
+        for field in ("input_tokens", "output_tokens", "cached_tokens", "total_tokens"):
+            value = usage.get(field)
+            group.setdefault(field, None)
+            if value is not None:
+                group[field] = (group[field] or 0) + value
+                group["reported_turns"][field] = group["reported_turns"].get(field, 0) + 1
+        if usage.get("reported_cost_usd") is not None:
+            cost += float(usage["reported_cost_usd"])
+            if prov.get("tool"):
+                cost_tools.add(str(prov["tool"]))
+    for event in events:
+        if event.type is EventType.MESSAGE_COMMITTED:
             fam = event.data.get("family")
             if fam and fam not in families:
                 families.append(str(fam))
