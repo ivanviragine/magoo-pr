@@ -1,0 +1,135 @@
+"""Review journal statistics and Crossby history integration."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+from crossby import api
+from tests.conftest import git
+from typer.testing import CliRunner
+
+from magoo import store
+from magoo.cli.main import app
+from magoo.review_events import EventType
+from magoo.usage import record_provider_attempt
+
+
+def _journal(project: Path) -> store.RunFolder:
+    run = store.create_run(project)
+    store.write_json(
+        run.plan,
+        {
+            "root": str(project),
+            "seats": [{"id": "reviewer", "tool": "grok", "model": "composer-2.5", "effort": None}],
+        },
+    )
+    return run
+
+
+def test_stats_group_worktrees_and_preserve_coverage(
+    repo: Path, magoo_home: Path, tmp_path: Path
+) -> None:
+    linked = tmp_path / "linked"
+    other = tmp_path / "separate"
+    git("worktree", "add", "--detach", str(linked), cwd=repo)
+    git("clone", str(repo), str(other), cwd=tmp_path)
+    first, second, third = (_journal(root) for root in (repo, linked, other))
+    for run in (first, second, third):
+        log = store.EventLog(run.events, str(run.id))
+        log.emit(
+            EventType.TURN_FINISHED,
+            turn="retry",
+            phase="reviewer",
+            participant="reviewer",
+            status="failed",
+            duration_seconds=1.5,
+            usage={"input_tokens": 0, "reported_cost_usd": 0},
+        )
+        log.emit(
+            EventType.TURN_FINISHED,
+            turn="retry",
+            phase="reviewer",
+            participant="reviewer",
+            status="succeeded",
+            duration_seconds=0.5,
+            usage={"scope": "session", "input_tokens": 9989},
+        )
+    duplicate = store.read_events(first.events)[0]
+    with first.events.open("a", encoding="utf-8") as handle:
+        handle.write(duplicate.model_dump_json() + "\n")
+    result = CliRunner().invoke(app, ["stats", "--project", str(linked), "--json"])
+    assert result.exit_code == 0, result.output
+    [group] = json.loads(result.stdout)["groups"]
+    assert group["project"] == str(repo.resolve())
+    assert group["attempts"] == 4
+    assert group["seconds"] == 4
+    assert group["totals"]["input_tokens"] == 0
+    assert group["totals"]["output_tokens"] is None
+    assert group["reported_attempts"]["input_tokens"] == 2
+    assert group["reported_attempts"]["reported_cost_usd"] == 2
+
+
+def test_stats_use_legacy_naive_start_time_as_utc(repo: Path, magoo_home: Path) -> None:
+    run = _journal(repo)
+    log = store.EventLog(run.events, str(run.id))
+    started = log.emit(EventType.TURN_STARTED, turn="t1")
+    finished = log.emit(
+        EventType.TURN_FINISHED, turn="t1", participant="reviewer", status="succeeded"
+    )
+    run.events.write_text(
+        started.model_copy(update={"ts": datetime(2026, 12, 1, 23, 59)}).model_dump_json()
+        + "\n"
+        + finished.model_copy(
+            update={"ts": datetime(2026, 12, 2, 0, 1, tzinfo=UTC)}
+        ).model_dump_json()
+        + "\n"
+    )
+    result = CliRunner().invoke(
+        app, ["stats", "--since", "2026-12-01", "--until", "2026-12-02", "--json"]
+    )
+    assert result.exit_code == 0, result.output
+    [group] = json.loads(result.stdout)["groups"]
+    assert group["attempts"] == 1
+
+
+@pytest.mark.parametrize("quota_probe_fails", [False, True])
+def test_recording_shares_attempt_identity_and_failed_usage(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, quota_probe_fails: bool
+) -> None:
+    now = datetime.now(UTC)
+    result = api.AskResult(
+        status=api.AskStatus.FAILED,
+        duration_seconds=0.0,
+        usage=api.UsageReport(input_tokens=0, source="fixture"),
+        provenance=api.CliProvenance(tool=api.AIToolID.GROK, requested_model="composer-2.5"),
+        delivery="prompt",
+    )
+    target = api.CapacityTarget(tool=api.AIToolID.GROK, model="composer-2.5", working_dir=repo)
+    before = api.CapacityPreview(target=target, status="available")
+
+    def failed_probe(*args: object, **kwargs: object) -> None:
+        raise OSError("quota probe failed")
+
+    if quota_probe_fails:
+        monkeypatch.setattr(api, "preview_capacity", failed_probe)
+    for _ in range(2):
+        record_provider_attempt(
+            attempt_id="magoo:fixture",
+            project=repo,
+            working_dir=repo,
+            phase="reviewer",
+            effort=None,
+            result=result,
+            started_at=now,
+            finished_at=now,
+            target=target if quota_probe_fails else None,
+            before=before if quota_probe_fails else None,
+        )
+    [row] = api.query_usage_attempts().attempts
+    assert row.attempt_id == "magoo:fixture"
+    assert row.workflow == "magoo.review.reviewer"
+    assert row.outcome == "failed"
+    assert row.usage is not None and row.usage.input_tokens == 0

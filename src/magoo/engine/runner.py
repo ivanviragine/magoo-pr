@@ -9,6 +9,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypeVar
+from uuid import uuid4
 
 from crossby import api
 from crossby.api import (
@@ -24,6 +25,7 @@ from pydantic import BaseModel, ValidationError
 
 from magoo import store
 from magoo.engine import routes
+from magoo.engine.capacity import CAPACITY_MODEL_SOURCE, eligible_capacity
 from magoo.engine.plan import (
     ATTEMPTS_PER_TURN,
     PlanError,
@@ -35,6 +37,7 @@ from magoo.engine.workspaces import owned_seat_workspace
 from magoo.method.prompts import repair_prompt
 from magoo.method.schemas import JsonParseError, extract_json_object, strict_json_schema
 from magoo.review_events import EventType
+from magoo.usage import record_provider_attempt
 
 T = TypeVar("T", bound=BaseModel)
 AskFn = Callable[..., AskResult]
@@ -97,12 +100,16 @@ class TurnRunner:
         turn_timeout: float,
         initial_turn_counter: int = 0,
         on_progress: Callable[[str], None] | None = None,
+        project: Path | None = None,
+        diff_lines: int | None = None,
     ) -> None:
         self.log = log
         self.ask_fn = ask_fn
         self.cancel = cancel
         self.turn_timeout = turn_timeout
         self.on_progress = on_progress
+        self.project = project
+        self.diff_lines = diff_lines
         self._turns = initial_turn_counter
         self._lock = threading.Lock()
 
@@ -192,12 +199,31 @@ class TurnRunner:
                 self.emit_progress(
                     f"[{phase}] {seat.id} retrying ({attempt}/{ATTEMPTS_PER_TURN}): {last_error}"
                 )
-            self.log.emit(
+            target = None
+            before = None
+            if seat.model_source == CAPACITY_MODEL_SOURCE and seat.model is not None:
+                target = api.CapacityTarget(
+                    tool=tool_id,
+                    model=seat.model,
+                    effort=effort,
+                    working_dir=workspace.path,
+                    workflow=f"magoo.review.{phase}",
+                    diff_lines=self.diff_lines,
+                )
+                (before,) = api.preview_capacity((target,))
+                if not eligible_capacity(before):
+                    raise PlanError(
+                        f"{seat.id}: capacity changed for the approved reviewer. "
+                        "Start a new review plan to select another binding."
+                    )
+            provider_attempt_id = f"magoo:{uuid4().hex}"
+            started = self.log.emit(
                 EventType.TURN_STARTED,
                 turn=turn_id,
                 participant=seat.id,
                 phase=phase,
                 attempt=attempt,
+                attempt_id=provider_attempt_id,
             )
             request = AskRequest(
                 backend=CliBackend(tool=tool_id, model=seat.model, effort=effort),
@@ -222,6 +248,7 @@ class TurnRunner:
                     turn=turn_id,
                     participant=seat.id,
                     phase=phase,
+                    attempt_id=provider_attempt_id,
                     status="refused",
                     error=str(exc),
                 )
@@ -248,11 +275,12 @@ class TurnRunner:
                     else max(last_tool_steps, result.usage.tool_steps)
                 )
 
-            self.log.emit(
+            finished = self.log.emit(
                 EventType.TURN_FINISHED,
                 turn=turn_id,
                 participant=seat.id,
                 phase=phase,
+                attempt_id=provider_attempt_id,
                 status=result.status.value,
                 error=result.error,
                 failure_reason=result.failure_reason.value if result.failure_reason else None,
@@ -262,6 +290,19 @@ class TurnRunner:
                 restrictions=[item.model_dump(mode="json") for item in result.restrictions],
                 denials=list(result.denials),
             )
+            if self.project is not None:
+                record_provider_attempt(
+                    attempt_id=provider_attempt_id,
+                    project=self.project,
+                    working_dir=workspace.path,
+                    phase=phase,
+                    effort=effort,
+                    result=result,
+                    started_at=started.ts,
+                    finished_at=finished.ts,
+                    target=target,
+                    before=before,
+                )
 
             if result.status is AskStatus.CANCELLED or self.cancel.is_set():
                 raise StoppedError

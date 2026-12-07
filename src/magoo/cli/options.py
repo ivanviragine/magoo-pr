@@ -311,6 +311,13 @@ def _review_overrides(
     final_challenge_model: FinalChallengeModel = None,
     final_challenge_effort: FinalChallengeEffort = None,
     seat: ReviewerSeatOpt = None,
+    capacity_candidate: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--capacity-candidate",
+            help="Repeat TOOL:MODEL[:EFFORT] for one auto-selected reviewer.",
+        ),
+    ] = None,
     seat_options: SeatOptions = None,
     providers: ProvidersOpt = None,
     require_baseline_isolation: RequireBaselineIsolation = None,

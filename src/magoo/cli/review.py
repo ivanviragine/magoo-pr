@@ -82,6 +82,13 @@ def _run(
         except (ConfigError, GitError, GhError) as exc:
             _exit_error(str(exc), as_json=as_json, cause=exc)
 
+        if config.capacity_candidates and plan_id is None:
+            _exit_error(
+                "Run magoo check and use its --plan ID before starting a capacity-aware review.",
+                code=2,
+                as_json=as_json,
+            )
+
         if target.is_empty() and prior is None:
             if as_json:
                 console.raw(

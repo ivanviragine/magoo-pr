@@ -20,10 +20,16 @@ from crossby.api import (
     MCPServerConfig,
     RestrictionChannel,
 )
-from pydantic import BaseModel, ConfigDict, Field, model_serializer
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_serializer
 
 from magoo import store
 from magoo.engine import catalog, routes
+from magoo.engine.capacity import (
+    CAPACITY_MODEL_SOURCE,
+    capacity_rank,
+    capacity_summary,
+    eligible_capacity,
+)
 from magoo.engine.workspaces import owned_seat_workspace, review_directory
 from magoo.findings.evidence import FindingError, load_completed_outcome
 from magoo.git.trusted import TrustedTree, TrustedTreeError, normalize_tree_path
@@ -112,6 +118,12 @@ class Plan(_Model):
     post: PostMode = "draft"
     keep_worktree: bool | None = None
     refusals: list[str] = Field(default_factory=list)
+    # Quota readings explain the proposal. The approved identity pins the final seat.
+    _capacity_options: list[dict[str, Any]] = PrivateAttr(default_factory=list)
+
+    @property
+    def capacity_options(self) -> list[dict[str, Any]]:
+        return self._capacity_options
 
     @property
     def requires_full_phases(self) -> bool:
@@ -351,6 +363,7 @@ def _preflight_seat(
     refusals: list[str],
     inputs: PlanInputs,
     require_baseline_isolation: bool = False,
+    capacity_check: Callable[[AskRequest], None] | None = None,
 ) -> PlanSeat:
     tool_str = seat.tool or "claude"
     try:
@@ -435,6 +448,8 @@ def _preflight_seat(
                 allow_search_commands=seat.search_commands,
             )
             report = preflight(probe)
+            if capacity_check is not None and not report.unmet and not refusals:
+                capacity_check(probe)
         version = report.provenance.installed_version
         restrictions = {item.channel.value: item.state.value for item in report.restrictions}
         for item in report.unmet:
@@ -484,6 +499,101 @@ def _preflight_seat(
     )
 
 
+def _reviewer_with_capacity(
+    *,
+    site: tuple[str, str, Seat, list[str]],
+    candidates: tuple[str, ...],
+    allowed: tuple[str, ...] | None,
+    root: Path,
+    diff_lines: int,
+    preflight: PreflightFn,
+    timeout: float,
+    inputs: PlanInputs,
+    env: Mapping[str, str] | None,
+    home: Path | None,
+) -> tuple[PlanSeat | None, list[dict[str, Any]]]:
+    seat_id, stage, seat, lenses = site
+    eligible: list[tuple[api.CapacityPreview, PlanSeat]] = []
+    options: list[dict[str, Any]] = []
+    for spec in candidates:
+        parts = [part.strip() for part in spec.split(":")]
+        if len(parts) not in (2, 3) or not all(parts):
+            raise PlanError(f"Invalid capacity candidate {spec!r}. Use TOOL:MODEL[:EFFORT].")
+        tool, model = parts[:2]
+        effort = parts[2] if len(parts) == 3 else None
+        choice = seat.model_copy(update={"tool": tool, "model": model, "effort": effort})
+        checks: list[api.CapacityPreview] = []
+        refusals: list[str] = []
+
+        def probe_capacity(
+            request: AskRequest, *, results: list[api.CapacityPreview] = checks
+        ) -> None:
+            target = api.CapacityTarget(
+                tool=request.backend.tool,
+                model=request.backend.model or "",
+                effort=request.backend.effort,
+                working_dir=request.workspace.path,
+                workflow="magoo.review.reviewer",
+                diff_lines=diff_lines,
+            )
+            results.extend(api.preview_capacity((target,)))
+
+        try:
+            binding = routes.route(AIToolID(tool), model, project=None, env=env, home=home)
+        except (ValueError, routes.RouteError) as exc:
+            options.append({"candidate": spec, "reason": str(exc), "eligible": False})
+            continue
+        if allowed is not None and set(binding.companies).difference(allowed):
+            options.append(
+                {
+                    "candidate": spec,
+                    "reason": "Provider route is outside the allowlist.",
+                    "eligible": False,
+                }
+            )
+            continue
+        candidate = _preflight_seat(
+            seat_id=seat_id,
+            stage=stage,
+            seat=choice,
+            model_source=CAPACITY_MODEL_SOURCE,
+            lenses=lenses,
+            root=root,
+            timeout=timeout,
+            preflight=preflight,
+            env=env,
+            home=home,
+            refusals=refusals,
+            inputs=inputs,
+            capacity_check=probe_capacity,
+        )
+        if refusals or not checks:
+            options.append(
+                {
+                    "candidate": spec,
+                    "reason": "; ".join(refusals) or "No quota reading.",
+                    "eligible": False,
+                }
+            )
+            continue
+        preview = checks[0]
+        fits = eligible_capacity(preview)
+        options.append(
+            {
+                "candidate": spec,
+                "reason": capacity_summary(preview),
+                "eligible": fits,
+                "preview": preview.model_dump(mode="json"),
+            }
+        )
+        if fits:
+            eligible.append((preview, candidate))
+    if not eligible:
+        return None, options
+    _, selected = max(eligible, key=lambda pair: capacity_rank(pair[0]))
+    return selected, options
+
+
 def build_plan(
     *,
     repo_root: Path,
@@ -498,6 +608,8 @@ def build_plan(
     recipe = config.recipe
     if recipe.baseline is None or recipe.combine_challenge_and_classify:
         raise PlanError("A review plan requires the baseline, challenger, and synthesizer.")
+    if config.capacity_candidates and len(recipe.reviewers) != 1:
+        raise PlanError("Capacity candidates require a recipe with one reviewer seat.")
     diff_bytes = target.diff.encode("utf-8")
     turn_timeout = recipe.turn_timeout
     if config.auto_turn_timeout:
@@ -546,6 +658,7 @@ def build_plan(
         _load_mcp_definitions(repo_root) if any(seat.mcp for _, _, seat, _ in seat_specs) else {}
     )
     seats: list[PlanSeat] = []
+    capacity_options: list[dict[str, Any]] = []
     for seat_id, stage, seat, lenses in seat_specs:
         if stage == "baseline" and (
             seat.instructions or seat.skills or seat.mcp or seat.search_commands
@@ -574,6 +687,26 @@ def build_plan(
                     definition = mcp_catalog[server_name].model_dump(mode="json")
                     inputs.mcp_defs.setdefault(seat_id, {})[server_name] = definition
                     mcp_digests[server_name] = _digest(definition)
+        if stage == "reviewer" and config.capacity_candidates:
+            selected, capacity_options = _reviewer_with_capacity(
+                site=(seat_id, stage, seat, lenses),
+                candidates=config.capacity_candidates,
+                allowed=config.audit.provider_overrides.get(seat_id, recipe.providers),
+                root=repo_root,
+                diff_lines=len(target.diff.splitlines()),
+                timeout=turn_timeout,
+                preflight=preflight,
+                env=env,
+                home=home,
+                inputs=inputs,
+            )
+            if selected is None:
+                refusals.append(
+                    f"{seat_id}: No eligible capacity candidate. Choose a fixed reviewer."
+                )
+            else:
+                seats.append(selected)
+            continue
         seats.append(
             _preflight_seat(
                 seat_id=seat_id,
@@ -674,6 +807,7 @@ def build_plan(
         refusals=refusals,
     )
     plan.plan_id = _hash_plan(plan)
+    plan._capacity_options = capacity_options
     return plan, inputs
 
 
@@ -793,6 +927,11 @@ def render_plan(plan: Plan) -> str:
         seat.stage == "final-challenge" for seat in plan.seats
     ):
         lines.append("  - final challenge [Phase 9]: fresh session using the challenger seat")
+    if plan.capacity_options:
+        lines.extend(("", "Reviewer capacity"))
+        for choice in plan.capacity_options:
+            eligibility = "eligible" if choice["eligible"] else "ineligible"
+            lines.append(f"  - {choice['candidate']} · {eligibility} · {choice['reason']}")
     if plan.related_repositories:
         lines.append("")
         lines.append("Related read-only repositories:")

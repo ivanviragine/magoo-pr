@@ -413,6 +413,13 @@ def resolve_run_config(
     user_cfg = load_user_config(user_home=user_home)
     project_cfg, project_config_name = load_project_config(tree)
     explicit = _explicit_values(overrides)
+    capacity_candidates = tuple(dict.fromkeys(explicit.get("capacity_candidate") or ()))
+    if len(capacity_candidates) > 6:
+        raise ConfigError("Choose at most six capacity candidates.")
+    if capacity_candidates and any(key in explicit for key in ("tool", "model", "effort", "seat")):
+        raise ConfigError(
+            "Capacity candidates cannot be combined with explicit reviewer overrides."
+        )
 
     # Check sensitive project settings before applying anything.
     _check_project_authority(project_cfg, explicit=explicit)
@@ -599,6 +606,7 @@ def resolve_run_config(
             instruction=list(explicit.get("instruction") or []),
             weight=weight,
             scoped_lenses=scoped_lenses,
+            capacity_candidates=capacity_candidates,
             context=context,
             extra_repos=extra_repos,
             release_context=release_context,

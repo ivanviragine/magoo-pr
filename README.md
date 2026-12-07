@@ -90,9 +90,36 @@ magoo check pr https://github.com/OWNER/REPO/pull/123 --post draft
 Use the `magoo pr ... --plan ...` command it prints to require the review
 inputs and settings to match the preview.
 
+To opt into quota-aware selection for a recipe with one reviewer, give
+`magoo check` one or more explicit candidates:
+
+```bash
+magoo check branch feature -r quick \
+  --capacity-candidate grok:composer-2.5 \
+  --capacity-candidate antigravity-cli:gemini-4-neon
+```
+
+Magoo applies the recipe's provider policy and native preflight, then shows
+the limiting quota window and any run consumption estimate. It prefers
+candidates with an estimated fit, then considers fresh known headroom. Use
+the printed `--plan` command to approve the binding. If eligibility changes
+before launch, preview and approve a new plan.
+
 Use a provider allowlist when the code may go only to particular companies.
 Review reports and drafts are stored locally and can include code excerpts.
 [Trust and isolation](https://github.com/ivanviragine/magoo-pr/blob/main/docs/trust-and-isolation.md)
+
+## Report usage across projects
+
+```bash
+magoo stats
+magoo stats --project . --since 2026-12-01 --json
+```
+
+Magoo summarizes local review journals by project, tool, model, effort, and
+role. It reports latency and provider-reported usage with per-metric
+coverage. New provider attempts also contribute usage metadata to
+`crossby stats --all-projects`.
 
 ## Review in the browser
 
