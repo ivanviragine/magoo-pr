@@ -916,6 +916,16 @@ def _gh_api_json(binary: str, args: list[str], cwd: Path) -> object:
         raise PostError(f"gh {' '.join(args)} returned unparseable JSON") from exc
 
 
+def fetch_current_commits(repo_root: Path, identity: PullRequestIdentity) -> tuple[str, str]:
+    """Read the pull request's current head and base commits via ``gh``."""
+    import shutil
+
+    binary = shutil.which("gh")
+    if binary is None:
+        raise PostError("`gh` is required to check the pull request but was not found.")
+    return _fetch_current_commits(binary, repo_root, identity)
+
+
 def _fetch_current_commits(
     binary: str, repo_root: Path, identity: PullRequestIdentity
 ) -> tuple[str, str]:
@@ -942,13 +952,15 @@ def require_reviewed_snapshot(
         raise StalePullRequestError(
             f"PR {identity.base_nwo}#{identity.number} advanced from the reviewed head "
             f"{identity.reviewed_head_sha[:8]} to {current_head_sha[:8]}; nothing was posted. "
-            "Run a fresh review of the new snapshot."
+            "Start a follow-up review of the new commits to check whether these findings "
+            "still apply."
         )
     if current_base_sha != identity.reviewed_base_sha:
         raise StalePullRequestError(
             f"PR {identity.base_nwo}#{identity.number} changed from the reviewed base "
             f"{identity.reviewed_base_sha[:8]} to {current_base_sha[:8]}; nothing was posted. "
-            "Run a fresh review of the new snapshot."
+            "Start a follow-up review of the new snapshot to check whether these findings "
+            "still apply."
         )
 
 

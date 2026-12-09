@@ -236,6 +236,7 @@ function renderActive() {
   const {job, dirty, request} = state;
   const busy = busyStatuses.has(job.status) || Boolean(request);
   for (const input of launch.querySelectorAll("input, select")) input.disabled = busy;
+  $("clear-prior").disabled = busy;
   $("job").hidden = job.status === "idle";
   $("job").dataset.state = job.status;
   $("job-context").textContent = [
@@ -281,7 +282,23 @@ function restoreOptions(state) {
   $("model").value = options.model || "";
   effortControls(options.effort || "");
   $("customize").open = state.customize ?? Boolean(options.tool);
+  launch.elements.prior.value = options.prior || "";
+  showPrior();
 }
+
+function showPrior() {
+  const prior = launch.elements.prior.value;
+  $("prior-note").hidden = !prior;
+  $("prior-text").textContent = prior
+    ? `Follow-up to run ${prior}: checks whether its findings still apply.`
+    : "";
+}
+
+$("clear-prior").onclick = () => {
+  launch.elements.prior.value = "";
+  showPrior();
+  captureOptions();
+};
 
 function activateTab(id, showReview = true) {
   const state = tabStates.get(id);
@@ -330,7 +347,8 @@ function captureOptions() {
   const state = tabStates.get(activeTab);
   if (!state) return;
   state.options = Object.fromEntries(
-    ["target", "recipe", "tool", "model", "effort"].map(name => [name, launch.elements[name].value])
+    ["target", "recipe", "tool", "model", "effort", "prior"]
+      .map(name => [name, launch.elements[name].value])
   );
   state.dirty = true;
   renderActive();
@@ -387,7 +405,10 @@ async function tabAction(action, body = {}) {
 
 launch.addEventListener("submit", event => {
   event.preventDefault();
-  if (!$("preview").disabled) tabAction("preview", Object.fromEntries(new FormData(launch)));
+  if ($("preview").disabled) return;
+  const options = Object.fromEntries(new FormData(launch));
+  options.prior = options.prior ? Number(options.prior) : null;
+  tabAction("preview", options);
 });
 
 $("start").onclick = () => {
@@ -401,22 +422,74 @@ $("stop").onclick = () => tabAction("stop");
 
 async function readReport(id) {
   const request = ++navigation;
-  const {url, resumable} = await api("open-report", {run: id, embedded: true});
+  const {url, resumable, follow_up: followUpAvailable} =
+    await api("open-report", {run: id, embedded: true});
   if (request !== navigation) return;
   reportRun = id;
   $("report-run").textContent = "Run " + id;
+  $("report-run").title = "";
   $("report-post").hidden = true;
+  $("report-post").classList.add("primary");
   $("report-resume").hidden = !resumable;
+  $("report-follow-up").hidden = !followUpAvailable;
+  $("report-follow-up").classList.remove("primary");
   $("report-frame").src = url;
   page("report");
+  if (followUpAvailable) showReportMoved(id, navigation);
+}
+
+async function showReportMoved(id, shown) {
+  const status = await prStatus(id);
+  if (!status?.moved || shown !== navigation || reportRun !== id) return;
+  $("report-run").textContent =
+    `Run ${id} · ${status.head_moved ? "The PR has new commits" : "The PR's base changed"}`;
+  $("report-run").title = movedText(status);
+  $("report-follow-up").classList.add("primary");
+  $("report-post").classList.remove("primary");
+}
+
+async function prStatus(id) {
+  try {
+    return await api("pr-status?run=" + id);
+  } catch {
+    // Without GitHub access the follow-up action stays available; posting rechecks anyway.
+    return null;
+  }
+}
+
+function movedText(status) {
+  return status.head_moved
+    ? `The PR has new commits since this review (reviewed ${status.reviewed_head.slice(0, 10)}, ` +
+      `now ${status.current_head.slice(0, 10)}).`
+    : "The PR's base changed since this review.";
+}
+
+function reusableTab(id) {
+  // Prefer the tab already showing this run, then an unused tab, over opening another.
+  const states = [...tabStates.values()].filter(state => !state.request);
+  return states.find(state => state.job.run === id && !busyStatuses.has(state.job.status))
+    || states.find(state => state.job.status === "idle" && !state.dirty);
 }
 
 async function resumeRun(id) {
-  // Prefer the tab already showing this run, then an unused tab, over opening another.
-  const states = [...tabStates.values()].filter(state => !state.request);
-  const reusable = states.find(state => state.job.run === id && !busyStatuses.has(state.job.status))
-    || states.find(state => state.job.status === "idle" && !state.dirty);
+  const reusable = reusableTab(id);
   const job = await api("resume", reusable ? {run: id, tab: reusable.job.tab} : {run: id});
+  generation++;
+  readJob(job);
+  activateTab(job.tab);
+}
+
+async function followUp(id) {
+  let state = reusableTab(id);
+  if (!state) {
+    const created = await api("new-tab", {});
+    generation++;
+    readJob(created);
+    state = tabStates.get(created.tab);
+  }
+  // The follow-up replaces this tab's settings with the reviewed run's.
+  state.dirty = false;
+  const job = await api("follow-up", {tab: state.job.tab, run: id});
   generation++;
   readJob(job);
   activateTab(job.tab);
@@ -435,6 +508,8 @@ command($("report-popout"), async () => {
 
 command($("report-post"), () => openComments(reportRun));
 command($("report-resume"), () => resumeRun(reportRun));
+command($("report-follow-up"), () => followUp(reportRun));
+command($("pr-moved-follow-up"), () => followUp(commentRun));
 
 window.addEventListener("message", async event => {
   const message = event.data;
@@ -464,7 +539,12 @@ function runActions(run, resume = () => resumeRun(run.id)) {
   const allowPost = completed && run.target.startsWith("pr:");
   const buttons = [makeButton(completed ? "Read report" : "Inspect run",
     () => readReport(run.id), completed && !allowPost)];
-  if (allowPost) buttons.push(makeButton("Post to GitHub", () => openComments(run.id), true));
+  if (allowPost) {
+    buttons.push(makeButton("Post to GitHub", () => openComments(run.id), true));
+    const followUpButton = makeButton("Follow-up review", () => followUp(run.id));
+    followUpButton.title = "Review the PR's current head and check whether these findings still apply.";
+    buttons.push(followUpButton);
+  }
   if (run.resumable) buttons.push(makeButton("Resume review", resume, true));
   return buttons;
 }
@@ -634,7 +714,8 @@ function updateCommentCount() {
   }
   $("preview-post").disabled = preparingPreview || !comments.posting_available ||
     (!count && !allowsEmpty) || missingRequestChanges || count > cap || blank;
-  const reason = count > cap ? `Select up to ${cap} comments.`
+  const reason = comments.moved ? "Posting is paused until a follow-up review of the new commits."
+    : count > cap ? `Select up to ${cap} comments.`
     : blank ? "Fill in or skip empty comments."
     : missingRequestChanges ? "Add a main review comment or keep a finding as a new draft."
     : missingComment && comments.posting_available
@@ -674,6 +755,7 @@ async function openComments(id, {force = false, preserveEdits = false} = {}) {
   const request = ++navigation;
   if (!force && commentRun === id && comments) {
     page("comments");
+    if (comments.posting_available) showCommentsMoved(id, navigation);
     return draftRows;
   }
   if (commentRun !== undefined && (commentRun !== id || !force || preserveEdits)) {
@@ -710,6 +792,7 @@ async function openComments(id, {force = false, preserveEdits = false} = {}) {
   setPRLink($("comment-pr"), "Open pull request ↗");
   commentError();
   showDelivery();
+  $("pr-moved").hidden = true;
   $("comment-drafts").open = true;
   const container = $("comment-list");
   container.replaceChildren();
@@ -871,10 +954,25 @@ async function openComments(id, {force = false, preserveEdits = false} = {}) {
   }
   updateCommentCount();
   page("comments");
+  // page() advances navigation, so later checks compare against the shown page.
+  const shown = navigation;
+  if (comments.posting_available) showCommentsMoved(id, shown);
   if (comments.posting_available && draftRows.length) {
-    loadOverlaps(id, request);
+    loadOverlaps(id, shown);
   }
   return draftRows;
+}
+
+async function showCommentsMoved(id, shown) {
+  const status = await prStatus(id);
+  if (!status?.moved || shown !== navigation || commentRun !== id) return;
+  comments.posting_available = false;
+  comments.moved = status;
+  $("pr-moved-text").textContent = movedText(status) +
+    " Posting is paused because comments would point at the reviewed code. " +
+    "A follow-up review checks whether each finding still applies.";
+  $("pr-moved").hidden = false;
+  updateCommentCount();
 }
 
 function renderRowDiscussion(runId, row, disc) {

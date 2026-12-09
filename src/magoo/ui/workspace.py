@@ -22,7 +22,7 @@ from magoo.recipes.models import ResolvedRunConfig
 from magoo.report import post, walk
 from magoo.report.browser import pr_url, render_html
 from magoo.targets import pr
-from magoo.targets.base import ReviewTarget
+from magoo.targets.base import PullRequestIdentity, ReviewTarget
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,6 +57,32 @@ class ReviewTab:
 
 _BUSY = frozenset({"checking", "starting", "running", "stopping"})
 _RESUMABLE = frozenset({"failed", "partial", "stopped", "interrupted"})
+
+
+def _follow_up_message(
+    prior: int | None, reviewed: PullRequestIdentity, current: PullRequestIdentity | None
+) -> str:
+    if current is None or (current.hostname, current.base_nwo, current.number) != (
+        reviewed.hostname,
+        reviewed.base_nwo,
+        reviewed.number,
+    ):
+        raise ValueError(
+            f"Run {prior} reviewed {reviewed.base_nwo}#{reviewed.number}. "
+            "Enter that pull request or remove the earlier run."
+        )
+    if (current.reviewed_head_sha, current.reviewed_base_sha) == (
+        reviewed.reviewed_head_sha,
+        reviewed.reviewed_base_sha,
+    ):
+        return (
+            f"No new commits since run {prior}. Starting repeats the review and rechecks "
+            "its findings."
+        )
+    return (
+        f"Reviews commit {current.reviewed_head_sha[:10]} and checks whether run {prior}'s "
+        f"findings (reviewed at {reviewed.reviewed_head_sha[:10]}) still apply."
+    )
 
 
 class Workspace:
@@ -226,17 +252,31 @@ class Workspace:
             tab.job.update(changes)
 
     def preview(
-        self, *, tab: int, target: str, recipe: str, tool: str, model: str, effort: str
+        self,
+        *,
+        tab: int,
+        target: str,
+        recipe: str,
+        tool: str,
+        model: str,
+        effort: str,
+        prior: int | None = None,
     ) -> dict[str, Any]:
         reference = pr.normalize_pr_reference(target)
         if recipe and not self._recipes_include(recipe):
             raise ValueError("Choose a recipe from this repository's list.")
+        prior_identity = None
+        if prior is not None:
+            prior_identity = self._follow_up_identity(self._run(prior))
+            if prior_identity is None:
+                raise ValueError(f"Run {prior} is not a completed pull request review.")
         options = {
             "target": reference,
             "recipe": recipe,
             "tool": tool,
             "model": model,
             "effort": effort,
+            "prior": prior,
         }
         if recipe.startswith(f"{loader.PROJECT_RECIPES_DIR}/"):
             recipe = str(self._draft_path(Path(recipe).name))
@@ -259,7 +299,12 @@ class Workspace:
                 "preview": secrets.token_urlsafe(16),
                 "options": options,
             }
-            self._spawn(review, lambda: self._preflight(review, reference, recipe, overrides))
+            self._spawn(
+                review,
+                lambda: self._preflight(
+                    review, reference, recipe, overrides, prior, prior_identity
+                ),
+            )
             return review.snapshot()
 
     @staticmethod
@@ -268,28 +313,106 @@ class Workspace:
         tab.worker.start()
 
     def _preflight(
-        self, tab: ReviewTab, reference: str, recipe: str, overrides: dict[str, str]
+        self,
+        tab: ReviewTab,
+        reference: str,
+        recipe: str,
+        overrides: dict[str, str],
+        prior: int | None = None,
+        prior_identity: PullRequestIdentity | None = None,
     ) -> None:
         try:
             target = pr.resolve(self.root, reference)
+            message = ""
+            if prior_identity is not None:
+                message = _follow_up_message(prior, prior_identity, target.pull_request)
             config = loader.resolve_run_config(
                 repo_root=self.root,
                 trusted_source=target.trusted_source,
                 recipe_ref=recipe or None,
                 overrides=overrides,
             )
-            if target.is_empty():
+            # Like the CLI, a follow-up can still check earlier findings when the diff is empty.
+            if target.is_empty() and prior is None:
                 self._update(tab, status="empty", message="No changes to review.")
                 return
-            plan, inputs = build_plan(repo_root=self.root, target=target, config=config)
+            plan, inputs = build_plan(
+                repo_root=self.root,
+                target=target,
+                config=config,
+                prior=None if prior is None else str(prior),
+            )
             with self.lock:
                 if plan.refusals:
                     tab.job.update(status="refused", plan=render_plan(plan))
                 else:
                     tab.prepared = PreparedReview(target, config, plan, inputs)
-                    tab.job.update(status="ready", plan=render_plan(plan))
+                    tab.job.update(status="ready", plan=render_plan(plan), message=message)
         except (RuntimeError, OSError, ValueError) as exc:
             self._update(tab, status="failed", message=str(exc))
+
+    @staticmethod
+    def _follow_up_identity(run: store.RunFolder) -> PullRequestIdentity | None:
+        """Return the PR a completed run reviewed, or None when it cannot anchor a follow-up."""
+        if store.listed_run_state(run).get("status") != "done":
+            return None
+        try:
+            return post.pr_identity_from_run(run)
+        except (store.StoreError, KeyError, TypeError, ValueError):
+            return None
+
+    def can_follow_up(self, run_id: int) -> bool:
+        try:
+            return self._follow_up_identity(self._run(run_id)) is not None
+        except (store.StoreError, ValueError):
+            return False
+
+    def follow_up(self, run_id: int, tab_id: int) -> dict[str, Any]:
+        """Preview a review of the PR's current head that rechecks this run's findings."""
+        run = self._run(run_id)
+        identity = self._follow_up_identity(run)
+        if identity is None:
+            raise ValueError(f"Run {run_id} is not a completed pull request review.")
+        with self.lock:
+            job = self._tab(tab_id).job
+            previous = job.get("options") if job.get("run") == run_id else None
+        if isinstance(previous, dict):
+            # Keep the PR reference and settings chosen for the reviewed run.
+            choices = {
+                key: str(previous.get(key) or "")
+                for key in ("target", "recipe", "tool", "model", "effort")
+            }
+        else:
+            plan = store.read_json(run.plan)
+            recipe = str(plan.get("recipe") or "") if isinstance(plan, dict) else ""
+            choices = {
+                "target": "",
+                "recipe": recipe if recipe and self._recipes_include(recipe) else "",
+                "tool": "",
+                "model": "",
+                "effort": "",
+            }
+        choices["target"] = choices["target"] or pr_url(identity)
+        return self.preview(tab=tab_id, prior=run_id, **choices)
+
+    def pr_status(self, run_id: int) -> dict[str, Any]:
+        """Compare a PR run's reviewed commits with the pull request's current commits."""
+        run = self._run(run_id)
+        identity = post.pr_identity_from_run(run)
+        if identity is None:
+            raise ValueError(f"Run {run_id} did not review a pull request.")
+        head, base = walk.fetch_current_commits(self.root, identity)
+        head_moved = head != identity.reviewed_head_sha
+        # A run reviewed against another comparison base never matched the PR's own base.
+        base_moved = identity.comparison_base_sha is None and base != identity.reviewed_base_sha
+        return {
+            "pull_request": f"{identity.base_nwo}#{identity.number}",
+            "reviewed_head": identity.reviewed_head_sha,
+            "current_head": head,
+            "head_moved": head_moved,
+            "base_moved": base_moved,
+            "moved": head_moved or base_moved,
+        }
 
     def start(self, tab_id: int, preview: str) -> dict[str, Any]:
         with self.lock:

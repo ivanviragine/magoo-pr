@@ -134,7 +134,9 @@ open its report in the workspace or choose **Post to GitHub**. Keep, edit, or
 copy drafts, then preview and confirm one GitHub review. A run with no open
 findings defaults to **Approve**, so you can approve the PR without comments.
 If a review fails, stops, or is interrupted, choose **Resume review** to rerun
-only the stages that didn't finish.
+only the stages that didn't finish. When the PR gets new commits, Magoo pauses
+posting for the older run. Choose **Follow-up review** to review the current head
+and check whether each earlier finding was resolved or still applies.
 Use **Recipes** to read existing YAML or save a project draft from a template.
 
 ## Optional coding-agent skills

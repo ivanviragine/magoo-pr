@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 from crossby import api
 from crossby.api import AskRequest, AskResult, AskStatus, CliProvenance
+from tests.conftest import git
 from tests.test_pipeline_and_receipts import (
     _baseline_payload,
     _challenge_payload,
@@ -91,6 +92,9 @@ def services(
         walk,
         "fetch_delivery_snapshot",
         lambda root, identity: walk.DeliverySnapshot(current["head"], current["base"], []),
+    )
+    monkeypatch.setattr(
+        walk, "fetch_current_commits", lambda root, identity: (current["head"], current["base"])
     )
     monkeypatch.setattr(walk, "post_review", lambda root, identity, payload: posted.append(payload))
     return current, posted
@@ -488,6 +492,138 @@ def test_browser_resumes_an_incomplete_run_from_its_completed_stages(
     assert sum(event.type == EventType.CONVERSATION_CONTINUED for event in events) == 2
     assert _request(server, "/api/status")[1]["runs"][0]["resumable"] is False
     assert _request(server, "/api/resume", {"run": run_id})[0] == 400
+
+
+def test_browser_follow_up_rechecks_findings_after_the_pr_moves(
+    server: ReviewServer,
+    services: tuple[dict[str, str], list[dict[str, object]]],
+    repo_with_branch: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    current, _ = services
+    assert _request(server, "/api/preview", {"tab": 1, "target": "123", "tool": "claude"})[0] == 202
+    _wait_for_worker(server)
+    job = server.workspace.review_tabs()[0]
+    assert _request(server, "/api/start", {"tab": 1, "preview": job["preview"]})[0] == 202
+    _wait_for_worker(server)
+    first = server.workspace.review_tabs()[0]["run"]
+    status, unchanged = _request(server, f"/api/pr-status?run={first}")
+    assert status == 200 and unchanged["moved"] is False, unchanged
+    assert _request(server, "/api/open-report", {"run": first})[1]["follow_up"] is True
+
+    # The author pushes a fix, so the reviewed head is no longer the PR's head.
+    git("checkout", "-q", "feature", cwd=repo_with_branch)
+    (repo_with_branch / "app.py").write_text(
+        "def add(a, b):\n    return a + b\n\n\ndef div(a, b):\n"
+        "    if b == 0:\n        raise ValueError('zero denominator')\n    return a / b\n",
+        encoding="utf-8",
+    )
+    git("commit", "-qam", "guard div", cwd=repo_with_branch)
+    git("checkout", "-q", "main", cwd=repo_with_branch)
+    moved = branch.resolve(repo_with_branch, "feature")
+    moved.kind = "pr"
+    moved.label = "#123 Add div"
+
+    def identity(number: int) -> PullRequestIdentity:
+        return PullRequestIdentity(
+            number, "acme/demo", moved.checkout_ref, moved.trusted_source.revision
+        )
+
+    moved.pull_request = identity(123)
+    monkeypatch.setattr(workspace.pr, "resolve", lambda root, ref: moved)
+    current["head"] = moved.checkout_ref
+    status, moved_status = _request(server, f"/api/pr-status?run={first}")
+    assert status == 200, moved_status
+    assert moved_status["moved"] is True and moved_status["head_moved"] is True
+    assert moved_status["current_head"] == moved.checkout_ref
+    status, stale = _request(server, "/api/preview-post", {"run": first, "bodies": {"F1": "Fix"}})
+    assert status == 400 and "follow-up review of the new commits" in stale["error"]
+
+    # A follow-up must point at a completed review of the same pull request.
+    assert _request(server, "/api/follow-up", {"tab": 1, "run": 999})[0] == 400
+    options = {"tab": 1, "target": "123", "tool": "claude", "prior": 999}
+    assert _request(server, "/api/preview", options)[0] == 400
+    status, created = _request(server, "/api/new-tab", {})
+    other = created["tab"]
+    moved.pull_request = identity(124)
+    options = {"tab": other, "target": "124", "tool": "claude", "prior": first}
+    assert _request(server, "/api/preview", options)[0] == 202
+    _wait_for_worker(server, other)
+    wrong = server.workspace.tabs[other].snapshot()
+    assert wrong["status"] == "failed"
+    assert f"Run {first} reviewed acme/demo#123" in wrong["message"]
+    moved.pull_request = identity(123)
+
+    # From a tab without the run's settings, the follow-up uses the PR link and saved recipe.
+    status, fresh = _request(server, "/api/follow-up", {"tab": other, "run": first})
+    assert status == 202, fresh
+    assert fresh["options"]["target"] == "https://github.com/acme/demo/pull/123"
+    assert fresh["options"]["prior"] == first
+    _wait_for_worker(server, other)
+
+    def follow_up_ask(request: AskRequest, **kwargs: Any) -> AskResult:
+        prompt = request.prompt
+        if "Final Challenge (Phase 9)" in prompt:
+            payload = _final_challenge_payload(prompt)
+        elif "blind baseline code review" in prompt:
+            payload = {"concerns": [], "no_concerns_reason": "The guard handles zero."}
+        elif "Phases 2-4" in prompt:
+            payload = _reviewer_payload(list(LENSES), with_finding=False)
+        elif "Phase 5 (Adversarial Challenge)" in prompt:
+            payload = _challenge_payload([])
+        else:
+            assert f"Open findings from Run {first}" in prompt
+            payload = _reconcile_payload(
+                finding_ids=[],
+                baseline_id=None,
+                prior_verdicts=[
+                    {
+                        "id": "F1",
+                        "verdict": "resolved",
+                        "evidence_kind": "quote",
+                        "evidence_text": "raise ValueError('zero denominator')",
+                        "comment": "Zero guard added.",
+                        "same_as_new": [],
+                        "objection": None,
+                    }
+                ],
+            )
+        return _ok_result(request, payload)
+
+    monkeypatch.setattr(pipeline, "execute_run", partial(pipeline.execute_run, ask=follow_up_ask))
+
+    # In the reviewed run's tab, the follow-up keeps that review's PR reference and settings.
+    status, follow = _request(server, "/api/follow-up", {"tab": 1, "run": first})
+    assert status == 202, follow
+    assert follow["options"] == {
+        "target": "123",
+        "recipe": "",
+        "tool": "claude",
+        "model": "",
+        "effort": "",
+        "prior": first,
+    }
+    _wait_for_worker(server)
+    job = server.workspace.review_tabs()[0]
+    assert job["status"] == "ready", job
+    assert f"Checking against earlier run: #{first}" in job["plan"]
+    assert f"checks whether run {first}'s findings" in job["message"]
+    assert _request(server, "/api/start", {"tab": 1, "preview": job["preview"]})[0] == 202
+    _wait_for_worker(server)
+    job = server.workspace.review_tabs()[0]
+    assert job["status"] == "done", job
+    second = job["run"]
+    outcome = load_outcome(store.find_run(server.workspace.root, second))
+    assert outcome.prior == first
+    assert outcome.get("F1").status == "resolved"
+    assert _request(server, f"/api/pr-status?run={second}")[1]["moved"] is False
+
+    def report(run_id: int) -> str:
+        ticket = _request(server, "/api/open-report", {"run": run_id})[1]["url"]
+        return str(_request(server, ticket, token=False)[1])
+
+    assert f"Earlier findings from run {first} · 1 resolved · 0 still open" in report(second)
+    assert "Earlier findings from run" not in report(first)
 
 
 def test_browser_offers_inline_drafts_for_findings_beyond_the_saved_cap(

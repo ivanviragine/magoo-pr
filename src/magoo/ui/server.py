@@ -34,6 +34,11 @@ class _Review(_Tab):
     tool: str = ""
     model: str = Field(default="", max_length=256)
     effort: str = ""
+    prior: int | None = Field(default=None, gt=0)
+
+
+class _FollowUp(_Tab):
+    run: int = Field(gt=0)
 
 
 class _Start(_Tab):
@@ -238,6 +243,9 @@ class _Handler(BaseHTTPRequestHandler):
             elif path == "/api/overlaps":
                 run_id = int(parse_qs(request.query).get("run", [""])[0])
                 self._json(workspace.overlaps(run_id))
+            elif path == "/api/pr-status":
+                run_id = int(parse_qs(request.query).get("run", [""])[0])
+                self._json(workspace.pr_status(run_id))
             elif report:
                 ticket = self.server.report_for_ticket(path.removeprefix("/report/"))
                 if ticket is None:
@@ -286,8 +294,12 @@ class _Handler(BaseHTTPRequestHandler):
                             report.run, embedded=report.embedded
                         ),
                         "resumable": workspace.resumable(report.run),
+                        "follow_up": workspace.can_follow_up(report.run),
                     }
                 )
+            elif self.path == "/api/follow-up":
+                follow_up = _FollowUp.model_validate_json(body)
+                self._json(workspace.follow_up(follow_up.run, follow_up.tab), HTTPStatus.ACCEPTED)
             elif self.path == "/api/resume":
                 resume = _Resume.model_validate_json(body)
                 self._json(workspace.resume(resume.run, resume.tab), HTTPStatus.ACCEPTED)
