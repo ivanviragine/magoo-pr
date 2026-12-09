@@ -63,6 +63,7 @@ class _PreviewPost(_Input):
     replies: dict[str, _ReplyTarget] = Field(default_factory=dict)
     review_body: str = ""
     event: ReviewEvent = "COMMENT"
+    summary: bool = False
 
 
 class _Markdown(_Input):
@@ -319,6 +320,7 @@ class _Handler(BaseHTTPRequestHandler):
                         request.review_body,
                         request.event,
                         replies=replies,
+                        summary=request.summary,
                     )
                 )
             elif self.path == "/api/render-markdown":

@@ -21,6 +21,7 @@ from magoo.method.artifacts import (
 from magoo.method.artifacts import (
     render_comments_draft_md,
 )
+from magoo.report import summary as summary_mod
 from magoo.report import threads as threads_mod
 from magoo.report import walk as walk_mod
 from magoo.report.diff import DiffIndex
@@ -454,8 +455,13 @@ def execute_post(
     reply_bodies: dict[str, str] | None = None,
     semantic_overlap: bool = True,
     overlap_ask: Any = None,
+    summary: bool | None = None,
 ) -> dict[str, Any]:
-    """Preview, optionally walk, and post a completed run's findings as ONE batched PR review."""
+    """Preview, optionally walk, and post a completed run's findings as ONE batched PR review.
+
+    ``summary`` adds Magoo's review summary to the main review comment. ``None``
+    adds it to approvals only.
+    """
     try:
         review_event = walk_mod.normalize_review_event(event)
     except ValueError as exc:
@@ -489,6 +495,19 @@ def execute_post(
         outcome = load_completed_outcome(run)
     except FindingError as exc:
         raise PostServiceError(str(exc)) from None
+
+    def _summarized(body: str, active_event: walk_mod.ReviewEvent, commit: str) -> str:
+        if not (summary if summary is not None else active_event == "APPROVE"):
+            return body
+        try:
+            # A walk revision can change findings after the initial load.
+            current = load_completed_outcome(run)
+        except FindingError as exc:
+            raise PostServiceError(str(exc)) from None
+        rendered = summary_mod.render_review_summary(
+            run, plan, current, event=active_event, reviewed_commit=commit
+        )
+        return summary_mod.with_review_summary(body, rendered)
 
     effective_finding_ids = finding_ids
     if normalized_replies:
@@ -629,7 +648,11 @@ def execute_post(
         payload = walk_mod.build_review_payload(
             preview.kept,
             preview.unanchored,
-            review_body,
+            _summarized(
+                review_body,
+                review_event,
+                identity.reviewed_head_sha if identity else plan.target.checkout_revision or "",
+            ),
             commit_id=identity.reviewed_head_sha if identity else "local",
             event=review_event,
         )
@@ -901,6 +924,7 @@ def execute_post(
             and deduped_verdict
         ):
             effective_body = "Requesting changes based on the existing review comments."
+        effective_body = _summarized(effective_body, active_event, identity.reviewed_head_sha)
         has_review = bool(
             walk_res.kept
             or walk_res.unanchored
@@ -979,6 +1003,8 @@ def execute_post(
                 command.extend(("--event", walk_mod.review_event_cli_value(review_event)))
             if review_body:
                 command.extend(("--body", review_body))
+            if summary is not None:
+                command.append("--summary" if summary else "--no-summary")
             command.extend(("--confirm", digest))
             confirmation["confirm_command"] = shlex.join(command)
         return confirmation

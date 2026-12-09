@@ -132,7 +132,9 @@ start the review. Use **New review** to run another PR in its own tab. Each tab
 shows its own progress and can be stopped independently. After a review finishes,
 open its report in the workspace or choose **Post to GitHub**. Keep, edit, or
 copy drafts, then preview and confirm one GitHub review. A run with no open
-findings defaults to **Approve**, so you can approve the PR without comments.
+findings defaults to **Approve**. The approval includes Magoo's review summary,
+with the verdict, bottom line, and review stages, or you can post a bare
+approval.
 If a review fails, stops, or is interrupted, choose **Resume review** to rerun
 only the stages that didn't finish. When the PR gets new commits, Magoo pauses
 posting for the older run. Choose **Follow-up review** to review the current head

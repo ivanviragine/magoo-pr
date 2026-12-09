@@ -317,6 +317,9 @@ label.keep input { margin: .24rem 0 0; }
 .delivery-status { color: var(--success); background: var(--success-bg); }
 .delivery-status[data-state="warning"] { color: var(--warning); background: var(--warning-bg); }
 .inline-error { color: var(--error); background: var(--error-bg); }
+.summary-field { margin-bottom: .85rem; }
+.summary-field details { margin-top: .4rem; }
+#summary-html { margin-top: .5rem; padding-left: .9rem; border-left: 3px solid var(--markdown-edge); }
 .moved-banner, .prior-note {
   display: flex;
   align-items: center;

@@ -1082,6 +1082,11 @@ def test_post_explicit_approve_and_request_changes_confirmation_and_safety(
     assert app_post.exit_code == 0, app_post.output
     assert posted[-1]["event"] == "APPROVE"
     assert len(posted[-1]["comments"]) == 1  # type: ignore[arg-type]
+    # Approvals carry Magoo's review summary by default, including the open finding.
+    assert str(posted[-1]["body"]).startswith(
+        "**Verdict:** Approve\n**Bottom line:** 1 finding to fix before merge. "
+        "P0: 0 · P1: 1 · P2: 0"
+    )
 
     # Request changes still submits its verdict even when its inline comment already exists on PR.
     existing_comment = posted[-1]["comments"][0]  # type: ignore[index]
@@ -1137,6 +1142,22 @@ def test_post_explicit_approve_and_request_changes_confirmation_and_safety(
     assert clean_preview["event"] == "APPROVE"
     assert clean_preview["items"] == 0
     assert "--event approve" in clean_preview["confirm_command"]
+    assert "--summary" not in clean_preview["confirm_command"]
+    assert "**Verdict:** Approve" in clean_preview["markdown"]
+
+    # --no-summary previews a bare approval with its own digest and confirm command.
+    bare_preview = json.loads(
+        runner.invoke(
+            app,
+            [*base_args, "--event", "approve", "--body", "Looks good.", "--no-summary", "--json"],
+        ).stdout
+    )
+    assert bare_preview["status"] == "needs_confirmation"
+    assert "**Verdict:**" not in bare_preview["markdown"]
+    assert bare_preview["confirm_command"].endswith(
+        f"--no-summary --confirm {bare_preview['digest']}"
+    )
+    assert bare_preview["digest"] != clean_preview["digest"]
 
     # Stale commit blocks clean approval.
     head_state["head"] = "moved-head"
@@ -1172,9 +1193,20 @@ def test_post_explicit_approve_and_request_changes_confirmation_and_safety(
         ],
     )
     assert clean_post.exit_code == 0, clean_post.output
-    assert posted == [
-        {"event": "APPROVE", "commit_id": "head-sha-1", "body": "Looks good.", "comments": []}
-    ]
+    assert len(posted) == 1
+    assert {key: posted[0][key] for key in ("event", "commit_id", "comments")} == {
+        "event": "APPROVE",
+        "commit_id": "head-sha-1",
+        "comments": [],
+    }
+    body = str(posted[0]["body"])
+    assert body.startswith(
+        "Looks good.\n\n---\n\n**Verdict:** Approve\n"
+        "**Bottom line:** Nothing to change to merge. P0: 0 · P1: 0 · P2: 0\n"
+        "**Summary:** Magoo reviewed commit `head-sha-1` (2 files changed) "
+        "and found no open issues.\n\n**How Magoo reviewed this**\n- Recipe `quick`\n"
+    )
+    assert "covering 9 lenses: Correctness · Error handling & failure modes · " in body
     recorded = [json.loads(line) for line in folder.posts.read_text().splitlines() if line.strip()]
     assert recorded[-1]["event"] == "APPROVE"
     assert recorded[-1]["commit_id"] == "head-sha-1"

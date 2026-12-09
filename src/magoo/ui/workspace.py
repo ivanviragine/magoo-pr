@@ -19,8 +19,9 @@ from magoo.engine.receipts import RunReceipts
 from magoo.findings.evidence import FindingError, load_completed_outcome
 from magoo.recipes import loader
 from magoo.recipes.models import ResolvedRunConfig
-from magoo.report import post, walk
+from magoo.report import post, summary, walk
 from magoo.report.browser import pr_url, render_html
+from magoo.report.markdown import render_markdown
 from magoo.targets import pr
 from magoo.targets.base import PullRequestIdentity, ReviewTarget
 
@@ -41,6 +42,7 @@ class PostPreview:
     review_body: str
     event: walk.ReviewEvent
     digest: str
+    summary: bool = False
 
 
 @dataclass(slots=True)
@@ -558,6 +560,13 @@ class Workspace:
         cap, items = post.load_draft_review(run)
         identity = post.pr_identity_from_run(run)
         assert identity is not None
+        approval_summary = summary.render_review_summary(
+            run,
+            Plan.model_validate(store.read_json(run.plan)),
+            load_completed_outcome(run),
+            event="APPROVE",
+            reviewed_commit=identity.reviewed_head_sha,
+        )
         delivery = run.read_state().get("delivery")
         recorded = delivery if isinstance(delivery, dict) else {}
         last_post = next(
@@ -616,6 +625,10 @@ class Workspace:
             else last_post.get("at"),
             "comments": serialized_comments,
             "discussions": discussions_by_id,
+            "approval_summary": {
+                "markdown": approval_summary,
+                "html": render_markdown(approval_summary),
+            },
         }
 
     def overlaps(self, run_id: int) -> dict[str, Any]:
@@ -653,6 +666,7 @@ class Workspace:
         review_body: str,
         event: walk.ReviewEvent = "COMMENT",
         replies: dict[str, dict[str, str]] | None = None,
+        summary: bool = False,
     ) -> dict[str, Any]:
         clean_replies = replies or {}
         with self.delivery_lock:
@@ -666,11 +680,18 @@ class Workspace:
                 event=event,
                 replies=clean_replies,
                 preview_only=True,
+                summary=summary,
             )
             if result.get("needs_confirmation"):
                 token = secrets.token_urlsafe(24)
                 self.pending[run_id] = PostPreview(
-                    token, bodies, clean_replies, review_body, result["event"], result["digest"]
+                    token,
+                    bodies,
+                    clean_replies,
+                    review_body,
+                    result["event"],
+                    result["digest"],
+                    summary,
                 )
                 return {**result, "approval": token}
             return result
@@ -690,6 +711,7 @@ class Workspace:
                 event=preview.event,
                 replies=preview.replies,
                 confirm_digest=preview.digest,
+                summary=preview.summary,
             )
 
     def cancel_post(self, run_id: int, token: str) -> None:
@@ -708,6 +730,7 @@ class Workspace:
         replies: dict[str, dict[str, str]] | None = None,
         preview_only: bool = False,
         confirm_digest: str | None = None,
+        summary: bool = False,
     ) -> dict[str, Any]:
         run = self._run(run_id)
         reply_targets = {fid: entry["thread_id"] for fid, entry in (replies or {}).items()}
@@ -724,6 +747,7 @@ class Workspace:
                 reply_bodies=reply_bodies or None,
                 preview_only=preview_only,
                 confirm_digest=confirm_digest,
+                summary=summary,
             )
             if result.get("posted"):
                 posted_at = store.now()

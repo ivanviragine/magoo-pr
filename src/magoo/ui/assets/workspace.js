@@ -707,6 +707,8 @@ function updateCommentCount() {
     (event === "REQUEST_CHANGES" && (reviewCount > 0 || hasSummary));
   const missingRequestChanges = event === "REQUEST_CHANGES" && !reviewCount && !hasSummary;
   const missingComment = event === "COMMENT" && !count;
+  $("summary-field").hidden = event !== "APPROVE" || !comments.approval_summary;
+  $("include-summary").disabled = preparingPreview || !comments.posting_available;
   $("comment-count").textContent = `${count} selected · ${cap} maximum`;
   $("copy-batch").disabled = !count;
   for (const row of draftRows) {
@@ -762,6 +764,7 @@ async function openComments(id, {force = false, preserveEdits = false} = {}) {
     commentEdits.set(commentRun, {
       reviewBody: reviewBody.value,
       reviewEvent: $("review-event").value,
+      includeSummary: $("include-summary").checked,
       drafts: new Map(draftRows.map(row => [
         row.id, {
           keep: row.keep.checked,
@@ -786,6 +789,10 @@ async function openComments(id, {force = false, preserveEdits = false} = {}) {
   // A clean review has nothing to comment on, so approval is the useful default.
   $("review-event").value = edits?.reviewEvent ??
     (clean && comments.posting_available ? "APPROVE" : "COMMENT");
+  $("include-summary").checked = edits?.includeSummary ?? true;
+  $("summary-preview").open = false;
+  // The server renderer escapes raw HTML and filters links from the Markdown.
+  $("summary-html").innerHTML = comments.approval_summary?.html || "";
   $("comment-target").textContent =
     `${comments.destination} · Run ${id} · ${comments.head.slice(0, 10)}`;
   $("comment-target").title = comments.head;
@@ -798,7 +805,8 @@ async function openComments(id, {force = false, preserveEdits = false} = {}) {
   container.replaceChildren();
   if (clean) {
     container.textContent = comments.posting_available
-      ? "No open findings. Approve the pull request, with an optional main review comment."
+      ? "No open findings. Approve the pull request with Magoo's review summary, " +
+        "your own main comment, or both."
       : "No open findings to post.";
   }
   if (!comments.posting_available) {
@@ -1214,6 +1222,7 @@ async function previewPost(
       replies,
       review_body: body,
       event: eventChoice,
+      summary: eventChoice === "APPROVE" && $("include-summary").checked,
     });
     if (request !== navigation || seq !== previewSeq) {
       if (result.approval) await api("cancel-post", {run, approval: result.approval});
