@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 from crossby import api
-from crossby.api import AskRequest, AskResult
+from crossby.api import AskRequest, AskResult, AskStatus, CliProvenance
 from tests.test_pipeline_and_receipts import (
     _baseline_payload,
     _challenge_payload,
@@ -405,6 +405,91 @@ def test_browser_report_distinguishes_incomplete_and_unverified_runs(server: Rev
     assert "Stage receipts have not been saved (<code>receipts.json</code>)" in inspect()
 
 
+def test_browser_resumes_an_incomplete_run_from_its_completed_stages(
+    server: ReviewServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stages: list[str] = []
+    challenger_down = Event()
+    challenger_down.set()
+
+    def flaky_ask(request: AskRequest, **kwargs: Any) -> AskResult:
+        prompt = request.prompt
+        if "Phase 5 (Adversarial Challenge)" in prompt:
+            stages.append("challenger")
+            if challenger_down.is_set():
+                return AskResult(
+                    status=AskStatus.FAILED,
+                    error="quota exceeded",
+                    duration_seconds=0.5,
+                    provenance=CliProvenance(tool=request.backend.tool, installed_version="1.0.0"),
+                    failure_reason=api.FailureReason.RATE_LIMITED,
+                    delivery="prompt",
+                )
+        elif "blind baseline code review" in prompt or "Phases 2-4" in prompt:
+            stages.append("stage 1")
+        return _ask(request, **kwargs)
+
+    monkeypatch.setattr(pipeline, "execute_run", partial(pipeline.execute_run, ask=flaky_ask))
+    assert _request(server, "/api/preview", {"tab": 1, "target": "123", "tool": "claude"})[0] == 202
+    _wait_for_worker(server)
+    job = server.workspace.review_tabs()[0]
+    assert _request(server, "/api/start", {"tab": 1, "preview": job["preview"]})[0] == 202
+    _wait_for_worker(server)
+    job = server.workspace.review_tabs()[0]
+    assert job["status"] == "failed" and job["resumable"] is True, job
+    run_id = job["run"]
+    assert "stage 1" in stages and "challenger" in stages
+    row = _request(server, "/api/status")[1]["runs"][0]
+    assert row["id"] == run_id and row["resumable"] is True
+    assert _request(server, "/api/open-report", {"run": run_id})[1]["resumable"] is True
+
+    # Plans saved before owned workspaces cannot resume, so the browser does not offer it.
+    run = store.find_run(server.workspace.root, run_id)
+    plan = store.read_json(run.plan)
+    store.write_json(run.plan, {**plan, "repo_workspace": None})
+    assert _request(server, "/api/status")[1]["runs"][0]["resumable"] is False
+    assert _request(server, "/api/open-report", {"run": run_id})[1]["resumable"] is False
+    status, refused = _request(server, "/api/resume", {"run": run_id})
+    assert status == 400 and "can resume" in refused["error"]
+    store.write_json(run.plan, plan)
+    assert _request(server, "/api/resume", {"run": 999})[0] == 400
+
+    # A run that is already executing in another tab cannot start twice.
+    with server.workspace.lock:
+        server.workspace.tabs[1].job["status"] = "running"
+    status, busy = _request(server, "/api/resume", {"run": run_id})
+    assert status == 400 and "already running" in busy["error"]
+    with server.workspace.lock:
+        server.workspace.tabs[1].job["status"] = "failed"
+    assert list(server.workspace.tabs) == [1]
+
+    # Resuming from Runs opens a tab labelled with the run's pull request.
+    stages.clear()
+    status, resumed = _request(server, "/api/resume", {"run": run_id})
+    assert status == 202, resumed
+    assert resumed["tab"] == 2 and resumed["run"] == run_id
+    assert resumed["status"] == "starting"
+    assert resumed["options"]["target"] == "123"
+    _wait_for_worker(server, 2)
+    job = server.workspace.tabs[2].snapshot()
+    assert job["status"] == "failed" and job["resumable"] is True, job
+    assert "stage 1" not in stages
+
+    # Resuming in place continues in the same tab and completes the review.
+    challenger_down.clear()
+    stages.clear()
+    status, resumed = _request(server, "/api/resume", {"run": run_id, "tab": 2})
+    assert status == 202 and resumed["tab"] == 2, resumed
+    _wait_for_worker(server, 2)
+    job = server.workspace.tabs[2].snapshot()
+    assert job["status"] == "done" and job["resumable"] is False, job
+    assert stages == ["challenger"]
+    events = store.read_events(run.events)
+    assert sum(event.type == EventType.CONVERSATION_CONTINUED for event in events) == 2
+    assert _request(server, "/api/status")[1]["runs"][0]["resumable"] is False
+    assert _request(server, "/api/resume", {"run": run_id})[0] == 400
+
+
 def test_browser_offers_inline_drafts_for_findings_beyond_the_saved_cap(
     server: ReviewServer,
     services: tuple[dict[str, str], list[dict[str, object]]],
@@ -667,6 +752,23 @@ def test_browser_explicit_approve_clean_run_and_request_changes_confirmation(
     assert posted[-1]["event"] == "APPROVE"
     assert posted[-1]["comments"] == []
     assert posted[-1]["body"] == "Clean review."
+
+    # The browser's clean-run approval sends no findings and no main comment.
+    status, bare_preview = _request(
+        server, "/api/preview-post", {"run": run_id, "event": "APPROVE"}
+    )
+    assert status == 200, bare_preview
+    assert bare_preview["event"] == "APPROVE" and bare_preview["items"] == 0
+    status, approved = _request(
+        server, "/api/post", {"run": run_id, "approval": bare_preview["approval"]}
+    )
+    assert status == 200 and approved["posted"] is True
+    assert posted[-1] == {
+        "event": "APPROVE",
+        "commit_id": posted[-2]["commit_id"],
+        "body": "",
+        "comments": [],
+    }
 
 
 def test_browser_thread_overlaps_and_explicit_thread_reply_confirmation(

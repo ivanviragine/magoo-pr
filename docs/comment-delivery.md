@@ -17,6 +17,9 @@ see how each draft renders. If you leave the main comment blank and post only
 inline drafts, Magoo uses “See the inline review comments.”
 
 Choose **Preview GitHub review** to check the destination, anchors, and text.
+When a completed run has no open findings, the action defaults to **Approve**
+and **Preview approval** prepares an approval with no inline comments. Add a
+main review comment if you want the approval to include one.
 **Post review to GitHub** sends the batch after rechecking the reviewed refs and
 existing comments. After GitHub accepts the review, the comment editor shows
 the delivery time and a link to the pull request.

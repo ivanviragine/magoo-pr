@@ -6,7 +6,10 @@ Every run is stored sequentially per repository under
 `magoo report <N|last>`, resumed with `magoo resume <N>`, and referenced as
 follow-up baselines via `--prior <N|last>`. If the worker exits before recording a
 final state, run listings display `interrupted` and the resume command. Resume
-reuses completed stages recorded in the journal.
+reuses completed stages recorded in the journal. In `magoo ui`, failed, partial,
+stopped, and interrupted runs offer **Resume review** in **Runs**, in the review
+tab, and in the report. Runs saved before owned review workspaces can't resume;
+start a new review instead.
 
 ## Run directory layout
 

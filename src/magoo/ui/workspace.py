@@ -56,6 +56,7 @@ class ReviewTab:
 
 
 _BUSY = frozenset({"checking", "starting", "running", "stopping"})
+_RESUMABLE = frozenset({"failed", "partial", "stopped", "interrupted"})
 
 
 class Workspace:
@@ -146,7 +147,8 @@ class Workspace:
         latest = []
         for run_id in reversed(store.run_ids(self.root)[-30:]):
             with contextlib.suppress(store.StoreError, ValueError):
-                state = store.listed_run_state(self._run(run_id))
+                run = self._run(run_id)
+                state = store.listed_run_state(run)
                 latest.append(
                     {
                         "id": run_id,
@@ -155,9 +157,33 @@ class Workspace:
                         "status": state.get("status", "unknown"),
                         "ended": state.get("ended"),
                         "resume_command": state.get("resume_command"),
+                        "resumable": self._resume_plan(run, state) is not None,
                     }
                 )
         return latest
+
+    @staticmethod
+    def _resume_plan(
+        run: store.RunFolder, state: dict[str, Any] | None = None
+    ) -> dict[str, Any] | None:
+        """Return the saved plan when the browser can resume this run, else None."""
+        status = (store.listed_run_state(run) if state is None else state).get("status")
+        if status not in _RESUMABLE:
+            return None
+        try:
+            plan = store.read_json(run.plan)
+        except store.StoreError:
+            return None
+        # Plans saved before owned workspaces cannot resume; see pipeline.execute_run.
+        if not isinstance(plan, dict) or plan.get("repo_workspace") != "owned":
+            return None
+        return plan
+
+    def resumable(self, run_id: int) -> bool:
+        try:
+            return self._resume_plan(self._run(run_id)) is not None
+        except (store.StoreError, ValueError):
+            return False
 
     def review_tabs(self) -> list[dict[str, Any]]:
         with self.lock:
@@ -286,26 +312,78 @@ class Workspace:
                 plan=prepared.plan,
                 inputs=prepared.inputs,
             )
-            with self.lock:
-                tab.job.update(run=folder.id)
-                if not tab.cancel.is_set():
-                    tab.job.update(status="running")
+        except (RuntimeError, OSError, ValueError) as exc:
+            self._update(tab, status="failed", message=str(exc))
+            return
+        self._update(tab, run=folder.id)
+        self._execute(tab, folder, target=prepared.target, config=prepared.config)
+
+    def resume(self, run_id: int, tab_id: int | None = None) -> dict[str, Any]:
+        """Continue an incomplete run in a tab, reusing its completed stages."""
+        run = self._run(run_id)
+        plan = self._resume_plan(run)
+        if plan is None:
+            raise ValueError("Only a failed, partial, stopped, or interrupted review can resume.")
+        target = plan.get("target")
+        pull_request = target.get("pull_request") if isinstance(target, dict) else None
+        number = pull_request.get("number") if isinstance(pull_request, dict) else None
+        recipe = str(plan.get("recipe") or "")
+        options = {
+            "target": str(number) if number else "",
+            "recipe": recipe if recipe and self._recipes_include(recipe) else "",
+            "tool": "",
+            "model": "",
+            "effort": "",
+        }
+        with self.lock:
+            if self.closed:
+                raise ValueError("Magoo is shutting down.")
+            reused = None if tab_id is None else self._tab(tab_id)
+            if reused is not None and reused.job["status"] in _BUSY:
+                raise ValueError("This tab already has a review or preflight running.")
+            if any(
+                item.job.get("run") == run_id and item.job["status"] in _BUSY
+                for item in self.tabs.values()
+            ):
+                raise ValueError(f"Run {run_id} is already running in another tab.")
+            job: dict[str, Any] = {"options": options}
+            if reused is not None and reused.job.get("run") == run_id:
+                job.update(
+                    {key: reused.job[key] for key in ("options", "plan") if key in reused.job}
+                )
+            tab = reused or self._new_tab()
+            tab.prepared = None
+            tab.cancel = Event()
+            tab.job = {
+                **job,
+                "status": "starting",
+                "run": run_id,
+                "progress": f"Resuming run {run_id} from its completed stages",
+            }
+            self._spawn(tab, lambda: self._execute(tab, run, resume=True))
+            return tab.snapshot()
+
+    def _execute(self, tab: ReviewTab, run: store.RunFolder, **options: Any) -> None:
+        with self.lock:
+            if not tab.cancel.is_set():
+                tab.job.update(status="running")
+        try:
             result = pipeline.execute_run(
-                folder,
+                run,
                 cancel=tab.cancel,
-                target=prepared.target,
-                config=prepared.config,
                 on_progress=lambda message: self._update(tab, progress=message),
+                **options,
             )
-            state = folder.read_state()
+            state = run.read_state()
             self._update(
                 tab,
                 status="done" if result.trustworthy else state.get("status", "failed"),
                 message=state.get("reason") or "",
                 exit_code=result.exit_code,
+                resumable=self.resumable(run.id),
             )
         except (RuntimeError, OSError, ValueError) as exc:
-            self._update(tab, status="failed", message=str(exc))
+            self._update(tab, status="failed", message=str(exc), resumable=self.resumable(run.id))
 
     def stop(self, tab_id: int) -> dict[str, Any]:
         with self.lock:
