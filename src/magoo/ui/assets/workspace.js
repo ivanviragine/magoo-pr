@@ -160,6 +160,7 @@ const statuses = {
   stopping: "Stopping review",
   running: "Review running",
   failed: "Review incomplete",
+  partial: "Review partially completed",
   stopped: "Review stopped",
   done: "Review complete",
   empty: "No changes to review",
@@ -167,7 +168,8 @@ const statuses = {
 
 const tabBadges = {
   checking: "Checking", ready: "Ready", refused: "Refused", starting: "Starting",
-  running: "Running", stopping: "Stopping", failed: "Incomplete", stopped: "Stopped",
+  running: "Running", stopping: "Stopping", failed: "Incomplete", partial: "Partial",
+  stopped: "Stopped",
   done: "Complete", empty: "No changes",
 };
 
@@ -255,14 +257,17 @@ function renderActive() {
   $("progress").hidden = !progress;
   $("plan").textContent = job.plan || "";
   $("plan-details").hidden = !job.plan || busyStatuses.has(job.status);
-  const key = JSON.stringify([activeTab, job.status, job.run]);
+  const key = JSON.stringify([activeTab, job.status, job.run, job.resumable]);
   if (key !== jobKey) {
     jobKey = key;
     $("plan-details").open = ["ready", "refused"].includes(job.status);
-    const finished = ["done", "failed", "stopped"].includes(job.status);
+    const finished = ["done", "failed", "partial", "stopped"].includes(job.status);
     $("job-actions").hidden = !(finished && job.run);
     $("job-actions").replaceChildren(...(finished && job.run
-      ? runActions({id: job.run, status: job.status, target: "pr:"})
+      ? runActions(
+        {id: job.run, status: job.status, target: "pr:", resumable: job.resumable},
+        () => tabAction("resume", {run: job.run}),
+      )
       : []));
   }
 }
@@ -396,13 +401,25 @@ $("stop").onclick = () => tabAction("stop");
 
 async function readReport(id) {
   const request = ++navigation;
-  const {url} = await api("open-report", {run: id, embedded: true});
+  const {url, resumable} = await api("open-report", {run: id, embedded: true});
   if (request !== navigation) return;
   reportRun = id;
   $("report-run").textContent = "Run " + id;
   $("report-post").hidden = true;
+  $("report-resume").hidden = !resumable;
   $("report-frame").src = url;
   page("report");
+}
+
+async function resumeRun(id) {
+  // Prefer the tab already showing this run, then an unused tab, over opening another.
+  const states = [...tabStates.values()].filter(state => !state.request);
+  const reusable = states.find(state => state.job.run === id && !busyStatuses.has(state.job.status))
+    || states.find(state => state.job.status === "idle" && !state.dirty);
+  const job = await api("resume", reusable ? {run: id, tab: reusable.job.tab} : {run: id});
+  generation++;
+  readJob(job);
+  activateTab(job.tab);
 }
 
 command($("report-popout"), async () => {
@@ -417,6 +434,7 @@ command($("report-popout"), async () => {
 });
 
 command($("report-post"), () => openComments(reportRun));
+command($("report-resume"), () => resumeRun(reportRun));
 
 window.addEventListener("message", async event => {
   const message = event.data;
@@ -441,12 +459,13 @@ window.addEventListener("message", async event => {
   }
 });
 
-function runActions(run) {
+function runActions(run, resume = () => resumeRun(run.id)) {
   const completed = run.status === "done";
   const allowPost = completed && run.target.startsWith("pr:");
   const buttons = [makeButton(completed ? "Read report" : "Inspect run",
     () => readReport(run.id), completed && !allowPost)];
   if (allowPost) buttons.push(makeButton("Post to GitHub", () => openComments(run.id), true));
+  if (run.resumable) buttons.push(makeButton("Resume review", resume, true));
   return buttons;
 }
 
@@ -466,7 +485,7 @@ function showRuns(runs) {
     const detail = document.createElement("p");
     detail.className = "muted";
     detail.textContent = [run.recipe, run.status, run.ended].filter(Boolean).join(" · ");
-    if (run.resume_command) {
+    if (run.resume_command && !run.resumable) {
       const command = document.createElement("code");
       command.textContent = run.resume_command;
       detail.append(" · Resume with ", command);
@@ -607,6 +626,7 @@ function updateCommentCount() {
   const allowsEmpty = event === "APPROVE" ||
     (event === "REQUEST_CHANGES" && (reviewCount > 0 || hasSummary));
   const missingRequestChanges = event === "REQUEST_CHANGES" && !reviewCount && !hasSummary;
+  const missingComment = event === "COMMENT" && !count;
   $("comment-count").textContent = `${count} selected · ${cap} maximum`;
   $("copy-batch").disabled = !count;
   for (const row of draftRows) {
@@ -617,8 +637,14 @@ function updateCommentCount() {
   const reason = count > cap ? `Select up to ${cap} comments.`
     : blank ? "Fill in or skip empty comments."
     : missingRequestChanges ? "Add a main review comment or keep a finding as a new draft."
+    : missingComment && comments.posting_available
+      ? "Keep a finding, or choose Approve to approve without comments."
     : "";
   $("preview-post").title = reason;
+  if (!preparingPreview) {
+    $("preview-post").textContent = event === "APPROVE" && !count
+      ? "Preview approval" : "Preview GitHub review";
+  }
   $("comment-count").textContent += reason ? " · " + reason : "";
 }
 
@@ -674,7 +700,10 @@ async function openComments(id, {force = false, preserveEdits = false} = {}) {
   comments = result;
   draftRows = [];
   reviewBody.value = edits?.reviewBody ?? "";
-  $("review-event").value = edits?.reviewEvent ?? "COMMENT";
+  const clean = !comments.comments.length;
+  // A clean review has nothing to comment on, so approval is the useful default.
+  $("review-event").value = edits?.reviewEvent ??
+    (clean && comments.posting_available ? "APPROVE" : "COMMENT");
   $("comment-target").textContent =
     `${comments.destination} · Run ${id} · ${comments.head.slice(0, 10)}`;
   $("comment-target").title = comments.head;
@@ -684,7 +713,11 @@ async function openComments(id, {force = false, preserveEdits = false} = {}) {
   $("comment-drafts").open = true;
   const container = $("comment-list");
   container.replaceChildren();
-  if (!comments.comments.length) container.textContent = "No open findings to post.";
+  if (clean) {
+    container.textContent = comments.posting_available
+      ? "No open findings. Approve the pull request, with an optional main review comment."
+      : "No open findings to post.";
+  }
   if (!comments.posting_available) {
     const reason = document.createElement("p");
     reason.textContent = comments.posting_reason || "Review the PR against its current base to post.";
@@ -1101,7 +1134,9 @@ async function previewPost(
       event: result.event,
     };
     // The server renderer escapes raw HTML and filters links from the Markdown.
-    $("payload").innerHTML = result.html || "<p class='muted'>No inline comments or review body.</p>";
+    $("payload").innerHTML = result.html || (result.event === "APPROVE"
+      ? "<p class='muted'>Approval only. No inline comments or review body.</p>"
+      : "<p class='muted'>No inline comments or review body.</p>");
     $("payload-source").open = false;
     $("payload-source").querySelector("pre").textContent = result.markdown;
     $("confirm-event").value = result.event || "COMMENT";
@@ -1124,7 +1159,6 @@ async function previewPost(
   } finally {
     if (seq === previewSeq) {
       preparingPreview = false;
-      $("preview-post").textContent = "Preview GitHub review";
       $("confirm-event").disabled = false;
       $("review-event").disabled = false;
       updateCommentCount();

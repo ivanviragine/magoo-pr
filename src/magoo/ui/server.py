@@ -87,6 +87,11 @@ class _OpenReport(_Input):
     embedded: bool = False
 
 
+class _Resume(_Input):
+    run: int = Field(gt=0)
+    tab: int | None = Field(default=None, gt=0)
+
+
 _ASSETS = {
     "/": ("magoo.ui", "index.html", "text/html"),
     "/workspace.css": ("magoo.ui", "workspace.css", "text/css"),
@@ -276,8 +281,16 @@ class _Handler(BaseHTTPRequestHandler):
             elif self.path == "/api/open-report":
                 report = _OpenReport.model_validate_json(body)
                 self._json(
-                    {"url": self.server.issue_report_ticket(report.run, embedded=report.embedded)}
+                    {
+                        "url": self.server.issue_report_ticket(
+                            report.run, embedded=report.embedded
+                        ),
+                        "resumable": workspace.resumable(report.run),
+                    }
                 )
+            elif self.path == "/api/resume":
+                resume = _Resume.model_validate_json(body)
+                self._json(workspace.resume(resume.run, resume.tab), HTTPStatus.ACCEPTED)
             elif self.path == "/api/recipe":
                 reference = workspace.save_recipe(**_Recipe.model_validate_json(body).model_dump())
                 self._json({"reference": reference, "recipes": workspace.recipes()})

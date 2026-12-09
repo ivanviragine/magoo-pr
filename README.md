@@ -131,7 +131,10 @@ Paste a PR link or enter its number, choose a recipe, preview the plan, and
 start the review. Use **New review** to run another PR in its own tab. Each tab
 shows its own progress and can be stopped independently. After a review finishes,
 open its report in the workspace or choose **Post to GitHub**. Keep, edit, or
-copy drafts, then preview and confirm one GitHub review.
+copy drafts, then preview and confirm one GitHub review. A run with no open
+findings defaults to **Approve**, so you can approve the PR without comments.
+If a review fails, stops, or is interrupted, choose **Resume review** to rerun
+only the stages that didn't finish.
 Use **Recipes** to read existing YAML or save a project draft from a template.
 
 ## Optional coding-agent skills
