@@ -56,6 +56,11 @@
                 <select id="review-recipe" name="recipe"></select>
               </div>
             </div>
+            <input type="hidden" name="prior">
+            <div id="prior-note" class="prior-note" hidden>
+              <p id="prior-text"></p>
+              <button id="clear-prior" type="button">Remove</button>
+            </div>
             <details id="customize">
               <summary>Customize tool, model, and effort</summary>
               <div class="fields">
@@ -115,6 +120,7 @@
           <div class="actions">
             <button id="report-popout" type="button">Open in new tab</button>
             <button id="report-resume" class="primary" type="button" hidden>Resume review</button>
+            <button id="report-follow-up" type="button" hidden>Follow-up review</button>
             <button id="report-post" class="primary" type="button" hidden>Post to GitHub</button>
           </div>
         </div>
@@ -130,6 +136,10 @@
           </div>
         </div>
         <p id="delivery-status" class="delivery-status" role="status" hidden></p>
+        <div id="pr-moved" class="delivery-status moved-banner" data-state="warning" role="status" hidden>
+          <p id="pr-moved-text"></p>
+          <button id="pr-moved-follow-up" class="primary" type="button">Follow-up review</button>
+        </div>
         <p id="comment-error" class="inline-error" role="alert" hidden></p>
         <form id="comment-form" class="panel">
           <div class="field">

@@ -533,6 +533,27 @@ def _last_review_stage(run: store.RunFolder) -> str:
     return ""
 
 
+def _follow_up_summary(outcome: RunOutcome, run_id: int) -> str:
+    """Summarize how this run judged the findings of the run it followed up."""
+    if outcome.prior is None:
+        return ""
+    earlier = [item for item in outcome.raw_findings if item.first_run < run_id]
+    resolved = sum(
+        1
+        for item in earlier
+        if item.resolved_evidence is not None and item.resolved_evidence.run == run_id
+    )
+    still_open = sum(1 for item in earlier if item.status == "open")
+    dismissed = sum(1 for item in earlier if item.status == "dismissed")
+    parts = [f"{resolved} resolved", f"{still_open} still open"]
+    if dismissed:
+        parts.append(f"{dismissed} dismissed")
+    return (
+        f"<p class='muted follow-up'>Earlier findings from run {outcome.prior} · "
+        f"{' · '.join(parts)}</p>"
+    )
+
+
 def _incomplete_summary(
     run: store.RunFolder, state: dict[str, Any], verification_error: str
 ) -> tuple[str, str]:
@@ -636,6 +657,7 @@ def render_html(
         "</nav></aside><main>",
         f"<div class='overview'><h1>{heading}</h1>",
         f"<p class='counts'>{count_labels}</p>" if count_labels else "",
+        _follow_up_summary(outcome, run.id) if outcome is not None else "",
         f"<p class='gate'>{badge}</p>" if badge else "",
         diagnostics,
     ]

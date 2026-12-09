@@ -317,6 +317,21 @@ label.keep input { margin: .24rem 0 0; }
 .delivery-status { color: var(--success); background: var(--success-bg); }
 .delivery-status[data-state="warning"] { color: var(--warning); background: var(--warning-bg); }
 .inline-error { color: var(--error); background: var(--error-bg); }
+.moved-banner, .prior-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .75rem;
+}
+.moved-banner p, .prior-note p { margin: 0; }
+.moved-banner button, .prior-note button { flex: none; white-space: nowrap; }
+.prior-note {
+  margin: .2rem 0 .85rem;
+  padding: .6rem .85rem;
+  border-radius: 9px;
+  color: var(--accent);
+  background: var(--active);
+}
 #notice {
   position: fixed;
   bottom: .8rem;
