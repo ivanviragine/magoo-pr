@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.17.0](https://github.com/ivanviragine/magoo-pr/compare/v0.16.0...v0.17.0) (2026-12-09)
+
+
+### Features
+
+* **ui:** follow up on reviews after the PR moves ([#86](https://github.com/ivanviragine/magoo-pr/issues/86)) ([a3e699a](https://github.com/ivanviragine/magoo-pr/commit/a3e699a10d4a10225931f21ded8f7777fd8d726a))
+
 ## [0.16.0](https://github.com/ivanviragine/magoo-pr/compare/v0.15.1...v0.16.0) (2026-12-09)
 
 
