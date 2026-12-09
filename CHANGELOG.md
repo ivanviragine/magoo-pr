@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.16.0](https://github.com/ivanviragine/magoo-pr/compare/v0.15.1...v0.16.0) (2026-12-09)
+
+
+### Features
+
+* **ui:** resume incomplete runs and approve clean reviews ([#84](https://github.com/ivanviragine/magoo-pr/issues/84)) ([1037d75](https://github.com/ivanviragine/magoo-pr/commit/1037d7527abb441d7e4759510cb70f1c8032fd85))
+
 ## [0.15.1](https://github.com/ivanviragine/magoo-pr/compare/v0.15.0...v0.15.1) (2026-12-09)
 
 
