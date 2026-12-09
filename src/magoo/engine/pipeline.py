@@ -72,6 +72,7 @@ from magoo.method.schemas import (
     ReconcileClassifyOutput,
     ReconciliationSection,
     ReviewerOutput,
+    discard_malformed_challenge_evidence,
 )
 from magoo.recipes.models import PRIORITY_ORDER, Priority, ReportingPolicy, ResolvedRunConfig
 from magoo.recipes.related import RelatedRepository
@@ -218,6 +219,7 @@ def execute_run(
         on_progress=on_progress,
         project=repo_root,
         diff_lines=len(diff_text.splitlines()),
+        rejected_dir=run.rejected_outputs,
     )
 
     def _progress(msg: str) -> None:
@@ -261,6 +263,9 @@ def execute_run(
 
         ci_snapshot = _load_ci_snapshot(meta)
         ci_block = ci_snapshot.render_context_block() if ci_snapshot is not None else ""
+        reviewer_ci_block = (
+            ci_snapshot.render_context_block(cite_evidence=False) if ci_snapshot is not None else ""
+        )
         if ci_snapshot is not None:
             receipts.ci_status = ci_snapshot.status
             receipts.ci_commit_sha = ci_snapshot.reviewed_commit_sha
@@ -393,7 +398,7 @@ def execute_run(
                 release_context=inputs.release_context,
                 search_commands=seat.search_commands,
                 files=_files_for(seat),
-                ci_block=ci_block,
+                ci_block=reviewer_ci_block,
             )
 
             out = runner.run_project_turn(
@@ -824,6 +829,7 @@ def _run_quick_stage2(
             model_cls=QuickChallengeClassifyOutput,
             validate_extra=validate_quick,
             readable_dirs=related_dirs,
+            salvage=discard_malformed_challenge_evidence,
         )
 
     if turn_out.parsed is None or turn_out.turn_id is None:
@@ -858,6 +864,7 @@ def _run_quick_stage2(
         confirmed_ids=[v.id for v in parsed.verdicts if v.verdict == "confirmed"],
         unconfirmed_ids=[v.id for v in parsed.verdicts if v.verdict == "unconfirmed"],
         dropped_ids=[v.id for v in parsed.verdicts if v.verdict == "dropped"],
+        discarded_evidence=list(turn_out.discarded),
         tool=turn_out.tool,
         model=turn_out.model,
         version=turn_out.version,
@@ -987,6 +994,7 @@ def _run_full_stages2_and_3(
                 model_cls=ChallengeOutput,
                 validate_extra=validate_challenge,
                 readable_dirs=related_dirs,
+                salvage=discard_malformed_challenge_evidence,
             )
         if ch_out.parsed is None or ch_out.turn_id is None:
             receipts.challenger = rc.ChallengerReceipt(
@@ -1026,6 +1034,7 @@ def _run_full_stages2_and_3(
             confirmed_ids=[c.draft.id for c in confirmed],
             unconfirmed_ids=[v.id for v in ch_parsed.verdicts if v.verdict == "unconfirmed"],
             dropped_ids=[v.id for v in ch_parsed.verdicts if v.verdict == "dropped"],
+            discarded_evidence=list(ch_out.discarded),
             tool=ch_out.tool,
             model=ch_out.model,
             version=ch_out.version,
@@ -1963,6 +1972,7 @@ def run_discuss(
         turn_timeout=min(plan.turn_timeout, 300.0),
         initial_turn_counter=max_turn,
         project=repo_root,
+        rejected_dir=run.rejected_outputs,
     )
 
     with tempfile.TemporaryDirectory(prefix="magoo-dig-") as tmp_dir:
@@ -2190,6 +2200,7 @@ def apply_finding_revision(
                 turn_timeout=min(plan.turn_timeout, 300.0),
                 initial_turn_counter=max_turn,
                 project=repo_root,
+                rejected_dir=run.rejected_outputs,
             )
             final_seat = plan.final_challenge_seat()
             target_summary = (
@@ -2425,6 +2436,7 @@ def _restore_committed(run: store.RunFolder) -> tuple[dict[tuple[str, str], Turn
                 tool_steps=event.data.get("tool_steps"),
                 reused=True,
                 isolated=bool(event.data.get("isolated")),
+                discarded=tuple(str(note) for note in event.data.get("discarded") or ()),
             )
     return kept, max_num
 
@@ -2457,6 +2469,7 @@ def _try_reuse(
         tool_steps=item.tool_steps,
         reused=True,
         isolated=item.isolated,
+        discarded=item.discarded,
     )
 
 

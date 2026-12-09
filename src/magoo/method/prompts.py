@@ -104,6 +104,21 @@ def _file_list_block(files: tuple[Sequence[str], int] | None) -> str:
     )
 
 
+def _ci_evidence_example(ci_block: str) -> list[dict[str, Any]]:
+    """Show the full CI citation shape whenever CI results are part of the prompt."""
+    if not ci_block.strip():
+        return []
+    return [
+        {
+            "check_name": "Exact check name from the CI results above.",
+            "status": "failing",
+            "commit_sha": "Commit SHA listed for that check.",
+            "addresses_trigger_path": True,
+            "relevance": "What this result shows about the candidate's triggering path.",
+        }
+    ]
+
+
 def _json_contract(example: dict[str, Any]) -> str:
     rendered = json.dumps(example, indent=2)
     return (
@@ -352,7 +367,7 @@ def challenger_prompt(
                         "excerpt": "Exact line(s) inspected in the pinned checkout.",
                     }
                 ],
-                "ci_evidence": [],
+                "ci_evidence": _ci_evidence_example(ci_block),
             }
         ]
     }
@@ -641,6 +656,7 @@ def quick_challenge_classify_prompt(
                 "dominance": "Independent failure.",
                 "specificity": "Introduced by this diff.",
                 "evidence": "src/auth.py:42 dereferences user without None check.",
+                "ci_evidence": _ci_evidence_example(ci_block),
             }
         ],
         "status": "findings",
@@ -938,9 +954,25 @@ Rules:
 _MAX_REPAIR_PREVIOUS_CHARS = 60_000
 
 
-def repair_prompt(errors: Sequence[str], *, previous_output: str | None = None) -> str:
-    """Follow-up correction appended when a stage output fails schema or receipt checks."""
+def repair_prompt(
+    errors: Sequence[str],
+    *,
+    previous_output: str | None = None,
+    schema: dict[str, Any] | None = None,
+) -> str:
+    """Follow-up correction appended when a stage output fails schema or receipt checks.
+
+    Pass ``schema`` for tools that do not enforce a response schema natively, so the
+    correction names every required field rather than only the ones that failed.
+    """
     bullets = "\n".join(f"- {err}" for err in errors)
+    schema_block = ""
+    if schema is not None:
+        schema_block = (
+            "\nThe corrected object must validate against this JSON Schema. Every object lists "
+            "all of its required keys; use exactly those key names and no others:\n"
+            f"```json\n{json.dumps(schema, separators=(',', ':'))}\n```\n"
+        )
     prev_block = ""
     if previous_output and previous_output.strip():
         snippet = previous_output.strip()
@@ -956,5 +988,6 @@ def repair_prompt(errors: Sequence[str], *, previous_output: str | None = None) 
         "Fix ALL of the following issues and return ONE valid JSON object matching the exact "
         "schema above:\n"
         f"{bullets}\n"
+        f"{schema_block}"
         f"{prev_block}"
     )

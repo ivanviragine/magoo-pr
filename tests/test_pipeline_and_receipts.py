@@ -2370,3 +2370,137 @@ def test_ci_evidence_flows_read_only_and_verifies_commit_and_trigger_path_proven
     assert not res_bad_drop.trustworthy
     assert res_bad_drop.receipts.challenger.status == "failed"
     assert "exercises the triggering path" in (res_bad_drop.receipts.challenger.error or "")
+
+
+@pytest.mark.parametrize("verdict", ["confirmed", "dropped"])
+def test_schemaless_challenger_recovers_from_malformed_evidence_without_hiding_findings(
+    repo_with_branch: Path, magoo_home: Path, tmp_path: Path, verdict: str
+) -> None:
+    from magoo.targets.ci import CICheckRecord, CISnapshot
+
+    target = branch_target.resolve(repo_with_branch, "feature")
+    head_sha = target.checkout_ref
+    target.ci_snapshot = CISnapshot(
+        reviewed_commit_sha=head_sha,
+        status="failing",
+        checks=[
+            CICheckRecord(
+                name="CI/typecheck",
+                source="check_run",
+                commit_sha=head_sha,
+                status="failing",
+                conclusion="failure",
+                summary="app.py:6 division error",
+            )
+        ],
+    )
+    config = resolve_run_config(
+        repo_root=repo_with_branch,
+        trusted_source=target.trusted_source,
+        recipe_ref="standard",
+        overrides={"tool": "claude", "challenge_tool": "cursor", "challenge_model": "composer-2.5"},
+    )
+    plan, inputs = build_plan(
+        repo_root=repo_with_branch,
+        target=target,
+        config=config,
+        preflight=_preflight,
+        env={},
+        home=tmp_path,
+    )
+    run_folder = pipeline.prepare_run(
+        repo_root=repo_with_branch, target=target, config=config, plan=plan, inputs=inputs
+    )
+    # What Cursor returned in the field: guessed key names, then a repair missing `status`.
+    attempts_ci = [
+        {"check": "CI/typecheck", "commit": head_sha, "summary": "Typecheck failed."},
+        {
+            "check_name": "CI/typecheck",
+            "commit_sha": head_sha,
+            "addresses_trigger_path": True,
+            "relevance": "Typecheck failed at app.py:6.",
+        },
+    ]
+    challenger_prompts: list[str] = []
+    prompts_seen: dict[str, str] = {}
+
+    def fake_ask(request: AskRequest, **_kwargs: object) -> AskResult:
+        p = request.prompt
+        if "Final Challenge (Phase 9)" in p:
+            prompts_seen["final"] = p
+            return _ok_result(request, _final_challenge_payload(p))
+        if "blind baseline code review" in p:
+            return _ok_result(request, _baseline_payload())
+        if "Phases 2-4" in p:
+            prompts_seen["reviewer"] = p
+            return _ok_result(request, _reviewer_payload(list(LENSES)))
+        if "Phase 5 (Adversarial Challenge)" in p:
+            assert request.backend.tool is api.AIToolID.CURSOR
+            assert request.response_schema is None
+            challenger_prompts.append(p)
+            challenge = _challenge_payload(["F1"])
+            challenge["verdicts"][0].update(
+                verdict=verdict,
+                code_evidence=[
+                    {"path": "app.py", "start_line": 6, "end_line": 5, "excerpt": "return a / b"}
+                ],
+                ci_evidence=[attempts_ci[len(challenger_prompts) - 1]],
+            )
+            return _ok_result(request, challenge, as_json_output=False)
+        prompts_seen["reconciler"] = p
+        return _ok_result(request, _reconcile_payload(finding_ids=["F1"]))
+
+    result = pipeline.execute_run(run_folder, ask=fake_ask, target=target, config=config)
+
+    assert len(challenger_prompts) == ATTEMPTS_PER_TURN
+    first, retry = challenger_prompts
+    example = first.split("## Output format (strict JSON)", 1)[1].split("```json\n", 1)[1]
+    example_ci = json.loads(example.split("\n```", 1)[0])["verdicts"][0]["ci_evidence"]
+    assert [set(entry) for entry in example_ci] == [
+        {"check_name", "status", "commit_sha", "addresses_trigger_path", "relevance"}
+    ]
+    assert "Each entry is an object with exactly these keys" in first
+    assert "Each entry is an object with exactly these keys" not in prompts_seen["reviewer"]
+    correction = retry.split("## CORRECTION REQUIRED", 1)[1]
+    assert "verdicts.0.ci_evidence.0.check_name: Field required" in correction
+    assert (
+        '"required":["check_name","status","commit_sha","addresses_trigger_path","relevance"]'
+        in correction
+    )
+
+    rejected = sorted(run_folder.rejected_outputs.glob("*-challenger-challenger.json"))
+    assert len(rejected) == ATTEMPTS_PER_TURN
+    saved = [store.read_json(path) for path in rejected]
+    assert [item["attempt"] for item in saved] == [1, 2]
+    assert '"check": "CI/typecheck"' in saved[0]["output"]
+    assert "verdicts.0.ci_evidence.0.status: Field required" in saved[1]["errors"]
+
+    challenger = result.receipts.challenger
+    if verdict == "dropped":
+        # A drop resting on discarded CI evidence would hide the finding: fail closed.
+        assert not result.trustworthy
+        assert challenger.status == "failed"
+        assert "ci_evidence.0.status: Field required" in (challenger.error or "")
+        assert challenger.discarded_evidence == []
+        assert "reconciler" not in prompts_seen
+        return
+
+    assert result.trustworthy, result.receipts.reasons
+    assert challenger.status == "confirmed" and challenger.confirmed_ids == ["F1"]
+    assert challenger.discarded_evidence == ["F1 ci_evidence[0] (status: Field required)"]
+    assert any(
+        "discarded: F1 ci_evidence[0] (status: Field required)" in warning
+        for warning in result.receipts.warnings
+    )
+    committed = [
+        event
+        for event in store.read_events(run_folder.events)
+        if event.type is EventType.MESSAGE_COMMITTED and event.data.get("phase") == "challenger"
+    ]
+    assert len(committed) == 1
+    stored = json.loads(committed[0].data["text"])["verdicts"][0]
+    assert stored["ci_evidence"] == []
+    assert stored["code_evidence"][0]["start_line"] == 5
+    assert stored["code_evidence"][0]["end_line"] == 6
+    kept, _ = pipeline._restore_committed(run_folder)
+    assert list(kept[("challenger", "challenger")].discarded) == challenger.discarded_evidence

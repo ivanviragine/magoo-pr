@@ -19,6 +19,7 @@ from pydantic import (
     ConfigDict,
     Field,
     StringConstraints,
+    ValidationError,
     field_validator,
     model_validator,
 )
@@ -106,9 +107,10 @@ class CodeEvidenceRef(_StrictModel):
     excerpt: NonEmpty
 
     @model_validator(mode="after")
-    def _valid_range(self) -> CodeEvidenceRef:
+    def _ordered_range(self) -> CodeEvidenceRef:
+        # Accept a reversed range: excerpt verification still checks the cited lines.
         if self.end_line < self.start_line:
-            raise ValueError("end_line must be greater than or equal to start_line.")
+            self.start_line, self.end_line = self.end_line, self.start_line
         return self
 
 
@@ -136,6 +138,64 @@ class ChallengeVerdict(_StrictModel):
 
 class ChallengeOutput(_StrictModel):
     verdicts: list[ChallengeVerdict]
+
+
+_EVIDENCE_REF_MODELS: dict[str, type[BaseModel]] = {
+    "code_evidence": CodeEvidenceRef,
+    "ci_evidence": CIEvidenceRef,
+}
+
+
+def validation_errors(exc: ValidationError) -> list[str]:
+    """Render Pydantic errors as ``path: message`` lines for repair prompts and receipts."""
+    lines: list[str] = []
+    for error in exc.errors(include_url=False, include_context=False, include_input=False):
+        path = ".".join(str(part) for part in error["loc"]) or "output"
+        lines.append(f"{path}: {error['msg']}")
+    return lines
+
+
+def discard_malformed_challenge_evidence(
+    payload: dict[str, Any],
+) -> tuple[dict[str, Any], list[str]]:
+    """Drop Stage 2 evidence entries that fail their schema where that cannot hide a finding.
+
+    Stage 2 never verifies ``code_evidence``, so a malformed code reference is dropped from
+    any verdict. A malformed ``ci_evidence`` entry is dropped only from a ``confirmed``
+    verdict, so no candidate leaves the review on evidence Magoo threw away. Returns the
+    cleaned payload and one note per discarded entry.
+    """
+    verdicts = payload.get("verdicts")
+    if not isinstance(verdicts, list):
+        return payload, []
+    cleaned = copy.deepcopy(payload)
+    notes: list[str] = []
+    for index, verdict in enumerate(cleaned["verdicts"]):
+        if not isinstance(verdict, dict):
+            continue
+        raw_id = verdict.get("id")
+        label = raw_id.strip() if isinstance(raw_id, str) and raw_id.strip() else f"verdict {index}"
+        for key, ref_model in _EVIDENCE_REF_MODELS.items():
+            if key not in verdict:
+                continue
+            if key == "ci_evidence" and verdict.get("verdict") != "confirmed":
+                continue
+            refs = verdict[key]
+            if not isinstance(refs, list):
+                verdict[key] = []
+                notes.append(f"{label} {key}: expected a list")
+                continue
+            kept: list[Any] = []
+            for position, ref in enumerate(refs):
+                try:
+                    ref_model.model_validate(ref)
+                except ValidationError as exc:
+                    reason = "; ".join(validation_errors(exc))
+                    notes.append(f"{label} {key}[{position}] ({reason})")
+                    continue
+                kept.append(ref)
+            verdict[key] = kept
+    return cleaned, notes
 
 
 # --- Stage 3: Reconcile & Classify (Phases 7-8) ----------------------------

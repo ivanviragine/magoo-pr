@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import re
 import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -35,12 +36,22 @@ from magoo.engine.plan import (
 )
 from magoo.engine.workspaces import owned_seat_workspace
 from magoo.method.prompts import repair_prompt
-from magoo.method.schemas import JsonParseError, extract_json_object, strict_json_schema
+from magoo.method.schemas import (
+    JsonParseError,
+    extract_json_object,
+    strict_json_schema,
+    validation_errors,
+)
 from magoo.review_events import EventType
 from magoo.usage import record_provider_attempt
 
 T = TypeVar("T", bound=BaseModel)
 AskFn = Callable[..., AskResult]
+# Cleans a payload that failed its schema: returns the cleaned payload and one note per
+# discarded part. Only stages whose evidence is safe to drop pass one.
+Salvage = Callable[[dict[str, Any]], tuple[dict[str, Any], list[str]]]
+
+_UNSAFE_FILE_CHARS = re.compile(r"[^A-Za-z0-9._-]")
 
 # Tools with verified native JSON response schemas.
 _DEFAULT_SCHEMA_TOOLS = frozenset(
@@ -73,6 +84,7 @@ class TurnOutcome:
     tool_steps: int | None
     reused: bool = False
     isolated: bool = False
+    discarded: tuple[str, ...] = ()
 
 
 def supports_response_schema(tool: str) -> bool:
@@ -102,6 +114,7 @@ class TurnRunner:
         on_progress: Callable[[str], None] | None = None,
         project: Path | None = None,
         diff_lines: int | None = None,
+        rejected_dir: Path | None = None,
     ) -> None:
         self.log = log
         self.ask_fn = ask_fn
@@ -110,6 +123,7 @@ class TurnRunner:
         self.on_progress = on_progress
         self.project = project
         self.diff_lines = diff_lines
+        self.rejected_dir = rejected_dir
         self._turns = initial_turn_counter
         self._lock = threading.Lock()
 
@@ -125,6 +139,37 @@ class TurnRunner:
             self._turns += 1
             return f"t{self._turns}"
 
+    def _keep_rejected(
+        self,
+        *,
+        turn_id: str,
+        phase: str,
+        seat_id: str,
+        attempt: int,
+        errors: Sequence[str],
+        text: str,
+    ) -> Path | None:
+        """Save a rejected attempt's raw output so a failed stage can be inspected later."""
+        if self.rejected_dir is None:
+            return None
+        name = _UNSAFE_FILE_CHARS.sub("_", f"{turn_id}-{phase}-{seat_id}") + ".json"
+        path = self.rejected_dir / name
+        try:
+            store.write_json(
+                path,
+                {
+                    "turn": turn_id,
+                    "phase": phase,
+                    "participant": seat_id,
+                    "attempt": attempt,
+                    "errors": list(errors),
+                    "output": text,
+                },
+            )
+        except OSError:
+            return None
+        return path
+
     def run_project_turn(
         self,
         *,
@@ -136,6 +181,7 @@ class TurnRunner:
         model_cls: type[T],
         validate_extra: Callable[[T], list[str]] | None = None,
         readable_dirs: Sequence[Path] = (),
+        salvage: Salvage | None = None,
     ) -> TurnOutcome:
         with owned_seat_workspace(
             seat_id=seat.id, tool=AIToolID(seat.tool), checkout=worktree, inputs=inputs
@@ -153,6 +199,7 @@ class TurnRunner:
                 model_cls=model_cls,
                 validate_extra=validate_extra,
                 readable_dirs=(worktree, *readable_dirs),
+                salvage=salvage,
             )
 
     def run_turn(
@@ -166,11 +213,19 @@ class TurnRunner:
         validate_extra: Callable[[T], list[str]] | None = None,
         readable_dirs: Sequence[Path] = (),
         require_baseline_isolation: bool = False,
+        salvage: Salvage | None = None,
     ) -> TurnOutcome:
-        """Execute one seat turn with up to 2 attempts (repairing schema/receipt errors)."""
+        """Execute one seat turn with up to 2 attempts (repairing schema/receipt errors).
+
+        When the last attempt still fails its schema, ``salvage`` may clean the payload; the
+        cleaned output is accepted only if it then passes the schema and ``validate_extra``.
+        """
         tool_id = AIToolID(seat.tool)
         effort = EffortLevel(seat.effort) if seat.effort else None
         schema = strict_json_schema(model_cls) if supports_response_schema(seat.tool) else None
+        # Tools without native schemas see the full schema when correcting their output.
+        repair_schema = strict_json_schema(model_cls) if schema is None else None
+        last_rejected: Path | None = None
         sent = prompt
         last_error = "no attempt was made"
         last_model = seat.model or ""
@@ -342,33 +397,77 @@ class TurnRunner:
                         tool_steps=last_tool_steps,
                     )
                 if result.status is AskStatus.INVALID_OUTPUT:
-                    sent = prompt + repair_prompt([reason], previous_output=_extract_text(result))
+                    invalid_text = _extract_text(result)
+                    last_rejected = self._keep_rejected(
+                        turn_id=turn_id,
+                        phase=phase,
+                        seat_id=seat.id,
+                        attempt=attempt,
+                        errors=[reason],
+                        text=invalid_text,
+                    )
+                    sent = prompt + repair_prompt(
+                        [reason], previous_output=invalid_text, schema=repair_schema
+                    )
                 continue
 
             text = _extract_text(result)
             try:
                 payload = extract_json_object(text)
-                parsed = model_cls.model_validate(payload)
             except JsonParseError as exc:
                 last_error = f"invalid JSON output: {exc}"
-                sent = prompt + repair_prompt([last_error], previous_output=text)
-                continue
-            except ValidationError as exc:
-                errors = []
-                for error in exc.errors(
-                    include_url=False, include_context=False, include_input=False
-                ):
-                    path = ".".join(str(part) for part in error["loc"]) or "output"
-                    errors.append(f"{path}: {error['msg']}")
-                last_error = "invalid JSON output: " + "\n".join(errors)
-                sent = prompt + repair_prompt(errors, previous_output=text)
+                last_rejected = self._keep_rejected(
+                    turn_id=turn_id,
+                    phase=phase,
+                    seat_id=seat.id,
+                    attempt=attempt,
+                    errors=[last_error],
+                    text=text,
+                )
+                sent = prompt + repair_prompt(
+                    [last_error], previous_output=text, schema=repair_schema
+                )
                 continue
 
-            extra_errors = validate_extra(parsed) if validate_extra is not None else []
-            if extra_errors:
-                last_error = "; ".join(extra_errors)
-                sent = prompt + repair_prompt(extra_errors, previous_output=text)
-                continue
+            discarded: list[str] = []
+            try:
+                parsed = model_cls.model_validate(payload)
+            except ValidationError as exc:
+                errors = validation_errors(exc)
+                last_error = "invalid JSON output: " + "\n".join(errors)
+                last_rejected = self._keep_rejected(
+                    turn_id=turn_id,
+                    phase=phase,
+                    seat_id=seat.id,
+                    attempt=attempt,
+                    errors=errors,
+                    text=text,
+                )
+                recovered = (
+                    _salvage(payload, model_cls, salvage, validate_extra)
+                    if salvage is not None and attempt == ATTEMPTS_PER_TURN
+                    else None
+                )
+                if recovered is None:
+                    sent = prompt + repair_prompt(
+                        errors, previous_output=text, schema=repair_schema
+                    )
+                    continue
+                parsed, discarded = recovered
+            else:
+                extra_errors = validate_extra(parsed) if validate_extra is not None else []
+                if extra_errors:
+                    last_error = "; ".join(extra_errors)
+                    last_rejected = self._keep_rejected(
+                        turn_id=turn_id,
+                        phase=phase,
+                        seat_id=seat.id,
+                        attempt=attempt,
+                        errors=extra_errors,
+                        text=text,
+                    )
+                    sent = prompt + repair_prompt(extra_errors, previous_output=text)
+                    continue
 
             canonical_text = parsed.model_dump_json(indent=2)
             outside_reads_blocked = seat.stage == "baseline" and any(
@@ -412,7 +511,13 @@ class TurnRunner:
                 tool_steps=last_tool_steps,
                 duration_seconds=total_duration,
                 isolated=outside_reads_blocked,
+                **({"discarded": discarded} if discarded else {}),
             )
+            if discarded:
+                self.emit_progress(
+                    f"[{phase}] {seat.id} discarded malformed evidence after retries: "
+                    + "; ".join(discarded)
+                )
             steps_note = f", {last_tool_steps} tool steps" if last_tool_steps is not None else ""
             self.emit_progress(f"[{phase}] {seat.id} done ({total_duration:.1f}s{steps_note})")
             return TurnOutcome(
@@ -426,9 +531,12 @@ class TurnRunner:
                 duration_s=total_duration,
                 tool_steps=last_tool_steps,
                 isolated=outside_reads_blocked,
+                discarded=tuple(discarded),
             )
 
         self.emit_progress(f"[{phase}] {seat.id} failed ({total_duration:.1f}s): {last_error}")
+        if last_rejected is not None:
+            self.emit_progress(f"[{phase}] {seat.id} rejected output saved to {last_rejected}")
         return TurnOutcome(
             turn_id=None,
             parsed=None,
@@ -440,6 +548,25 @@ class TurnRunner:
             duration_s=total_duration,
             tool_steps=last_tool_steps,
         )
+
+
+def _salvage(
+    payload: dict[str, Any],
+    model_cls: type[T],
+    salvage: Salvage,
+    validate_extra: Callable[[T], list[str]] | None,
+) -> tuple[T, list[str]] | None:
+    """Return the cleaned output and its notes, or None when cleaning does not make it pass."""
+    cleaned, notes = salvage(payload)
+    if not notes:
+        return None
+    try:
+        parsed = model_cls.model_validate(cleaned)
+    except ValidationError:
+        return None
+    if validate_extra is not None and validate_extra(parsed):
+        return None
+    return parsed, notes
 
 
 def _extract_text(result: AskResult) -> str:

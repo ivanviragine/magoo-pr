@@ -18,6 +18,7 @@ reuses completed stages recorded in the journal.
 | `inputs.json` / `context.md` | Captured plan inputs and prepared review context |
 | `events.jsonl` | Append-only event stream (stage start/finish, tool steps, retries) enabling `magoo resume` |
 | `receipts.json` | Machine-verifiable stage receipts: context hash, baseline seal, lens coverage, reconciliation, and final challenge decisions |
+| `rejected-outputs/` | Raw output of each attempt Magoo rejected (unparseable JSON, schema errors, or failed receipt checks), with the errors, for diagnosing failed stages |
 | `baseline-review.md` | Blind first-impressions pass, present when the baseline completes |
 | `findings-draft.md` | All candidate findings from every reviewer seat |
 | `findings-final.md` | Candidates that passed the draft challenge, with its verdicts and refutation notes |
