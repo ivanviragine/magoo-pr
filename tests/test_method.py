@@ -2,16 +2,25 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
 from pydantic import ValidationError
 
 from magoo.method.lenses import LENS_DEFINITIONS, LENSES, normalize_lens, render_lenses
-from magoo.method.prompts import IndexedDraft, baseline_prompt, challenger_prompt, reviewer_prompt
+from magoo.method.prompts import (
+    IndexedDraft,
+    baseline_prompt,
+    challenger_prompt,
+    quick_challenge_classify_prompt,
+    repair_prompt,
+    reviewer_prompt,
+)
 from magoo.method.schemas import (
     BaselineOutput,
     ChallengeOutput,
+    CIEvidenceRef,
     CodeEvidenceRef,
     DigOutput,
     FinalChallengeOutput,
@@ -21,9 +30,11 @@ from magoo.method.schemas import (
     ReconcileOverlap,
     ReviewerOutput,
     ThreadOverlapOutput,
+    discard_malformed_challenge_evidence,
     extract_json_object,
     strict_json_schema,
 )
+from magoo.targets.ci import CICheckRecord, CISnapshot
 
 
 def _assert_strict_objects(node: Any) -> None:
@@ -72,15 +83,159 @@ def test_strict_json_schemas_enforce_closed_objects_and_all_required(model_cls: 
     _assert_strict_objects(schema)
 
 
-def test_code_evidence_ref_validates_line_order() -> None:
+def test_code_evidence_ref_orders_a_reversed_line_range() -> None:
     ref = CodeEvidenceRef(
         path="src/auth.py", start_line=10, end_line=12, excerpt="if user is None:"
     )
-    assert ref.end_line == 12
-    with pytest.raises(
-        ValidationError, match="end_line must be greater than or equal to start_line"
+    assert (ref.start_line, ref.end_line) == (10, 12)
+    reversed_ref = CodeEvidenceRef.model_validate(
+        {"path": "src/auth.py", "start_line": "12", "end_line": 10, "excerpt": "if user is None:"}
+    )
+    assert (reversed_ref.start_line, reversed_ref.end_line) == (10, 12)
+    with pytest.raises(ValidationError):
+        CodeEvidenceRef(path="src/auth.py", start_line=0, end_line=10, excerpt="if user is None:")
+
+
+def _ci_ref(**changes: Any) -> dict[str, Any]:
+    return {
+        "check_name": "CI/test",
+        "status": "failing",
+        "commit_sha": "abc1234567",
+        "addresses_trigger_path": True,
+        "relevance": "Fails on the trigger path.",
+        **changes,
+    }
+
+
+def _verdict(fid: str, verdict: str, **evidence: Any) -> dict[str, Any]:
+    return {
+        "id": fid,
+        "verdict": verdict,
+        "challenge": "Tried to refute it.",
+        "plausibility": "Reachable.",
+        "dominance": "Independent.",
+        "specificity": "Introduced.",
+        "evidence": "app.py:6 divides unguarded.",
+        **evidence,
+    }
+
+
+def test_challenge_evidence_cleanup_never_hides_a_finding() -> None:
+    bad_ci = {"check": "CI/test", "commit": "abc1234567", "summary": "Failed."}
+    bad_code = {"path": "app.py", "start_line": 0, "end_line": 2, "excerpt": "x"}
+    good_code = {"path": "app.py", "start_line": 6, "end_line": 6, "excerpt": "return a / b"}
+    payload = {
+        "verdicts": [
+            _verdict("F1", "confirmed", ci_evidence=[bad_ci, _ci_ref()], code_evidence=[bad_code]),
+            _verdict("F2", "dropped", code_evidence=[bad_code, good_code]),
+            _verdict("F3", "unconfirmed", ci_evidence=[_ci_ref(status=None)]),
+            _verdict("F4", "dropped", ci_evidence=[bad_ci]),
+            _verdict("F5", "confirmed", ci_evidence=None),
+        ]
+    }
+
+    cleaned, notes = discard_malformed_challenge_evidence(payload)
+
+    assert payload["verdicts"][0]["ci_evidence"] == [bad_ci, _ci_ref()]  # input untouched
+    f1, f2, f3, f4, f5 = cleaned["verdicts"]
+    assert f1["ci_evidence"] == [_ci_ref()] and f1["code_evidence"] == []
+    assert f2["code_evidence"] == [good_code]
+    # CI evidence on a verdict that removes a finding keeps failing validation.
+    assert f3["ci_evidence"] == [_ci_ref(status=None)]
+    assert f4["ci_evidence"] == [bad_ci]
+    assert f5["ci_evidence"] == []
+    assert notes[0].startswith("F1 code_evidence[0] (start_line:")
+    assert notes[1].startswith("F1 ci_evidence[0] (check_name: Field required;")
+    assert "check: Extra inputs are not permitted" in notes[1]
+    assert notes[2].startswith("F2 code_evidence[0] (start_line:")
+    assert notes[3] == "F5 ci_evidence: expected a list"
+    assert len(notes) == 4
+    with pytest.raises(ValidationError):
+        ChallengeOutput.model_validate(cleaned)  # F3 and F4 still fail
+
+    salvageable = {"verdicts": [f1, f2, f5]}
+    assert discard_malformed_challenge_evidence(salvageable)[1] == []
+    assert len(ChallengeOutput.model_validate(salvageable).verdicts) == 3
+    assert discard_malformed_challenge_evidence({"verdicts": "oops"}) == ({"verdicts": "oops"}, [])
+
+
+def test_repair_prompt_names_every_required_key_when_a_schema_is_given() -> None:
+    plain = repair_prompt(["verdicts.0.ci_evidence.0.status: Field required"])
+    assert "JSON Schema" not in plain
+
+    with_schema = repair_prompt(
+        ["verdicts.0.ci_evidence.0.status: Field required"],
+        previous_output='{"verdicts": []}',
+        schema=strict_json_schema(ChallengeOutput),
+    )
+    assert "use exactly those key names and no others" in with_schema
+    assert (
+        '"required":["check_name","status","commit_sha","addresses_trigger_path","relevance"]'
+        in with_schema
+    )
+    assert with_schema.index("JSON Schema") < with_schema.index("<previous-output>")
+
+
+def _contract(prompt: str) -> dict[str, Any]:
+    block = prompt.split("## Output format (strict JSON)", 1)[1].split("```json\n", 1)[1]
+    loaded = json.loads(block.split("\n```", 1)[0])
+    assert isinstance(loaded, dict)
+    return loaded
+
+
+def test_challenge_prompts_show_the_full_ci_evidence_shape_when_ci_is_present() -> None:
+    snapshot = CISnapshot(
+        reviewed_commit_sha="abc1234567",
+        status="failing",
+        checks=[
+            CICheckRecord(
+                name="CI/test",
+                source="check_run",
+                commit_sha="abc1234567",
+                status="failing",
+            )
+        ],
+    )
+    challenge_block = snapshot.render_context_block()
+    reviewer_block = snapshot.render_context_block(cite_evidence=False)
+    assert "Each entry is an object with exactly these keys: `check_name`" in challenge_block
+    assert "`ci_evidence`" not in reviewer_block
+    assert "name the check and its status in the finding's evidence" in reviewer_block
+
+    draft = IndexedDraft(
+        id="F1",
+        seat_id="security",
+        family="anthropic",
+        lens="security",
+        title="Bug",
+        location="app.py:1",
+        evidence="bad",
+        quote="x = 1",
+        why="risky",
+    )
+    common: dict[str, Any] = {
+        "drafts": [draft],
+        "rigor": "standard",
+        "target_summary": "pr #1",
+        "worktree_path": "/tmp/wt",
+    }
+    quick_args: dict[str, Any] = {
+        "min_priority": "P3",
+        "confidence_floor": 0,
+        "max_findings": 0,
+        "verbosity": "normal",
+        "instructions": [],
+    }
+    ci_keys = set(CIEvidenceRef.model_fields)
+    for build in (
+        lambda block: challenger_prompt(
+            **common, related_snapshots=[], instructions=[], ci_block=block
+        ),
+        lambda block: quick_challenge_classify_prompt(**common, **quick_args, ci_block=block),
     ):
-        CodeEvidenceRef(path="src/auth.py", start_line=12, end_line=10, excerpt="if user is None:")
+        with_ci = _contract(build(challenge_block))["verdicts"][0]["ci_evidence"]
+        assert [set(entry) for entry in with_ci] == [ci_keys]
+        assert _contract(build(""))["verdicts"][0]["ci_evidence"] == []
 
 
 def test_strict_json_schema_preserves_title_field_inside_properties() -> None:

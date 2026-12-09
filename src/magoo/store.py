@@ -158,6 +158,7 @@ class RunFolder:
         self.report_md = self.path / "report.md"
         self.report_html = self.path / "report.html"
         self.worktree = self.path / "worktree"
+        self.rejected_outputs = self.path / "rejected-outputs"
 
     def exists(self) -> bool:
         return self.plan.is_file()

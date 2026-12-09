@@ -80,6 +80,7 @@ class ChallengerReceipt(_Model):
     unconfirmed_ids: list[str] = Field(default_factory=list)
     dropped_ids: list[str] = Field(default_factory=list)
     missing_ids: list[str] = Field(default_factory=list)
+    discarded_evidence: list[str] = Field(default_factory=list)
     tool: str = ""
     model: str = ""
     version: str = ""
@@ -212,6 +213,11 @@ class RunReceipts(_Model):
             warnings.append(
                 "Challenger answered with 0 tool steps "
                 "(did not open repository files to verify findings)."
+            )
+        if self.challenger.status == "confirmed" and self.challenger.discarded_evidence:
+            warnings.append(
+                "Challenger evidence was malformed after retries and was discarded: "
+                + "; ".join(self.challenger.discarded_evidence)
             )
 
         if self.reconciler.status not in {"confirmed", "skipped"}:
