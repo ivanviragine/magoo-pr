@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.15.1](https://github.com/ivanviragine/magoo-pr/compare/v0.15.0...v0.15.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **review:** recover from malformed challenger evidence ([#82](https://github.com/ivanviragine/magoo-pr/issues/82)) ([5509d4b](https://github.com/ivanviragine/magoo-pr/commit/5509d4bdc6b5ab6419cdc414372b644824223c07))
+
 ## [0.15.0](https://github.com/ivanviragine/magoo-pr/compare/v0.14.1...v0.15.0) (2026-12-07)
 
 
