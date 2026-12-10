@@ -155,6 +155,14 @@
             <textarea id="review-body" rows="3" spellcheck="false"
                       placeholder="Write a review comment in Markdown"></textarea>
           </div>
+          <div id="summary-field" class="summary-field" hidden>
+            <label class="keep"><input id="include-summary" type="checkbox" checked>
+              Include Magoo's review summary</label>
+            <details id="summary-preview">
+              <summary>Preview summary</summary>
+              <div id="summary-html"></div>
+            </details>
+          </div>
           <details id="comment-drafts" open>
             <summary>Draft comments</summary>
             <div id="comment-batch-options" class="actions" hidden>

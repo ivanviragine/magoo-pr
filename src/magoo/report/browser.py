@@ -29,6 +29,7 @@ from magoo.method.schemas import FinalChallengeVerdict
 from magoo.report import post, walk
 from magoo.report.diff import DiffIndex
 from magoo.report.markdown import render_markdown
+from magoo.report.summary import earlier_findings
 from magoo.review_events import EventType
 from magoo.targets.base import PullRequestIdentity
 
@@ -533,21 +534,14 @@ def _last_review_stage(run: store.RunFolder) -> str:
     return ""
 
 
-def _follow_up_summary(outcome: RunOutcome, run_id: int) -> str:
+def _follow_up_summary(outcome: RunOutcome) -> str:
     """Summarize how this run judged the findings of the run it followed up."""
-    if outcome.prior is None:
+    earlier = earlier_findings(outcome)
+    if earlier is None:
         return ""
-    earlier = [item for item in outcome.raw_findings if item.first_run < run_id]
-    resolved = sum(
-        1
-        for item in earlier
-        if item.resolved_evidence is not None and item.resolved_evidence.run == run_id
-    )
-    still_open = sum(1 for item in earlier if item.status == "open")
-    dismissed = sum(1 for item in earlier if item.status == "dismissed")
-    parts = [f"{resolved} resolved", f"{still_open} still open"]
-    if dismissed:
-        parts.append(f"{dismissed} dismissed")
+    parts = [f"{earlier.resolved} resolved", f"{earlier.still_open} still open"]
+    if earlier.dismissed:
+        parts.append(f"{earlier.dismissed} dismissed")
     return (
         f"<p class='muted follow-up'>Earlier findings from run {outcome.prior} · "
         f"{' · '.join(parts)}</p>"
@@ -657,7 +651,7 @@ def render_html(
         "</nav></aside><main>",
         f"<div class='overview'><h1>{heading}</h1>",
         f"<p class='counts'>{count_labels}</p>" if count_labels else "",
-        _follow_up_summary(outcome, run.id) if outcome is not None else "",
+        _follow_up_summary(outcome) if outcome is not None else "",
         f"<p class='gate'>{badge}</p>" if badge else "",
         diagnostics,
     ]

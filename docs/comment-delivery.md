@@ -18,8 +18,12 @@ inline drafts, Magoo uses “See the inline review comments.”
 
 Choose **Preview GitHub review** to check the destination, anchors, and text.
 When a completed run has no open findings, the action defaults to **Approve**
-and **Preview approval** prepares an approval with no inline comments. Add a
-main review comment if you want the approval to include one.
+and **Preview approval** prepares an approval with no inline comments.
+Approvals include Magoo's review summary unless you clear **Include Magoo's
+review summary**. The summary covers the verdict, bottom line, reviewed commit,
+and the review stages that ran. Use **Preview summary** to read it before you
+post. Any main review comment you write goes above the summary. Clear the box
+and leave the main comment blank to post a bare approval.
 **Post review to GitHub** sends the batch after rechecking the reviewed refs and
 existing comments. After GitHub accepts the review, the comment editor shows
 the delivery time and a link to the pull request.
@@ -40,6 +44,9 @@ command with `--confirm <digest>` to submit the matching payload. The live
 preview can omit comments already on the PR. Keep the same `--finding`,
 `--include-p2`, and `--max-comments` values for preview and confirmation.
 `magoo post last --auto` skips confirmation and still runs the delivery checks.
+With `--event approve`, the review includes Magoo's summary by default. Pass
+`--no-summary` to approve without it, or `--summary` to add it to a comment or
+request-changes review. Use the same option for preview and confirmation.
 
 `--walk` lets you keep or skip each draft, edit its body in `$EDITOR`, see the
 finding evidence, or ask a focused read-only follow-up. You see the final

@@ -625,6 +625,15 @@ def test_browser_follow_up_rechecks_findings_after_the_pr_moves(
     assert f"Earlier findings from run {first} · 1 resolved · 0 still open" in report(second)
     assert "Earlier findings from run" not in report(first)
 
+    # The approval summary for the follow-up reports the rechecked findings.
+    status, drafts = _request(server, f"/api/drafts?run={second}")
+    assert status == 200, drafts
+    summary = drafts["approval_summary"]["markdown"]
+    assert "**Bottom line:** Nothing to change to merge." in summary
+    assert "It rechecked 1 finding from the previous review: 1 resolved, 0 still open." in summary
+    status, drafts = _request(server, f"/api/drafts?run={first}")
+    assert "rechecked" not in drafts["approval_summary"]["markdown"]
+
 
 def test_browser_offers_inline_drafts_for_findings_beyond_the_saved_cap(
     server: ReviewServer,
@@ -842,6 +851,17 @@ def test_browser_explicit_approve_clean_run_and_request_changes_confirmation(
     _wait_for_worker(server)
     run_id = _request(server, "/api/status")[1]["tabs"][0]["run"]
 
+    # The comment editor gets a preview of the approval summary, with the run's open finding.
+    status, drafts = _request(server, f"/api/drafts?run={run_id}")
+    assert status == 200, drafts
+    summary = drafts["approval_summary"]
+    assert summary["markdown"].startswith(
+        "**Verdict:** Approve\n**Bottom line:** 1 finding to fix before merge. "
+        "P0: 0 · P1: 1 · P2: 0\n**Summary:** Magoo reviewed commit `"
+    )
+    assert "**How Magoo reviewed this**\n- Recipe `standard`\n" in summary["markdown"]
+    assert "<strong>Verdict:</strong> Approve" in summary["html"]
+
     # Previewing a different action invalidates the earlier approval token and changes the digest.
     status, comment_preview = _request(
         server,
@@ -869,6 +889,7 @@ def test_browser_explicit_approve_clean_run_and_request_changes_confirmation(
     # Clean run (zero open findings) can be explicitly approved with zero inline comments.
     run = store.find_run(server.workspace.root, run_id)
     outcome = store.read_json(run.findings_json)
+    held = outcome["findings"][0]
     outcome["findings"] = outcome["raw_findings"] = []
     outcome["status"] = "clean"
     store.write_json(run.findings_json, outcome)
@@ -889,7 +910,34 @@ def test_browser_explicit_approve_clean_run_and_request_changes_confirmation(
     assert posted[-1]["comments"] == []
     assert posted[-1]["body"] == "Clean review."
 
-    # The browser's clean-run approval sends no findings and no main comment.
+    # With the summary option, the main comment comes first and the summary follows.
+    status, drafts = _request(server, f"/api/drafts?run={run_id}")
+    clean_summary = drafts["approval_summary"]["markdown"]
+    assert "**Bottom line:** Nothing to change to merge. P0: 0 · P1: 0 · P2: 0" in clean_summary
+    assert "and found no open issues." in clean_summary
+    status, summary_preview = _request(
+        server,
+        "/api/preview-post",
+        {"run": run_id, "review_body": "Clean review.", "event": "APPROVE", "summary": True},
+    )
+    assert status == 200, summary_preview
+    assert summary_preview["digest"] != approve_preview["digest"]
+    assert "**Verdict:** Approve" in summary_preview["markdown"]
+    status, approved = _request(
+        server, "/api/post", {"run": run_id, "approval": summary_preview["approval"]}
+    )
+    assert status == 200 and approved["posted"] is True
+    assert posted[-1]["body"] == f"Clean review.\n\n---\n\n{clean_summary}"
+    status, summary_only = _request(
+        server, "/api/preview-post", {"run": run_id, "event": "APPROVE", "summary": True}
+    )
+    assert status == 200, summary_only
+    assert _request(server, "/api/post", {"run": run_id, "approval": summary_only["approval"]})[1][
+        "posted"
+    ]
+    assert posted[-1]["body"] == clean_summary
+
+    # Without the summary option, the clean-run approval sends no findings and no main comment.
     status, bare_preview = _request(
         server, "/api/preview-post", {"run": run_id, "event": "APPROVE"}
     )
@@ -905,6 +953,23 @@ def test_browser_explicit_approve_clean_run_and_request_changes_confirmation(
         "body": "",
         "comments": [],
     }
+
+    # A finding held back by reporting policy keeps the summary from reading as clean.
+    outcome["raw_findings"] = [held]
+    outcome["held_back"] = [{"finding": held, "reason": "confidence 0.5 is below 0.8"}]
+    store.write_json(run.findings_json, outcome)
+    status, drafts = _request(server, f"/api/drafts?run={run_id}")
+    assert status == 200, drafts
+    held_summary = drafts["approval_summary"]["markdown"]
+    assert (
+        "**Bottom line:** No open findings met the reporting policy. P0: 0 · P1: 0 · P2: 0"
+        in held_summary
+    )
+    assert (
+        "and found no open findings that met the reporting policy. "
+        "The reporting policy held back 1 finding."
+    ) in held_summary
+    assert "Nothing to change to merge." not in held_summary
 
 
 def test_browser_thread_overlaps_and_explicit_thread_reply_confirmation(

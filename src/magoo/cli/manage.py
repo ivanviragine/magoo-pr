@@ -392,6 +392,14 @@ def cmd_post(
         str,
         typer.Option("--body", help="Optional main GitHub review comment (Markdown)."),
     ] = "",
+    summary: Annotated[
+        bool | None,
+        typer.Option(
+            "--summary/--no-summary",
+            help="Add Magoo's review summary to the main review comment "
+            "(default: on for approve, off otherwise).",
+        ),
+    ] = None,
     reply: Annotated[
         list[str] | None,
         typer.Option(
@@ -447,6 +455,7 @@ def cmd_post(
                 include_p2=include_p2,
                 event=event,
                 review_body=body,
+                summary=summary,
                 reply_targets=reply_targets or None,
                 semantic_overlap=semantic_overlap,
                 walk_interactive=walk,
