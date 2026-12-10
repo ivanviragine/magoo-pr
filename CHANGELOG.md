@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.18.0](https://github.com/ivanviragine/magoo-pr/compare/v0.17.0...v0.18.0) (2026-12-10)
+
+
+### Features
+
+* **ui:** add Magoo's review summary to approvals ([#88](https://github.com/ivanviragine/magoo-pr/issues/88)) ([c960156](https://github.com/ivanviragine/magoo-pr/commit/c96015628bbb8a1ecb0614929be2b87436c3f697))
+
 ## [0.17.0](https://github.com/ivanviragine/magoo-pr/compare/v0.16.0...v0.17.0) (2026-12-09)
 
 
