@@ -889,6 +889,7 @@ def test_browser_explicit_approve_clean_run_and_request_changes_confirmation(
     # Clean run (zero open findings) can be explicitly approved with zero inline comments.
     run = store.find_run(server.workspace.root, run_id)
     outcome = store.read_json(run.findings_json)
+    held = outcome["findings"][0]
     outcome["findings"] = outcome["raw_findings"] = []
     outcome["status"] = "clean"
     store.write_json(run.findings_json, outcome)
@@ -952,6 +953,23 @@ def test_browser_explicit_approve_clean_run_and_request_changes_confirmation(
         "body": "",
         "comments": [],
     }
+
+    # A finding held back by reporting policy keeps the summary from reading as clean.
+    outcome["raw_findings"] = [held]
+    outcome["held_back"] = [{"finding": held, "reason": "confidence 0.5 is below 0.8"}]
+    store.write_json(run.findings_json, outcome)
+    status, drafts = _request(server, f"/api/drafts?run={run_id}")
+    assert status == 200, drafts
+    held_summary = drafts["approval_summary"]["markdown"]
+    assert (
+        "**Bottom line:** No open findings met the reporting policy. P0: 0 · P1: 0 · P2: 0"
+        in held_summary
+    )
+    assert (
+        "and found no open findings that met the reporting policy. "
+        "The reporting policy held back 1 finding."
+    ) in held_summary
+    assert "Nothing to change to merge." not in held_summary
 
 
 def test_browser_thread_overlaps_and_explicit_thread_reply_confirmation(

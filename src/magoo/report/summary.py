@@ -46,6 +46,11 @@ def _plural(count: int, noun: str, plural: str = "") -> str:
     return f"{count} {noun}" if count == 1 else f"{count} {plural or noun + 's'}"
 
 
+def _held_back(outcome: RunOutcome) -> int:
+    """Count open findings the reporting policy kept out of the report."""
+    return sum(1 for item in outcome.held_back if item.finding.status == "open")
+
+
 def _bottom_line(outcome: RunOutcome) -> str:
     counts = outcome.counts()
     blocking = counts["P0"] + counts["P1"]
@@ -54,6 +59,8 @@ def _bottom_line(outcome: RunOutcome) -> str:
         bottom = f"{_plural(blocking, 'finding')} to fix before merge."
     elif open_count:
         bottom = f"Nothing blocks merge; {_plural(open_count, 'non-blocking finding')}."
+    elif _held_back(outcome):
+        bottom = "No open findings met the reporting policy."
     else:
         bottom = "Nothing to change to merge."
     shown = ["P0", "P1", "P2", *(["P3"] if counts["P3"] else [])]
@@ -68,6 +75,8 @@ def _found(outcome: RunOutcome) -> str:
         return f"found {_plural(blocking, 'finding')} to fix before merge"
     if open_count:
         return f"found {_plural(open_count, 'non-blocking finding')}"
+    if _held_back(outcome):
+        return "found no open findings that met the reporting policy"
     return "found no open issues"
 
 
@@ -124,6 +133,9 @@ def render_review_summary(
     files = _plural(plan.target.files_changed, "file")
     commit = f"commit `{reviewed_commit[:10]}`" if reviewed_commit else "this change"
     summary = f"Magoo reviewed {commit} ({files} changed) and {_found(outcome)}."
+    held_back = _held_back(outcome)
+    if held_back:
+        summary += f" The reporting policy held back {_plural(held_back, 'finding')}."
     earlier = earlier_findings(outcome)
     if earlier is not None and earlier.checked:
         summary += (
