@@ -61,6 +61,11 @@ If you copied an earlier `deep` or `paranoid` starter with `model: gpt-6.2`,
 update the baseline and correctness reviewer to `gpt-6.2-sol` or
 `gpt-6.2-astra` in your copy. `magoo tools` lists the exact model IDs.
 
+Google shuts down Gemini 4 Argon on December 15, 2026. The `deep` and
+`paranoid` starters and the Antigravity CLI default now use `gemini-4-neon`.
+If a copied recipe or saved setup choice names `gemini-4-argon`, change it to
+`gemini-4-neon`.
+
 Use `--tool cursor --model composer-2.5` for Cursor Composer 2.5 or
 `--tool cursor --model composer-2.5-fast` for its fast variant. Both use
 Cursor as their provider and use model-default effort.
