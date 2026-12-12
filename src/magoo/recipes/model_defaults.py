@@ -12,7 +12,7 @@ _DEFAULT_MODELS = {
 
 _PROFILE_MODELS = {
     "deep": {"claude": "claude-opus-5.5"},
-    "paranoid": {"claude": "claude-opus-5.5", "codex": "gpt-6.2-astra"},
+    "paranoid": {"claude": "claude-opus-5.5", "codex": "gpt-6.3-astra"},
 }
 
 
