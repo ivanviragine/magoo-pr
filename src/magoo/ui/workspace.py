@@ -569,7 +569,7 @@ class Workspace:
         )
         delivery = run.read_state().get("delivery")
         recorded = delivery if isinstance(delivery, dict) else {}
-        last_post = next(
+        last_post: dict[str, Any] = next(
             (
                 entry
                 for entry in reversed(post.previous_posts(run))

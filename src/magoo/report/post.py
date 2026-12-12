@@ -106,7 +106,7 @@ def _is_duplicate_submission(
             item.get("hostname", "github.com"),
         ) == (identity.base_nwo, identity.number, identity.hostname)
         if same_target and item.get("event") in {"APPROVE", "REQUEST_CHANGES"}:
-            return item.get("digest") == digest
+            return bool(item.get("digest") == digest)
     return False
 
 

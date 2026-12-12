@@ -5,7 +5,7 @@ from __future__ import annotations
 _DEFAULT_MODELS = {
     "claude": "claude-sonnet-5.5",
     "codex": "gpt-6.2-sol",
-    "antigravity-cli": "gemini-4-neon",
+    "antigravity-cli": "gemini-4-carbon",
     "cursor": "composer-2.5",
     "copilot": "gpt-6.2-sol",
 }
