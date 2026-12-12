@@ -118,7 +118,7 @@ def test_routes_detect_native_and_gateway_companies(tmp_path: Path) -> None:
     assert r_bedrock.companies == ("amazon", "anthropic")
 
     r_agy = routes.route(
-        AIToolID.ANTIGRAVITY_CLI, "gemini-4-argon", project=tmp_path, env={}, home=tmp_path
+        AIToolID.ANTIGRAVITY_CLI, "gemini-4-neon", project=tmp_path, env={}, home=tmp_path
     )
     assert r_agy.companies == ("google",)
 
@@ -245,8 +245,8 @@ def test_cursor_composer_plan_uses_cursor_and_model_default_effort(
         ("cursor", "auto", None),
         ("cursor", "gemini-3.1-pro", None),
         ("cursor", "gpt-5.3-codex", "medium"),
-        ("antigravity-cli", "gemini-4-argon-low", None),
-        ("antigravity-cli", "gemini-4-argon", "medium"),
+        ("antigravity-cli", "gemini-4-neon-low", None),
+        ("antigravity-cli", "gemini-4-neon", "medium"),
         ("copilot", "gpt-6.2-sol", None),
     ],
 )
@@ -286,7 +286,7 @@ def test_quick_plan_resolves_inherited_effort(
     [
         ("cursor", "composer-2.5", ""),
         ("cursor", "composer-2.5-fast", ""),
-        ("antigravity-cli", "gemini-4-argon-low", "Available levels: low."),
+        ("antigravity-cli", "gemini-4-neon-low", "Available levels: low."),
         ("copilot", "gpt-6.2-sol", ""),
     ],
 )

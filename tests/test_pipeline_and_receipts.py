@@ -447,7 +447,7 @@ def test_quick_recipe_runs_every_phase_even_with_no_findings(
         ("grok", "grok-4.7"),
         ("copilot", "gpt-6.2-sol"),
         ("opencode", "anthropic/claude-opus-5.5"),
-        ("antigravity-cli", "gemini-4-argon"),
+        ("antigravity-cli", "gemini-4-neon"),
     ],
 )
 def test_all_review_backends_use_owned_workspaces_and_the_pinned_tree(
