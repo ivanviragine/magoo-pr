@@ -5,12 +5,12 @@ description: Maximum-depth multi-tool review with strict refutation and P3s incl
 providers: [openai, anthropic, google]
 baseline:
   tool: codex
-  model: gpt-6.2-astra
+  model: gpt-6.3-astra
   effort: xhigh
 reviewers:
   - id: correctness
     tool: codex
-    model: gpt-6.2-astra
+    model: gpt-6.3-astra
     effort: xhigh
     lenses: [correctness, error-handling, concurrency]
   - id: security

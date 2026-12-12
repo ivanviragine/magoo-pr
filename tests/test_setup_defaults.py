@@ -184,7 +184,7 @@ def test_setup_assigns_one_backend_to_a_recipe_with_multiple_tools(
         if request.backend.tool is api.AIToolID.CURSOR:
             return cursor_preflight(request)
         assert request.backend.tool is api.AIToolID.CODEX
-        assert request.backend.model in {"gpt-6.2-sol", "gpt-6.2-astra"}
+        assert request.backend.model in {"gpt-6.2-sol", "gpt-6.3-astra"}
         return api.PreflightReport(
             provenance=api.CliProvenance(tool=request.backend.tool), restrictions=(), unmet=()
         )

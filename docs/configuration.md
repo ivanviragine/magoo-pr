@@ -61,6 +61,10 @@ If you copied an earlier `deep` or `paranoid` starter with `model: gpt-6.2`,
 update the baseline and correctness reviewer to `gpt-6.2-sol` or
 `gpt-6.2-astra` in your copy. `magoo tools` lists the exact model IDs.
 
+The `paranoid` starter's baseline and correctness reviewer use GPT-6.3 Astra
+(`gpt-6.3-astra`). OpenAI is still rolling it out by plan: if Codex rejects it
+for your account, set those two seats to `gpt-6.2-astra` in your copy.
+
 Google shuts down Gemini 4 Argon on December 15, 2026 and routes its requests
 to Gemini 4 Carbon. The `deep` and `paranoid` starters and the Antigravity CLI
 default now use `gemini-4-carbon`. If a copied recipe or saved setup choice
