@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.20.0](https://github.com/ivanviragine/magoo-pr/compare/v0.19.0...v0.20.0) (2026-12-12)
+
+
+### Features
+
+* **recipes:** move the paranoid starter's Codex seats to GPT-6.3 Astra ([#94](https://github.com/ivanviragine/magoo-pr/issues/94)) ([b0a876b](https://github.com/ivanviragine/magoo-pr/commit/b0a876b3b6931ddd8a15b9495f11a60e1a5f7ea5))
+
 ## [0.19.0](https://github.com/ivanviragine/magoo-pr/compare/v0.18.0...v0.19.0) (2026-12-12)
 
 
