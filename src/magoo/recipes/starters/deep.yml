@@ -20,7 +20,7 @@ reviewers:
     lenses: [security]
   - id: design
     tool: antigravity-cli
-    model: gemini-4-neon
+    model: gemini-4-carbon
     effort: high
     lenses: [data-contracts, interfaces]
   - id: operations
