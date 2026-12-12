@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.19.0](https://github.com/ivanviragine/magoo-pr/compare/v0.18.0...v0.19.0) (2026-12-12)
+
+
+### Features
+
+* **recipes:** adopt Crossby 0.87 and move Gemini seats to Gemini 4 Carbon ([#92](https://github.com/ivanviragine/magoo-pr/issues/92)) ([70417bd](https://github.com/ivanviragine/magoo-pr/commit/70417bd01a5dbb22c2915817caf6ec748d6ce0ac))
+
+
+### Bug Fixes
+
+* **recipes:** replace Gemini 4 Argon before its shutdown ([#90](https://github.com/ivanviragine/magoo-pr/issues/90)) ([fc20557](https://github.com/ivanviragine/magoo-pr/commit/fc20557188060a0ec689d7e11be6b37cc37e031c))
+
 ## [0.18.0](https://github.com/ivanviragine/magoo-pr/compare/v0.17.0...v0.18.0) (2026-12-10)
 
 
