@@ -15,6 +15,7 @@ from magoo.recipes.loader import (
     list_recipes,
     load_recipe,
     new_recipe,
+    parse_recipe,
     parse_seat_spec,
     resolve_run_config,
     starter_names,
@@ -416,3 +417,74 @@ def test_final_recipe_model_follows_its_inherited_tool(
     )
     final = config.recipe.effective_final_challenge()
     assert (final.tool, final.model) == (expected_tool, expected_model)
+
+
+def test_recipe_form_round_trips_starters_and_edits() -> None:
+    from magoo.recipes.form import dump_recipe_form, recipe_form
+
+    for name, text in starters().items():
+        recipe = parse_recipe(text, name=name)
+        again = parse_recipe(dump_recipe_form(recipe_form(recipe), name=name), name=name)
+        assert again == recipe
+
+    form = recipe_form(parse_recipe(starters()["quick"], name="quick"))
+    form["baseline"] = None
+    form["combine_challenge_and_classify"] = True
+    form["description"] = "Two specialists"
+    first = form["reviewers"][0]
+    form["reviewers"] = [
+        {**first, "id": "security", "lenses": ["security"]},
+        {**first, "id": "tests", "lenses": ["tests"], "effort": "high"},
+    ]
+    edited = parse_recipe(dump_recipe_form(form, name="quick"), name="quick")
+    assert edited.baseline is None
+    assert edited.combine_challenge_and_classify
+    assert [item.id for item in edited.reviewers] == ["security", "tests"]
+    assert edited.reviewers[1].lenses == ("tests",)
+
+    form["providers"] = []
+    with pytest.raises(RecipeError, match="company"):
+        dump_recipe_form(form, name="quick")
+
+
+def test_reviewer_can_replace_a_lens_checklist() -> None:
+    text = """\
+name: custom
+reviewers:
+  - id: security
+    lenses: [security]
+    lens_instructions:
+      security: |
+        - Only the token cache.
+"""
+    recipe = parse_recipe(text, name="custom")
+    assert recipe.reviewers[0].lens_instructions == {"security": "- Only the token cache."}
+    with pytest.raises(RecipeError, match="not assigned"):
+        parse_recipe(
+            text.replace("lenses: [security]", "lenses: [tests]"),
+            name="custom",
+        )
+    with pytest.raises(RecipeError, match="not assigned"):
+        parse_recipe(
+            text.replace("security: |", "billing: |"),
+            name="custom",
+        )
+
+
+def test_recipe_assigns_a_project_lens_by_name() -> None:
+    from magoo.recipes.form import dump_recipe_form, recipe_form
+
+    text = """\
+name: custom
+reviewers:
+  - id: reviewer
+    lenses: [security, billing]
+"""
+    recipe = parse_recipe(text, name="custom")
+    assert recipe.reviewers[0].resolved_lenses() == ("security", "billing")
+    form = recipe_form(recipe)
+    form["reviewers"][0]["lens_instructions"] = {"billing": "- Seat specific."}
+    again = parse_recipe(dump_recipe_form(form, name="custom"), name="custom")
+    assert again.reviewers[0].lens_instructions == {"billing": "- Seat specific."}
+    broad = parse_recipe(text.replace("lenses: [security, billing]", "lenses: all"), name="custom")
+    assert "billing" not in broad.reviewers[0].resolved_lenses()

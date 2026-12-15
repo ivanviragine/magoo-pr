@@ -55,7 +55,7 @@ from magoo.findings.models import (
 from magoo.findings.policy import EXIT_GATE_FAILED, EXIT_HARNESS_ERROR, apply_policy, exit_code_for
 from magoo.method import artifacts as art
 from magoo.method import prompts
-from magoo.method.lenses import normalize_lens
+from magoo.method.lenses import resolve_lens
 from magoo.method.prompts import ConfirmedDraft, IndexedDraft
 from magoo.method.schemas import (
     BaselineConcern,
@@ -375,7 +375,10 @@ def execute_run(
         def _run_reviewer(seat: PlanSeat) -> tuple[str, ReviewerOutput | None, TurnOutcome]:
             def _validate_reviewer(parsed: ReviewerOutput) -> list[str]:
                 return rc.validate_reviewer_output(
-                    parsed, seat.lenses, require_checked=plan.requires_full_phases
+                    parsed,
+                    seat.lenses,
+                    require_checked=plan.requires_full_phases,
+                    extra={item.id: item.heading for item in plan.custom_lenses},
                 )
 
             reused = _try_reuse(kept_turns, "reviewer", seat.id, ReviewerOutput, _validate_reviewer)
@@ -384,6 +387,7 @@ def execute_run(
             prompt_text = prompts.reviewer_prompt(
                 seat_id=seat.id,
                 lenses=seat.lenses,
+                lens_instructions=seat.lens_instructions,
                 weighted=inputs.weight,
                 target_summary=target_summary,
                 intent=str(meta.get("intent") or ""),
@@ -399,6 +403,9 @@ def execute_run(
                 search_commands=seat.search_commands,
                 files=_files_for(seat),
                 ci_block=reviewer_ci_block,
+                lens_catalog={
+                    item.id: (item.heading, item.instructions) for item in plan.custom_lenses
+                },
             )
 
             out = runner.run_project_turn(
@@ -481,11 +488,12 @@ def execute_run(
                 if parsed_rev is not None and r_turn.turn_id is not None:
                     reviewer_outputs[seat_id] = parsed_rev
                     reviewer_turns[seat_id] = r_turn.turn_id
+                    headings = {item.id: item.heading for item in plan.custom_lenses}
                     covered = sorted(
                         {
                             slug
                             for note in parsed_rev.lens_notes
-                            if (slug := normalize_lens(note.lens)) is not None
+                            if (slug := resolve_lens(note.lens, extra=headings)) is not None
                         }
                     )
                     missing_lenses = [lens for lens in seat.lenses if lens not in covered]
@@ -555,7 +563,11 @@ def execute_run(
         run.comprehension_md.write_text(
             art.render_comprehension_md(reviewer_outputs), encoding="utf-8"
         )
-        run.deep_review_md.write_text(art.render_deep_review_md(reviewer_outputs), encoding="utf-8")
+        lens_headings = {item.id: item.heading for item in plan.custom_lenses}
+        run.deep_review_md.write_text(
+            art.render_deep_review_md(reviewer_outputs, headings=lens_headings),
+            encoding="utf-8",
+        )
         drafts: list[IndexedDraft] = []
         seat_draft_ids: dict[str, list[str]] = {s.id: [] for s in reviewer_seats}
         for seat in reviewer_seats:
@@ -568,7 +580,7 @@ def execute_run(
                         id=fid,
                         seat_id=seat.id,
                         family=seat.family,
-                        lens=normalize_lens(cand.lens) or cand.lens,
+                        lens=resolve_lens(cand.lens, extra=lens_headings) or cand.lens,
                         title=cand.title,
                         location=cand.location,
                         evidence=cand.evidence,
@@ -1684,6 +1696,7 @@ def _assemble_outcome(
             continue
         raised_by: list[str] = []
         families: list[str] = []
+        lenses: list[str] = []
         turns: list[TurnRef] = []
 
         for src_id in item.source_ids:
@@ -1701,6 +1714,8 @@ def _assemble_outcome(
                     raised_by.append(draft.seat_id)
                 if draft.family and draft.family not in families:
                     families.append(draft.family)
+                if draft.lens and draft.lens not in lenses:
+                    lenses.append(draft.lens)
                 r_turn = reviewer_turns.get(draft.seat_id)
                 if r_turn:
                     r_ref = TurnRef(run=run_id, turn=r_turn, participant=draft.seat_id)
@@ -1727,6 +1742,7 @@ def _assemble_outcome(
                     **details,
                     "raised_by": list(dict.fromkeys([*earlier_match.raised_by, *raised_by])),
                     "families": list(dict.fromkeys([*earlier_match.families, *families])),
+                    "lenses": list(dict.fromkeys([*earlier_match.lenses, *lenses])),
                     "turns": [
                         *earlier_match.turns,
                         *(turn for turn in turns if turn not in earlier_match.turns),
@@ -1749,6 +1765,7 @@ def _assemble_outcome(
                 new=True,
                 raised_by=raised_by,
                 families=families,
+                lenses=lenses,
                 turns=turns,
                 ci_evidence=ci_refs,
                 history=[HistoryEntry(run=run_id, status="open", note="raised")],

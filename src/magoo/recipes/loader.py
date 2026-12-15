@@ -18,6 +18,7 @@ from pydantic import ValidationError
 from magoo.git import repo as git
 from magoo.git.trusted import TrustedTree, TrustedTreeError, normalize_tree_path
 from magoo.method.lenses import normalize_lens
+from magoo.project_lenses import read_project_lenses
 from magoo.recipes import model_defaults, starter_defaults
 from magoo.recipes.models import (
     DEFAULT_RECIPE,
@@ -403,8 +404,14 @@ def resolve_run_config(
     auto_context: bool = True,
     user_home: Path | None = None,
     default_tool_fn: Any = None,
+    lens_drafts: bool = False,
 ) -> ResolvedRunConfig:
-    """Resolve recipe + user defaults + trusted project config + explicit CLI overrides."""
+    """Resolve recipe + user defaults + trusted project config + explicit CLI overrides.
+
+    Project lenses come from the trusted revision. ``lens_drafts`` also reads
+    uncommitted ``.magoo/lenses`` files from the checkout, which only the local
+    workspace requests.
+    """
     tree = (
         TrustedTree(repo_root=repo_root, source=trusted_source)
         if trusted_source is not None
@@ -584,6 +591,13 @@ def resolve_run_config(
             "trusted project config cannot authorize `post: auto`. Pass `--post auto` on the CLI."
         )
 
+    records, lens_errors = read_project_lenses(
+        repo_root, trusted_tree=tree, include_drafts=lens_drafts
+    )
+    if lens_errors:
+        raise ConfigError("Project lenses are invalid: " + " ".join(lens_errors))
+    library = tuple(record.lens for record in records)
+
     audit = ResolutionAudit(
         trusted_revision=tree.source.revision if tree else "",
         trusted_source=tree.source.description if tree else "no repository tree",
@@ -600,6 +614,7 @@ def resolve_run_config(
     try:
         return ResolvedRunConfig(
             recipe=recipe,
+            library=library,
             recipe_name=loaded.name,
             recipe_source=recipe_source,
             auto_turn_timeout=loaded.source == BUILTIN_SOURCE and "timeout" not in explicit,

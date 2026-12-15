@@ -780,9 +780,11 @@ def execute_post(
         item = findings_by_id.get(fid)
         if item is None:
             return "No additional details recorded."
+        lens_line = f"Lenses: {', '.join(item.lenses)}\n" if item.lenses else ""
         return (
             f"{item.id} ({item.priority}, confidence {item.confidence})\n"
             f"Raised by: {', '.join(item.raised_by)}\n"
+            f"{lens_line}"
             f"Evidence: {item.evidence}\n"
             f"Impact: {item.impact}\n"
             f"Action: {item.action}\n"

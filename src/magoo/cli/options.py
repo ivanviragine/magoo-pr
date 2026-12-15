@@ -182,7 +182,10 @@ Lens = Annotated[
     list[str] | None,
     typer.Option(
         "--lens",
-        help=f"Scope review to specific lens(es). Repeatable. One of: {', '.join(LENSES)}.",
+        help=(
+            "Scope review to specific lens(es). Repeatable. One of: "
+            f"{', '.join(LENSES)}, or a committed project lens."
+        ),
     ),
 ]
 Weight = Annotated[
@@ -190,7 +193,10 @@ Weight = Annotated[
     typer.Option(
         "--weight",
         "-w",
-        help=f"Weight lenses more heavily (additive). Repeatable. One of: {', '.join(LENSES)}.",
+        help=(
+            "Weight lenses more heavily (additive). Repeatable. One of: "
+            f"{', '.join(LENSES)}, or a committed project lens."
+        ),
     ),
 ]
 Instruction = Annotated[

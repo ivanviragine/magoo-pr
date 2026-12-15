@@ -16,10 +16,15 @@ const tabStorage = "magoo-tab-" + token;
 const busyStatuses = new Set(["checking", "starting", "running", "stopping"]);
 let activeTab;
 let tabKey;
-let jobKey;
 let generation = 0;
 let runKey;
 let loadedRecipe;
+let recipeMode = "form";
+let recipeEditable = false;
+let formDirty = false;
+let yamlDirty = false;
+let writingRecipe = false;
+let seatSeq = 0;
 let commentRun;
 let navigation = 0;
 let reportRun;
@@ -32,6 +37,11 @@ let previewContext;
 let previewSeq = 0;
 let preparingPreview = false;
 let noticeTimeout;
+let pinnedRun = null;
+let heldSurface = null;
+let latestRuns = [];
+let reportSeq = 0;
+let mountedRun = 0;
 
 async function api(path, body) {
   const options = {headers: {"X-Magoo-Token": token}};
@@ -49,10 +59,15 @@ async function api(path, body) {
 
 function notify(message) {
   clearTimeout(noticeTimeout);
+  $("notice-text").textContent = message;
   $("notice").hidden = false;
-  $("notice").textContent = message;
   noticeTimeout = setTimeout(() => { $("notice").hidden = true; }, 9000);
 }
+
+$("notice-close").onclick = () => {
+  clearTimeout(noticeTimeout);
+  $("notice").hidden = true;
+};
 
 function command(button, action) {
   button.addEventListener("click", async () => {
@@ -76,14 +91,49 @@ function makeButton(label, action, primary = false) {
   return button;
 }
 
+let shownSurface = "";
+
+function showSurface(name) {
+  const form = name === "form";
+  const running = name === "running";
+  const reading = name === "report" || name === "comments";
+  $("review").hidden = !form && !running;
+  $("launch").hidden = !form;
+  $("report").hidden = name !== "report";
+  $("comments").hidden = name !== "comments";
+  shownSurface = name;
+  renderReportTabs();
+  $("report-popout").hidden = !reading;
+  $("rail-findings").hidden = name !== "comments";
+  if (!reading) {
+    $("report-post").hidden = true;
+    $("report-resume").hidden = true;
+    $("report-follow-up").hidden = true;
+  }
+}
+
 function page(name) {
   navigation++;
-  for (const section of document.querySelectorAll("main > section")) {
-    section.hidden = section.id !== name;
+  const reviewMode = ["review", "report", "comments"].includes(name);
+  $("review-workspace").hidden = !reviewMode;
+  $("runs").hidden = name !== "runs";
+  $("recipes").hidden = name !== "recipes";
+  $("lenses").hidden = name !== "lenses";
+  if (name === "lenses") showLensLibrary();
+  if (name === "comments") {
+    heldSurface = "comments";
+    showSurface("comments");
+  } else if (name === "report") {
+    heldSurface = null;
+    showSurface("report");
+  } else if (name === "review") {
+    heldSurface = null;
+    pinnedRun = null;
+    renderActive();
   }
-  const section = ["report", "comments"].includes(name) ? "review" : name;
+  const current = reviewMode ? "review" : name;
   for (const button of nav) {
-    if (button.dataset.page === section) button.setAttribute("aria-current", "page");
+    if (button.dataset.page === current) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
   }
 }
@@ -182,7 +232,7 @@ function tabLabel(job) {
 
 function renderTabs() {
   const jobs = [...tabStates.values()].map(state => state.job);
-  const key = JSON.stringify([activeTab, jobs.map(job => [job.tab, tabLabel(job), job.status])]);
+  const key = JSON.stringify([activeTab, jobs.map(job => [job.tab, tabLabel(job), job.status, job.delivery?.state || ""])]);
   if (key === tabKey) return;
   tabKey = key;
   const focused = document.activeElement?.id;
@@ -203,7 +253,9 @@ function renderTabs() {
     button.setAttribute("role", "tab");
     button.setAttribute("aria-controls", "review-panel");
     button.setAttribute("aria-selected", String(selected));
-    button.setAttribute("aria-label", [label, status, "tab " + job.tab].filter(Boolean).join(", "));
+    const posted = job.delivery?.state === "unconfirmed" ? "Check GitHub"
+      : job.delivery?.state === "posted" ? "Posted" : "";
+    button.setAttribute("aria-label", [label, status, posted, "tab " + job.tab].filter(Boolean).join(", "));
     button.tabIndex = selected ? 0 : -1;
     const title = document.createElement("span");
     title.className = "review-tab-label";
@@ -213,12 +265,19 @@ function renderTabs() {
     badge.dataset.state = job.status;
     badge.textContent = status;
     button.append(title, badge);
+    if (posted) {
+      const mark = document.createElement("span");
+      mark.className = "review-tab-status";
+      mark.dataset.state = job.delivery.state === "unconfirmed" ? "unconfirmed" : "posted";
+      mark.textContent = posted;
+      button.append(mark);
+    }
     button.onclick = () => activateTab(job.tab);
     const close = makeButton("×", async () => {
       const {tabs} = await api("close-tab", {tab: job.tab});
       generation++;
       syncTabs(tabs);
-      if (!$("review").hidden) $("review-tab-" + activeTab)?.focus();
+      if (!$("review-workspace").hidden) $("review-tab-" + activeTab)?.focus();
     });
     close.id = "close-tab-" + job.tab;
     close.className = "close-tab";
@@ -230,19 +289,266 @@ function renderTabs() {
   if (restoreFocus) ($(focused) || $("review-tab-" + activeTab))?.focus({preventScroll: true});
 }
 
+function deliveryText(delivery) {
+  if (!delivery) return "";
+  if (delivery.state === "unconfirmed") return "Check GitHub";
+  let when = "";
+  if (delivery.at) {
+    const date = new Date(delivery.at);
+    if (!Number.isNaN(date.getTime())) {
+      when = date.toLocaleString(undefined, {
+        month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+      });
+    }
+  }
+  return ["Posted", delivery.action, when].filter(Boolean).join(" · ");
+}
+
+function targetLabel(target) {
+  if (!target) return "";
+  if (/^https?:\/\//.test(target) || /^\d+$/.test(target)) return "PR #" + target.split("/").at(-1);
+  return target;
+}
+
+function surfaceFor(job) {
+  if (["starting", "running", "stopping"].includes(job.status)) return "running";
+  if (job.run && ["done", "failed", "partial", "stopped"].includes(job.status)) return "report";
+  return "form";
+}
+
+function renderBrief(job) {
+  const brief = job.brief;
+  const show = Boolean(brief && ["ready", "refused"].includes(job.status));
+  $("brief").hidden = !show;
+  if (!show) return;
+  const key = JSON.stringify(brief);
+  if ($("seat-list").dataset.key === key) return;
+  $("seat-list").dataset.key = key;
+  $("seat-list").replaceChildren(...brief.seats.map(seat => {
+    const item = document.createElement("li");
+    const name = document.createElement("strong");
+    name.textContent = `${seat.id} · ${seat.lenses?.length ? seat.lenses.join(", ") : seat.stage}`;
+    const meta = document.createElement("div");
+    meta.className = "seat-meta";
+    meta.textContent = `${seat.tool} / ${seat.model} · ${seat.effort}`;
+    item.append(name, meta);
+    return item;
+  }));
+  $("brief-access").replaceChildren(...brief.access.map(line => {
+    const paragraph = document.createElement("p");
+    paragraph.textContent = line;
+    return paragraph;
+  }));
+  $("brief-capacity").replaceChildren(...(brief.capacity || []).map(choice => {
+    const paragraph = document.createElement("p");
+    paragraph.textContent =
+      `${choice.candidate} · ${choice.eligible ? "eligible" : "ineligible"} · ${choice.reason}`;
+    return paragraph;
+  }));
+}
+
+function renderStages(job) {
+  const stages = surfaceFor(job) === "running" ? (job.stages || []) : [];
+  $("stages").hidden = !stages.length;
+  const key = JSON.stringify(stages);
+  if ($("stages").dataset.key === key) return;
+  $("stages").dataset.key = key;
+  $("stages").replaceChildren(...stages.map(stage => {
+    const item = document.createElement("li");
+    item.className = "stage";
+    item.dataset.state = stage.state;
+    const mark = document.createElement("span");
+    mark.className = "stage-mark";
+    mark.textContent = stage.state;
+    const copy = document.createElement("div");
+    copy.className = "stage-copy";
+    const name = document.createElement("strong");
+    name.textContent = stage.label;
+    copy.append(name);
+    if (stage.detail) {
+      const detail = document.createElement("span");
+      detail.className = "stage-detail";
+      detail.textContent = stage.detail;
+      copy.append(detail);
+    }
+    item.append(mark, copy);
+    return item;
+  }));
+}
+
+const reportTabs = [
+  ["findings", "Findings"],
+  ["review-evidence", "Review evidence"],
+  ["draft-comments", "Draft comments"],
+];
+let reportTab = "findings";
+
+function reportMount() {
+  return $("report-host").shadowRoot?.querySelector(".report-mount") || null;
+}
+
+// Only the sections this run has get a tab. Draft comments exist for pull requests only.
+function availableReportTabs() {
+  const mount = reportMount();
+  return reportTabs.filter(([id]) => mount?.querySelector(":scope > #" + id));
+}
+
+function renderReportTabs() {
+  const bar = $("rail-sections");
+  const available = availableReportTabs();
+  const reading = shownSurface === "report" || shownSurface === "comments";
+  bar.hidden = !reading || !available.length;
+  const key = available.map(([id]) => id).join();
+  if (bar.dataset.tabs !== key) {
+    bar.dataset.tabs = key;
+    bar.replaceChildren(...available.map(([id, label]) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.id = "report-tab-" + id;
+      button.dataset.section = id;
+      button.setAttribute("role", "tab");
+      button.textContent = label;
+      button.onclick = () => selectReportTab(id);
+      return button;
+    }));
+  }
+  // The Post to GitHub page is not one of these sections, so nothing is selected there.
+  const selected = shownSurface === "report" ? reportTab : null;
+  const focusable = available.some(([id]) => id === selected) ? selected : available[0]?.[0];
+  for (const button of bar.querySelectorAll("button")) {
+    const on = button.dataset.section === selected;
+    button.setAttribute("aria-selected", String(on));
+    button.tabIndex = button.dataset.section === focusable ? 0 : -1;
+  }
+}
+
+// Show one section of the mounted report. Called on mount and when a tab is chosen.
+function applyReportTab() {
+  const mount = reportMount();
+  if (!mount) return;
+  const available = availableReportTabs();
+  if (!available.some(([id]) => id === reportTab)) reportTab = available[0]?.[0] || "findings";
+  mount.dataset.tab = reportTab;
+  for (const [id, label] of available) {
+    const panel = mount.querySelector(":scope > #" + id);
+    panel.setAttribute("role", "tabpanel");
+    panel.setAttribute("aria-label", label);
+    if (id === reportTab) panel.open = true;
+  }
+  renderReportTabs();
+}
+
+function selectReportTab(id) {
+  heldSurface = null;
+  showSurface("report");
+  reportTab = id;
+  applyReportTab();
+  // Each tab starts at its top. Never scrollIntoView here: it also scrolls the
+  // page behind the workspace, which is meant to stay put.
+  document.querySelector(".content").scrollTop = 0;
+}
+
+$("rail-sections").addEventListener("keydown", event => {
+  const buttons = [...$("rail-sections").querySelectorAll("button")];
+  const at = buttons.indexOf(event.target.closest("button"));
+  const next = {
+    ArrowLeft: (at + buttons.length - 1) % buttons.length,
+    ArrowRight: (at + 1) % buttons.length,
+    Home: 0,
+    End: buttons.length - 1,
+  }[event.key];
+  if (at < 0 || next === undefined) return;
+  event.preventDefault();
+  buttons[next].focus();
+  selectReportTab(buttons[next].dataset.section);
+});
+
+function factsFor(runId) {
+  const saved = latestRuns.find(run => run.id === runId) || {};
+  const job = tabStates.get(activeTab)?.job;
+  if (job?.run !== runId) return saved;
+  return {
+    ...saved,
+    ...job,
+    recipe: job.options?.recipe || saved.recipe,
+    target: job.options?.target || saved.target,
+  };
+}
+
+function renderToolbar(surface) {
+  const job = tabStates.get(activeTab)?.job || {status: "idle"};
+  const runId = pinnedRun || job.run;
+  const reading = surface === "report" || surface === "comments";
+  const facts = reading && runId ? factsFor(runId) : {};
+  const target = targetLabel((reading && facts.target) || job.options?.target || "");
+  if (!target && job.status === "idle") {
+    $("rail-title").textContent = "Review a pull request";
+    $("rail-status").textContent = "Choose a pull request and a recipe.";
+    $("rail-recipe").textContent = "";
+  } else if (surface === "running") {
+    $("rail-title").textContent = target || (statuses[job.status] || "Review");
+    $("rail-status").textContent = [statuses[job.status], job.run ? "Run " + job.run : ""]
+      .filter(Boolean).join(" · ");
+    $("rail-recipe").textContent = "";
+  } else if (reading && runId) {
+    const status = facts.status || job.status;
+    const stateLabel = status === "done" ? "Complete" : (statuses[status] || "");
+    $("rail-title").textContent = target || ("Run " + runId);
+    $("rail-status").textContent = ["Run " + runId, stateLabel, deliveryText(facts.delivery)]
+      .filter(Boolean).join(" · ");
+    const recipe = facts.recipe || facts.options?.recipe || "";
+    $("rail-recipe").textContent = [recipe ? "Recipe " + recipe : "", facts.counts?.headline || ""]
+      .filter(Boolean).join(" · ");
+    $("report-resume").hidden = !facts.resumable;
+    $("report-follow-up").hidden = !facts.follow_up;
+  } else {
+    $("rail-title").textContent = target || "Review a pull request";
+    $("rail-status").textContent = statuses[job.status] || "";
+    $("rail-recipe").textContent = "";
+  }
+}
+
+let loadingRun = 0;
+async function loadFindings(id) {
+  if (!id || loadingRun === id ||
+      (mountedRun === id && $("report-host").shadowRoot?.querySelector(".report-mount"))) return;
+  const seq = ++reportSeq;
+  loadingRun = id;
+  reportRun = id;
+  try {
+    const response = await fetch("/api/report-fragment?run=" + id, {
+      headers: {"X-Magoo-Token": token},
+    });
+    const html = await response.text();
+    if (!response.ok) {
+      let message = "Magoo did not respond.";
+      try { message = JSON.parse(html).error || message; } catch { /* HTML error pages stay generic. */ }
+      throw new Error(message);
+    }
+    if (seq !== reportSeq) return;
+    const host = $("report-host");
+    const shadow = host.shadowRoot || host.attachShadow({mode: "open"});
+    shadow.innerHTML =
+      `<link rel="stylesheet" href="/report.css"><link rel="stylesheet" href="/markdown.css">${html}`;
+    const mount = shadow.querySelector(".report-mount");
+    if (mount) window.mountReport(mount);
+    mountedRun = id;
+    reportTab = "findings";
+    applyReportTab();
+    $("report-post").hidden = !mount?.hasAttribute("data-posting-available");
+  } finally {
+    if (loadingRun === id) loadingRun = 0;
+  }
+}
+
 function renderActive() {
   const state = tabStates.get(activeTab);
   if (!state) return;
   const {job, dirty, request} = state;
   const busy = busyStatuses.has(job.status) || Boolean(request);
+  const surface = surfaceFor(job);
   for (const input of launch.querySelectorAll("input, select")) input.disabled = busy;
   $("clear-prior").disabled = busy;
-  $("job").hidden = job.status === "idle";
-  $("job").dataset.state = job.status;
-  $("job-context").textContent = [
-    job.run ? "Run " + job.run : "",
-    job.options?.target ? "PR #" + job.options.target.split("/").at(-1) : "",
-  ].filter(Boolean).join(" · ");
   $("preview").disabled = busy;
   $("start").disabled = busy || dirty || job.status !== "ready";
   $("preview").classList.toggle("primary", $("start").disabled);
@@ -253,24 +559,43 @@ function renderActive() {
   if ($("job-status").textContent !== label) $("job-status").textContent = label;
   const progress = dirty && job.status === "ready"
     ? "Settings changed. Preview the new plan."
-    : (job.message || (busyStatuses.has(job.status) ? job.progress : ""));
+    : (job.message || "");
   $("progress").textContent = progress || "";
   $("progress").hidden = !progress;
+  $("job").dataset.state = job.status;
+  $("job").hidden = surface !== "form" || job.status === "idle" || (job.status === "ready" && !progress);
+  $("job-context").textContent = [
+    job.run ? "Run " + job.run : "",
+    job.options?.target ? targetLabel(job.options.target) : "",
+  ].filter(Boolean).join(" · ");
   $("plan").textContent = job.plan || "";
   $("plan-details").hidden = !job.plan || busyStatuses.has(job.status);
-  const key = JSON.stringify([activeTab, job.status, job.run, job.resumable]);
-  if (key !== jobKey) {
-    jobKey = key;
-    $("plan-details").open = ["ready", "refused"].includes(job.status);
-    const finished = ["done", "failed", "partial", "stopped"].includes(job.status);
-    $("job-actions").hidden = !(finished && job.run);
-    $("job-actions").replaceChildren(...(finished && job.run
-      ? runActions(
-        {id: job.run, status: job.status, target: "pr:", resumable: job.resumable},
-        () => tabAction("resume", {run: job.run}),
-      )
-      : []));
+  const planKey = `${job.preview || ""}:${job.status}`;
+  if ($("plan-details").dataset.key !== planKey && ["ready", "refused"].includes(job.status)) {
+    $("plan-details").dataset.key = planKey;
+    $("plan-details").open = true;
   }
+  renderBrief(job);
+  renderStages(job);
+  let shown = surface;
+  if (!$("review-workspace").hidden) {
+    if (pinnedRun) {
+      shown = heldSurface === "comments" && commentRun === pinnedRun ? "comments" : "report";
+      showSurface(shown);
+      loadFindings(pinnedRun).catch(error => notify(error.message));
+    } else if (heldSurface === "comments" && surface === "report" && commentRun === job.run) {
+      shown = "comments";
+      showSurface(shown);
+    } else {
+      heldSurface = null;
+      showSurface(surface);
+      if (surface === "report") {
+        reportRun = job.run;
+        loadFindings(job.run).catch(error => notify(error.message));
+      }
+    }
+  }
+  renderToolbar(shown);
 }
 
 function restoreOptions(state) {
@@ -421,29 +746,26 @@ $("start").onclick = () => {
 $("stop").onclick = () => tabAction("stop");
 
 async function readReport(id) {
-  const request = ++navigation;
-  const {url, resumable, follow_up: followUpAvailable} =
-    await api("open-report", {run: id, embedded: true});
-  if (request !== navigation) return;
+  pinnedRun = id;
+  heldSurface = null;
   reportRun = id;
-  $("report-run").textContent = "Run " + id;
-  $("report-run").title = "";
-  $("report-post").hidden = true;
+  $("review-workspace").hidden = false;
+  $("runs").hidden = true;
+  $("recipes").hidden = true;
+  for (const button of nav) {
+    if (button.dataset.page === "review") button.setAttribute("aria-current", "page");
+    else button.removeAttribute("aria-current");
+  }
+  showSurface("report");
   $("report-post").classList.add("primary");
-  $("report-resume").hidden = !resumable;
-  $("report-follow-up").hidden = !followUpAvailable;
   $("report-follow-up").classList.remove("primary");
-  $("report-frame").src = url;
-  page("report");
-  if (followUpAvailable) showReportMoved(id, navigation);
-}
-
-async function showReportMoved(id, shown) {
+  $("rail-moved").hidden = true;
+  await loadFindings(id);
+  renderToolbar("report");
   const status = await prStatus(id);
-  if (!status?.moved || shown !== navigation || reportRun !== id) return;
-  $("report-run").textContent =
-    `Run ${id} · ${status.head_moved ? "The PR has new commits" : "The PR's base changed"}`;
-  $("report-run").title = movedText(status);
+  if (pinnedRun !== id || reportRun !== id || !status?.moved) return;
+  $("rail-moved").hidden = false;
+  $("rail-moved").textContent = movedText(status);
   $("report-follow-up").classList.add("primary");
   $("report-post").classList.remove("primary");
 }
@@ -495,8 +817,12 @@ async function followUp(id) {
   activateTab(job.tab);
 }
 
+function viewedRun() {
+  return pinnedRun || reportRun;
+}
+
 command($("report-popout"), async () => {
-  const {url} = await api("open-report", {run: reportRun});
+  const {url} = await api("open-report", {run: viewedRun()});
   const link = document.createElement("a");
   link.href = url;
   link.target = "_blank";
@@ -506,23 +832,22 @@ command($("report-popout"), async () => {
   link.remove();
 });
 
-command($("report-post"), () => openComments(reportRun));
-command($("report-resume"), () => resumeRun(reportRun));
-command($("report-follow-up"), () => followUp(reportRun));
+command($("report-post"), () => openComments(viewedRun()));
+command($("report-resume"), () => resumeRun(viewedRun()));
+command($("report-follow-up"), () => followUp(viewedRun()));
+command($("rail-findings"), () => selectReportTab("findings"));
 command($("pr-moved-follow-up"), () => followUp(commentRun));
 
-window.addEventListener("message", async event => {
-  const message = event.data;
-  if (event.source !== $("report-frame").contentWindow || event.origin !== "null" ||
-      $("report").hidden || !message || message.run !== reportRun) return;
-  if (message.type === "magoo-report-post-available") {
-    $("report-post").hidden = false;
-    return;
-  }
-  if ($("report-post").hidden || message.type !== "magoo-preview-finding" ||
+$("report-host").addEventListener("magoo-report-post-available", event => {
+  if (event.detail?.run !== viewedRun()) return;
+  $("report-post").hidden = false;
+});
+$("report-host").addEventListener("magoo-preview-finding", async event => {
+  const message = event.detail;
+  if ($("report-post").hidden || !message || message.run !== viewedRun() ||
       typeof message.id !== "string") return;
   try {
-    const rows = await openComments(reportRun);
+    const rows = await openComments(message.run);
     const draft = rows?.find(row => row.id === message.id);
     if (!draft) return;
     $("comment-drafts").open = true;
@@ -550,6 +875,7 @@ function runActions(run, resume = () => resumeRun(run.id)) {
 }
 
 function showRuns(runs) {
+  latestRuns = runs;
   const key = JSON.stringify(runs);
   if (key === runKey) return;
   runKey = key;
@@ -564,7 +890,8 @@ function showRuns(runs) {
     heading.textContent = `Run ${run.id} · ${run.target || "Target unavailable"}`;
     const detail = document.createElement("p");
     detail.className = "muted";
-    detail.textContent = [run.recipe, run.status, run.ended].filter(Boolean).join(" · ");
+    const stateLabel = run.status === "done" ? "Complete" : (statuses[run.status] || run.status);
+    detail.textContent = [run.recipe, stateLabel, deliveryText(run.delivery)].filter(Boolean).join(" · ");
     if (run.resume_command && !run.resumable) {
       const command = document.createElement("code");
       command.textContent = run.resume_command;
@@ -595,19 +922,529 @@ async function poll() {
   }
 }
 
+const effortFallback = ["low", "medium", "high", "xhigh", "max"];
+
+function blankSeat() {
+  return {
+    tool: "", model: "", effort: "", instructions: "", skills: [], mcp: [], search_commands: false,
+  };
+}
+
+function splitList(value) {
+  return value.split(",").map(item => item.trim()).filter(Boolean);
+}
+
+function toolById(id) {
+  return config.tools.find(tool => tool.id === id);
+}
+
+function effortsFor(toolId, modelId) {
+  const tool = toolById(toolId);
+  if (!tool) return effortFallback;
+  const model = tool.models?.find(item => item.id === modelId);
+  if (tool.effort_requires_model && !modelId) return [];
+  return model?.efforts ?? tool.efforts ?? [];
+}
+
+function showRecipeError(message) {
+  const error = $("recipe-form-error");
+  error.hidden = !message;
+  error.textContent = message || "";
+}
+
+function markFormDirty() {
+  if (!writingRecipe) formDirty = true;
+}
+
+function recipeDraftName() {
+  return $("recipe-name").value.trim() || loadedRecipe?.name || "custom";
+}
+
+function ensureRecipeName() {
+  if (!$("recipe-name-field").hidden && !$("recipe-name").value.trim()) {
+    showRecipeError("Name the draft first. Use lowercase letters, digits, hyphens, or underscores.");
+    $("recipe-name").focus();
+    return false;
+  }
+  showRecipeError("");
+  return true;
+}
+
+function showRecipeMode(mode) {
+  recipeMode = mode;
+  $("recipe-form").hidden = mode !== "form";
+  $("recipe-yaml-field").hidden = mode !== "yaml";
+  $("recipe-mode-form").setAttribute("aria-selected", String(mode === "form"));
+  $("recipe-mode-yaml").setAttribute("aria-selected", String(mode === "yaml"));
+}
+
+function applyTimeout(value) {
+  const match = String(value || "15m").trim().match(/^(\d+(?:\.\d+)?)(s|m|h)?$/);
+  $("recipe-timeout-amount").value = match ? match[1] : "15";
+  $("recipe-timeout-unit").value = match?.[2] || "m";
+}
+
+function timeoutValue() {
+  return ($("recipe-timeout-amount").value.trim() || "15") + $("recipe-timeout-unit").value;
+}
+
+function applyRecipeLocks() {
+  const baseline = $("baseline-on").checked;
+  $("baseline-seat").hidden = !baseline;
+  $("combine-challenge").disabled = !recipeEditable || baseline;
+  $("synth-seat").hidden = $("synth-same").checked;
+  $("final-seat").hidden = $("final-same").checked;
+  $("provider-list").hidden = !$("provider-only").checked;
+}
+
+function setRecipeEditable(edit) {
+  recipeEditable = edit;
+  for (const field of $("recipe-form").querySelectorAll("input, select, textarea, button")) {
+    field.disabled = !edit;
+  }
+  applyRecipeLocks();
+}
+
+function mountSeat(seat) {
+  const card = document.createElement("div");
+  card.className = "seat-fields";
+  card.innerHTML = `
+    <div class="fields">
+      <label>Tool <select data-seat="tool"></select></label>
+      <label data-seat="model-field">Model
+        <input data-seat="model" placeholder="Recipe default" autocomplete="off" spellcheck="false">
+      </label>
+      <label data-seat="effort-field">Effort <select data-seat="effort"></select></label>
+    </div>
+    <details>
+      <summary>More for this seat</summary>
+      <div class="seat-more">
+        <label>Extra instructions <textarea data-seat="instructions" rows="3"></textarea></label>
+        <label>Skills
+          <input data-seat="skills" placeholder="folder names, separated by commas" autocomplete="off" spellcheck="false">
+        </label>
+        <label>MCP servers
+          <input data-seat="mcp" placeholder="server names, separated by commas" autocomplete="off" spellcheck="false">
+        </label>
+        <label class="check"><input data-seat="search" type="checkbox"> Allow search commands</label>
+      </div>
+    </details>`;
+  const tool = card.querySelector("[data-seat=tool]");
+  const model = card.querySelector("[data-seat=model]");
+  const effort = card.querySelector("[data-seat=effort]");
+  const list = document.createElement("datalist");
+  list.id = "seat-models-" + (++seatSeq);
+  model.setAttribute("list", list.id);
+  card.append(list);
+  const source = seat || blankSeat();
+
+  function fillTools() {
+    const options = [new Option("Recipe default", "")];
+    for (const item of config.tools) options.push(new Option(item.name, item.id));
+    if (source.tool && !config.tools.some(item => item.id === source.tool)) {
+      options.push(new Option(source.tool, source.tool));
+    }
+    tool.replaceChildren(...options);
+    tool.value = source.tool || "";
+  }
+
+  function syncModel(clear) {
+    const chosen = toolById(tool.value);
+    if (clear && (!chosen || !chosen.takes_model)) model.value = "";
+    card.querySelector("[data-seat=model-field]").hidden = !(chosen?.takes_model || model.value.trim());
+    list.replaceChildren(...(chosen?.models || []).map(item => new Option(item.id)));
+  }
+
+  function fillEfforts(preferred) {
+    let efforts = effortsFor(tool.value, model.value.trim());
+    if (preferred && !efforts.includes(preferred)) efforts = [...efforts, preferred];
+    effort.replaceChildren(
+      new Option("Recipe default", ""),
+      ...efforts.map(item => new Option(item, item)),
+    );
+    effort.value = efforts.includes(preferred) ? preferred : "";
+    card.querySelector("[data-seat=effort-field]").hidden = !efforts.length;
+  }
+
+  fillTools();
+  model.value = source.model || "";
+  syncModel(false);
+  fillEfforts(source.effort || "");
+  card.querySelector("[data-seat=instructions]").value = source.instructions || "";
+  card.querySelector("[data-seat=skills]").value = (source.skills || []).join(", ");
+  card.querySelector("[data-seat=mcp]").value = (source.mcp || []).join(", ");
+  card.querySelector("[data-seat=search]").checked = Boolean(source.search_commands);
+  const extras = source.instructions || (source.skills || []).length
+    || (source.mcp || []).length || source.search_commands;
+  if (extras) card.querySelector("details").open = true;
+  tool.addEventListener("change", () => {
+    syncModel(true);
+    fillEfforts("");
+  });
+  model.addEventListener("input", () => fillEfforts(effort.value));
+  card.read = () => ({
+    tool: tool.value,
+    model: model.value.trim(),
+    effort: effort.value,
+    instructions: card.querySelector("[data-seat=instructions]").value.trim(),
+    skills: splitList(card.querySelector("[data-seat=skills]").value),
+    mcp: splitList(card.querySelector("[data-seat=mcp]").value),
+    search_commands: card.querySelector("[data-seat=search]").checked,
+  });
+  return card;
+}
+
+function projectLenses() {
+  return config.project_lenses || [];
+}
+
+function refreshCustomAssignments() {
+  for (const card of $("reviewer-seats").children) card.syncCustom?.();
+  refreshReviewers();
+}
+
+function mountReviewer(reviewer) {
+  const card = document.createElement("article");
+  card.className = "seat-card";
+  const head = document.createElement("div");
+  head.className = "seat-head";
+  const title = document.createElement("strong");
+  title.textContent = "Reviewer";
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.className = "remove-reviewer";
+  remove.textContent = "Remove";
+  remove.addEventListener("click", () => {
+    card.remove();
+    refreshReviewers();
+    markFormDirty();
+  });
+  head.append(title, remove);
+  const name = document.createElement("label");
+  const idInput = document.createElement("input");
+  idInput.value = reviewer.id || "reviewer";
+  idInput.maxLength = 32;
+  idInput.autocomplete = "off";
+  idInput.spellcheck = false;
+  name.append("Seat name", idInput);
+  const seat = mountSeat(reviewer);
+  const choice = document.createElement("div");
+  choice.className = "recipe-choice";
+  const modeName = "lenses-" + (++seatSeq);
+  const builtinIds = () => (config.lenses || []).map(item => item.id);
+  const selected = new Set(Array.isArray(reviewer.lenses) ? reviewer.lenses : []);
+  const hasAllBuiltin = !Array.isArray(reviewer.lenses)
+    || builtinIds().every(id => selected.has(id));
+  const all = document.createElement("input");
+  all.type = "radio";
+  all.name = modeName;
+  all.checked = hasAllBuiltin;
+  const pick = document.createElement("input");
+  pick.type = "radio";
+  pick.name = modeName;
+  pick.checked = !hasAllBuiltin;
+  const allLabel = document.createElement("label");
+  allLabel.className = "check";
+  allLabel.append(all, document.createTextNode("All nine lenses"));
+  const pickLabel = document.createElement("label");
+  pickLabel.className = "check";
+  pickLabel.append(pick, document.createTextNode("Choose lenses"));
+  choice.append(allLabel, pickLabel);
+  const grid = document.createElement("div");
+  grid.className = "lens-grid";
+  const choices = (config.lenses || []).map(item => ({...item}));
+  const boxes = choices.map(item => {
+    const label = document.createElement("label");
+    label.className = "check";
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.value = item.id;
+    box.checked = selected.has(item.id);
+    label.append(box, document.createTextNode(item.label));
+    grid.append(label);
+    return box;
+  });
+  const customCaption = document.createElement("p");
+  customCaption.className = "hint";
+  customCaption.textContent = "Project lenses. All nine does not include these.";
+  const customGrid = document.createElement("div");
+  customGrid.className = "lens-grid";
+  const customBoxes = new Map();
+  const checklists = document.createElement("details");
+  const summary = document.createElement("summary");
+  summary.textContent = "Lens checklists";
+  const list = document.createElement("div");
+  list.className = "lens-checklist";
+  const hint = document.createElement("p");
+  hint.className = "hint";
+  hint.textContent = "Edit a checklist to replace it for this seat. Clear it to keep that lens's own text.";
+  list.append(hint);
+  const areas = {};
+  const overrides = reviewer.lens_instructions || {};
+  function ensureArea(id, label, baseline) {
+    const builtin = (baseline || "").trim();
+    if (!areas[id]) {
+      const row = document.createElement("label");
+      row.dataset.lensRow = id;
+      const name = document.createElement("span");
+      const area = document.createElement("textarea");
+      area.rows = 5;
+      area.value = (overrides[id] || builtin).trim();
+      area.dataset.baseline = builtin;
+      areas[id] = area;
+      row.append(name, area);
+      list.append(row);
+    }
+    const row = areas[id].closest("[data-lens-row]");
+    row.firstChild.textContent = label;
+    if (areas[id].value.trim() === areas[id].dataset.baseline) areas[id].value = builtin;
+    areas[id].dataset.baseline = builtin;
+  }
+  for (const item of config.lenses || []) ensureArea(item.id, item.label, item.instructions);
+  if (Object.keys(overrides).length) checklists.open = true;
+  checklists.append(summary, list);
+  function renderCustomChoices() {
+    const defined = projectLenses();
+    const known = new Set(defined.map(lens => lens.id));
+    const missing = [...selected].filter(id => !builtinIds().includes(id) && !known.has(id));
+    const previous = new Map([...customBoxes].map(([id, box]) => [id, box.checked]));
+    customGrid.replaceChildren();
+    customBoxes.clear();
+    const rows = [
+      ...defined.map(lens => ({id: lens.id, label: lens.heading || lens.id, instructions: lens.instructions})),
+      ...missing.map(id => ({id, label: id + " (not in this project)", instructions: ""})),
+    ];
+    customCaption.hidden = !rows.length;
+    customGrid.hidden = !rows.length;
+    for (const lens of rows) {
+      const label = document.createElement("label");
+      label.className = "check";
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.value = lens.id;
+      box.checked = previous.has(lens.id) ? previous.get(lens.id) : selected.has(lens.id);
+      box.addEventListener("change", lensesChanged);
+      customBoxes.set(lens.id, box);
+      label.append(box, document.createTextNode(lens.label));
+      customGrid.append(label);
+      ensureArea(lens.id, lens.label, lens.instructions);
+    }
+  }
+  const assignedIds = () => {
+    const builtin = all.checked
+      ? builtinIds()
+      : boxes.filter(box => box.checked).map(box => box.value);
+    const extra = [...customBoxes.values()].filter(box => box.checked && box.value).map(box => box.value);
+    return [...builtin, ...extra];
+  };
+  function syncLenses() {
+    grid.hidden = all.checked;
+    const assigned = new Set(assignedIds());
+    for (const [id, area] of Object.entries(areas)) {
+      area.closest("[data-lens-row]").hidden = !assigned.has(id);
+    }
+  }
+  function lensesChanged() {
+    syncLenses();
+    refreshReviewers();
+  }
+  card.syncCustom = () => {
+    renderCustomChoices();
+    syncLenses();
+  };
+  all.addEventListener("change", lensesChanged);
+  pick.addEventListener("change", lensesChanged);
+  for (const box of boxes) box.addEventListener("change", lensesChanged);
+  card.syncCustom();
+  card.append(head, name, seat, choice, grid, customCaption, customGrid, checklists);
+  card.read = () => {
+    const ids = assignedIds();
+    const onlyBuiltin = ids.every(id => builtinIds().includes(id));
+    const lenses = all.checked && onlyBuiltin ? "all" : ids;
+    const lens_instructions = {};
+    for (const id of ids) {
+      const area = areas[id];
+      if (!area) continue;
+      const text = area.value.trim();
+      if (text && text !== area.dataset.baseline) lens_instructions[id] = text;
+    }
+    return {...seat.read(), id: idInput.value.trim() || "reviewer", lenses, lens_instructions};
+  };
+  return card;
+}
+
+function placeSeat(host, seat) {
+  host.replaceChildren(mountSeat(seat || blankSeat()));
+}
+
+function coveredLenses() {
+  const all = new Set((config.lenses || []).map(item => item.id));
+  const covered = new Set();
+  for (const card of $("reviewer-seats").children) {
+    const lenses = card.read().lenses;
+    if (lenses === "all") return all;
+    for (const id of lenses) covered.add(id);
+  }
+  return covered;
+}
+
+function refreshReviewers() {
+  const cards = [...$("reviewer-seats").children];
+  for (const card of cards) {
+    const remove = card.querySelector(".remove-reviewer");
+    if (remove) remove.hidden = cards.length < 2;
+  }
+  const assigned = new Set();
+  for (const card of cards) {
+    const lenses = card.read().lenses;
+    const ids = lenses === "all" ? (config.lenses || []).map(item => item.id) : lenses;
+    for (const id of ids) assigned.add(id);
+  }
+  const missing = (config.lenses || []).filter(item => !assigned.has(item.id));
+  $("lens-coverage").textContent = missing.length
+    ? "Built-in lenses not covered yet: " + missing.map(item => item.label).join(", ")
+    : "Every built-in lens is covered.";
+}
+
+function suggestedReviewer() {
+  const ids = [...$("reviewer-seats").children].map(card => card.read().id);
+  let number = ids.length + 1;
+  let id = number === 1 ? "reviewer" : "reviewer-" + number;
+  while (ids.includes(id)) {
+    number += 1;
+    id = "reviewer-" + number;
+  }
+  const covered = coveredLenses();
+  const missing = (config.lenses || []).map(item => item.id).filter(item => !covered.has(item));
+  const lenses = missing.length && missing.length < (config.lenses || []).length ? missing : "all";
+  return {...blankSeat(), id, lenses};
+}
+
+function addReviewer(reviewer) {
+  $("reviewer-seats").append(mountReviewer(reviewer || suggestedReviewer()));
+  refreshReviewers();
+  setRecipeEditable(recipeEditable);
+  if (!writingRecipe) markFormDirty();
+}
+
+function renderProviders(selected) {
+  const known = [...(config.companies || [])];
+  const ids = new Set(known.map(item => item.id));
+  for (const id of selected || []) {
+    if (!ids.has(id)) known.push({id, label: id});
+  }
+  $("provider-list").replaceChildren(...known.map(company => {
+    const label = document.createElement("label");
+    label.className = "check";
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.value = company.id;
+    input.checked = (selected || []).includes(company.id);
+    label.append(input, document.createTextNode(company.label));
+    return label;
+  }));
+}
+
+function readRecipeForm() {
+  const reporting = {
+    min_priority: $("recipe-priority").value,
+    confidence: Number($("recipe-confidence").value),
+    max_findings: Number($("recipe-max-findings").value),
+    verbosity: $("recipe-verbosity").value,
+    max_comments: Number($("recipe-comments").value),
+  };
+  return {
+    description: $("recipe-description").value.trim(),
+    providers: $("provider-only").checked
+      ? [...$("provider-list").querySelectorAll("input:checked")].map(input => input.value)
+      : null,
+    baseline: $("baseline-on").checked ? $("baseline-seat").firstElementChild.read() : null,
+    reviewers: [...$("reviewer-seats").children].map(card => card.read()),
+    challenger: {...$("challenger-seat").firstElementChild.read(), rigor: $("challenger-rigor").value},
+    synthesizer: $("synth-same").checked ? null : $("synth-seat").firstElementChild.read(),
+    final_challenge: $("final-same").checked ? null : $("final-seat").firstElementChild.read(),
+    combine_challenge_and_classify: $("combine-challenge").checked,
+    require_baseline_isolation: $("baseline-isolation").checked,
+    turn_timeout: timeoutValue(),
+    reporting,
+  };
+}
+
+function writeRecipeForm(doc) {
+  writingRecipe = true;
+  try {
+    const reporting = doc.reporting || {};
+    $("recipe-description").value = doc.description || "";
+    $("recipe-priority").value = reporting.min_priority || "P2";
+    $("recipe-confidence").value = reporting.confidence ?? 70;
+    $("recipe-max-findings").value = reporting.max_findings ?? 0;
+    $("recipe-verbosity").value = reporting.verbosity || "standard";
+    $("recipe-comments").value = reporting.max_comments ?? 10;
+    applyTimeout(doc.turn_timeout);
+    $("baseline-on").checked = doc.baseline != null;
+    placeSeat($("baseline-seat"), doc.baseline);
+    const reviewers = doc.reviewers?.length ? doc.reviewers : [{...blankSeat(), id: "reviewer", lenses: "all"}];
+    $("reviewer-seats").replaceChildren(...reviewers.map(mountReviewer));
+    $("challenger-rigor").value = doc.challenger?.rigor || "standard";
+    placeSeat($("challenger-seat"), doc.challenger);
+    $("synth-same").checked = !doc.synthesizer;
+    placeSeat($("synth-seat"), doc.synthesizer);
+    $("final-same").checked = !doc.final_challenge;
+    placeSeat($("final-seat"), doc.final_challenge);
+    $("baseline-isolation").checked = Boolean(doc.require_baseline_isolation);
+    $("combine-challenge").checked = Boolean(doc.combine_challenge_and_classify);
+    const limited = Array.isArray(doc.providers);
+    $("provider-only").checked = limited;
+    $("provider-any").checked = !limited;
+    renderProviders(limited ? doc.providers : []);
+    $("recipe-limits").open = limited || Boolean(doc.require_baseline_isolation)
+      || Boolean(doc.combine_challenge_and_classify) || reporting.max_comments !== 10;
+    refreshReviewers();
+  } finally {
+    writingRecipe = false;
+  }
+}
+
+async function setRecipeMode(mode) {
+  if (mode === recipeMode) return;
+  showRecipeError("");
+  if (mode === "yaml" && formDirty) {
+    if (!ensureRecipeName()) return;
+    const rendered = await api("recipe-yaml", {name: recipeDraftName(), form: readRecipeForm()});
+    $("recipe-yaml").value = rendered.text;
+    formDirty = false;
+    yamlDirty = false;
+  } else if (mode === "form" && yamlDirty) {
+    const parsed = await api("recipe-form", {name: recipeDraftName(), text: $("recipe-yaml").value});
+    writeRecipeForm(parsed.form);
+    setRecipeEditable(recipeEditable);
+    yamlDirty = false;
+  }
+  showRecipeMode(mode);
+}
+
 async function openRecipe(template) {
   const ref = $("read-recipe").value;
   const recipe = await api("recipe?ref=" + encodeURIComponent(ref));
   loadedRecipe = template ? {...recipe, draft: "", revision: "", ref: ""} : {...recipe, ref};
   const edit = template || Boolean(recipe.draft);
+  formDirty = false;
+  yamlDirty = false;
+  showRecipeError("");
+  showRecipeMode("form");
   $("recipe-editor").hidden = false;
   $("recipe-heading").textContent = template ? "New project recipe draft" : recipe.name;
   $("recipe-source").textContent = recipe.source;
+  $("recipe-editor-help").textContent = edit
+    ? "Fill in the form. Switch to YAML if you want to edit the recipe file directly."
+    : "This copy is read-only. Use it as a template to make your own draft.";
   $("recipe-name").value = template ? "" : recipe.name;
   $("recipe-name-field").hidden = !template;
   $("recipe-name").required = template;
   $("recipe-yaml").value = recipe.text;
   $("recipe-yaml").readOnly = !edit;
+  writeRecipeForm(recipe.form);
+  setRecipeEditable(edit);
   $("save-recipe").hidden = !edit;
   $("use-recipe").hidden = template;
   if (template) $("recipe-name").focus();
@@ -621,9 +1458,17 @@ $("recipe-editor").addEventListener("submit", async event => {
   if ($("save-recipe").hidden) return;
   $("save-recipe").disabled = true;
   try {
+    let text = $("recipe-yaml").value;
+    if (recipeMode === "form" && formDirty) {
+      if (!ensureRecipeName()) return;
+      const rendered = await api("recipe-yaml", {name: recipeDraftName(), form: readRecipeForm()});
+      text = rendered.text;
+      $("recipe-yaml").value = text;
+      formDirty = false;
+    }
     const {reference, recipes} = await api("recipe", {
       name: $("recipe-name").value,
-      text: $("recipe-yaml").value,
+      text,
       draft: loadedRecipe.draft,
       revision: loadedRecipe.revision,
     });
@@ -643,6 +1488,20 @@ $("recipe-editor").addEventListener("submit", async event => {
     $("save-recipe").disabled = false;
   }
 });
+
+$("recipe-form").addEventListener("input", markFormDirty);
+$("recipe-form").addEventListener("change", markFormDirty);
+$("recipe-yaml").addEventListener("input", () => { yamlDirty = true; });
+$("baseline-on").addEventListener("change", () => {
+  if ($("baseline-on").checked) $("combine-challenge").checked = false;
+  applyRecipeLocks();
+});
+for (const id of ["synth-same", "final-same", "provider-any", "provider-only"]) {
+  $(id).addEventListener("change", applyRecipeLocks);
+}
+command($("recipe-mode-form"), () => setRecipeMode("form"));
+command($("recipe-mode-yaml"), () => setRecipeMode("yaml"));
+$("add-reviewer").addEventListener("click", () => addReviewer());
 
 $("use-recipe").onclick = () => {
   $("review-recipe").value = loadedRecipe.ref;
@@ -1364,6 +2223,196 @@ $("send-review").onclick = async () => {
   }
 };
 
+let lensRevision = "";
+
+function showLensError(message) {
+  const node = $("lens-error");
+  node.hidden = !message;
+  node.textContent = message || "";
+}
+
+function showLensLibrary() {
+  const problems = config.lens_errors || [];
+  const banner = $("lens-library-error");
+  banner.hidden = !problems.length;
+  banner.textContent = problems.join(" ");
+  fillLensPicker();
+}
+
+function fillLensPicker() {
+  const select = $("lens-pick");
+  const selected = select.value;
+  select.replaceChildren();
+  const project = document.createElement("optgroup");
+  project.label = "This project";
+  const lenses = projectLenses();
+  if (!lenses.length) project.append(new Option("No project lenses yet", ""));
+  for (const lens of lenses) {
+    const label = lens.heading && lens.heading !== lens.id ? lens.heading + " (" + lens.id + ")" : lens.id;
+    project.append(new Option(label, lens.id));
+  }
+  const builtin = document.createElement("optgroup");
+  builtin.label = "Built-in";
+  for (const lens of config.lenses || []) builtin.append(new Option(lens.label, "builtin:" + lens.id));
+  select.append(project, builtin);
+  if ([...select.options].some(option => option.value === selected && selected)) select.value = selected;
+}
+
+function setLensFields(fields) {
+  $("lens-editor").hidden = false;
+  $("lens-editor-title").textContent = fields.title;
+  $("lens-source").textContent = fields.source;
+  $("lens-id").value = fields.id;
+  $("lens-id").disabled = !fields.editable || Boolean(fields.revision);
+  $("lens-title").value = fields.heading;
+  $("lens-title").disabled = !fields.editable;
+  $("lens-checklist").value = fields.checklist;
+  $("lens-checklist").disabled = !fields.editable;
+  $("save-lens").hidden = !fields.editable;
+  $("delete-lens").hidden = !fields.canDelete;
+  lensRevision = fields.revision || "";
+  showLensError("");
+}
+
+function openSelectedLens() {
+  const value = $("lens-pick").value;
+  if (!value) {
+    showLensError("Add a lens, or choose one from the list.");
+    return;
+  }
+  if (value.startsWith("builtin:")) {
+    const id = value.slice("builtin:".length);
+    const lens = (config.lenses || []).find(item => item.id === id);
+    setLensFields({
+      title: lens.label,
+      source: "Built-in lens. Use it as a template to start your own, or replace its checklist on one reviewer seat.",
+      id,
+      heading: lens.label,
+      checklist: lens.instructions,
+      editable: false,
+      revision: "",
+      canDelete: false,
+    });
+    return;
+  }
+  const lens = projectLenses().find(item => item.id === value);
+  if (!lens) return;
+  const path = ".magoo/lenses/" + lens.id + ".yml";
+  setLensFields({
+    title: lens.heading || lens.id,
+    source: lens.source === "draft"
+      ? "Draft in this checkout. Reviews started here use it. Commit " + path
+        + " to the base branch so the command line and your team use it too."
+      : "Committed in this project. Saving writes a draft of " + path + ".",
+    id: lens.id,
+    heading: lens.heading,
+    checklist: lens.instructions,
+    editable: true,
+    revision: lens.revision,
+    canDelete: true,
+  });
+}
+
+function applyLensCatalog(catalog) {
+  config.project_lenses = catalog.lenses || [];
+  config.lens_errors = catalog.errors || [];
+  refreshCustomAssignments();
+  if (!$("lenses").hidden) showLensLibrary();
+}
+
+$("open-lens").addEventListener("click", openSelectedLens);
+
+function templateLensId(base) {
+  const taken = new Set([...(config.lenses || []).map(item => item.id), ...projectLenses().map(item => item.id)]);
+  for (let number = 1; ; number++) {
+    const suffix = number === 1 ? "" : "-" + number;
+    const id = base.slice(0, 32 - suffix.length) + suffix;
+    if (!taken.has(id)) return id;
+  }
+}
+
+$("template-lens").addEventListener("click", () => {
+  const value = $("lens-pick").value;
+  if (!value) {
+    showLensError("Choose a lens to copy.");
+    return;
+  }
+  const builtin = value.startsWith("builtin:");
+  const id = builtin ? value.slice("builtin:".length) : value;
+  const lens = builtin
+    ? (config.lenses || []).find(item => item.id === id)
+    : projectLenses().find(item => item.id === id);
+  if (!lens) return;
+  const name = builtin ? lens.label : lens.heading || lens.id;
+  setLensFields({
+    title: "New lens from " + name,
+    source: "A copy of " + name + ". Nothing is saved until you save it, and the original stays as it is. "
+      + "Every recipe in this project can assign it.",
+    id: templateLensId(id + (builtin ? "-project" : "-copy")),
+    heading: builtin ? name + " (project)" : name + " (copy)",
+    checklist: lens.instructions,
+    editable: true,
+    revision: "",
+    canDelete: false,
+  });
+  $("lens-id").disabled = false;
+  $("lens-id").focus();
+});
+$("new-lens").addEventListener("click", () => {
+  setLensFields({
+    title: "New lens",
+    source: "Choose a short name such as billing. Every recipe in this project can assign it.",
+    id: "",
+    heading: "",
+    checklist: "",
+    editable: true,
+    revision: "",
+    canDelete: false,
+  });
+  $("lens-id").disabled = false;
+  $("lens-id").focus();
+});
+$("lens-editor").addEventListener("submit", async event => {
+  event.preventDefault();
+  if ($("save-lens").hidden) return;
+  showLensError("");
+  $("save-lens").disabled = true;
+  try {
+    const id = $("lens-id").value.trim().toLowerCase();
+    const catalog = await api("lens", {
+      id,
+      heading: $("lens-title").value.trim(),
+      instructions: $("lens-checklist").value.trim(),
+      revision: lensRevision,
+    });
+    applyLensCatalog(catalog);
+    $("lens-pick").value = id;
+    openSelectedLens();
+    notify("Lens saved.");
+  } catch (error) {
+    showLensError(error.message);
+  } finally {
+    $("save-lens").disabled = false;
+  }
+});
+$("delete-lens").addEventListener("click", async () => {
+  showLensError("");
+  $("delete-lens").disabled = true;
+  try {
+    const catalog = await api("delete-lens", {
+      id: $("lens-id").value.trim().toLowerCase(),
+      revision: lensRevision,
+    });
+    applyLensCatalog(catalog);
+    $("lens-editor").hidden = true;
+    notify("Lens removed from this checkout.");
+  } catch (error) {
+    showLensError(error.message);
+  } finally {
+    $("delete-lens").disabled = false;
+  }
+});
+
 async function connect() {
   try {
     config = await api("config");
@@ -1373,10 +2422,10 @@ async function connect() {
       ...config.tools.map(tool => new Option(tool.name, tool.id)));
     toolControls();
     $("startup").hidden = true;
-    $("main").hidden = false;
     await poll();
     setInterval(poll, 1100);
   } catch (error) {
+    $("startup").hidden = false;
     $("startup").textContent = error.message;
   }
 }
