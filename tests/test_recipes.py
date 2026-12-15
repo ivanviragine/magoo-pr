@@ -78,6 +78,35 @@ def test_cli_overrides_replace_tools_clear_mismatched_models_and_scope_lenses(re
     assert cfg.recipe.providers == ("openai", "anthropic", "google")
 
 
+@pytest.mark.parametrize(
+    ("lens", "instructions"),
+    [("security", {"security": "Check permissions."}), ("correctness", {})],
+)
+def test_lens_scope_keeps_only_assigned_checklist_overrides(
+    repo: Path, lens: str, instructions: dict[str, str]
+) -> None:
+    recipe = repo / "scoped.yml"
+    recipe.write_text(
+        "reviewers:\n"
+        "  - id: scoped\n"
+        "    lenses: [security, tests]\n"
+        "    lens_instructions:\n"
+        "      security: Check permissions.\n"
+        "      tests: Check coverage.\n",
+        encoding="utf-8",
+    )
+    config = resolve_run_config(
+        repo_root=repo,
+        recipe_ref=str(recipe),
+        overrides={"lens": [lens], "seat_options": ['scoped={"instructions":"Check the change."}']},
+        default_tool_fn=lambda: "claude",
+    )
+    reviewer = config.recipe.reviewers[0]
+    assert reviewer.resolved_lenses() == (lens,)
+    assert reviewer.lens_instructions == instructions
+    assert reviewer.instructions == "Check the change."
+
+
 def test_tool_override_keeps_provider_policy_and_drops_other_tools_user_model(
     repo: Path, magoo_home: Path
 ) -> None:

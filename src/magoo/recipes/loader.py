@@ -918,6 +918,16 @@ def _apply_seat_overrides(
             update={"lenses": (*first.resolved_lenses(), *missing_lenses)}
         )
 
+    if scoped_lenses:
+        for index, reviewer in enumerate(new_reviewers):
+            assigned_lenses = set(reviewer.resolved_lenses())
+            instructions = {
+                lens: text
+                for lens, text in reviewer.lens_instructions.items()
+                if lens in assigned_lenses
+            }
+            new_reviewers[index] = reviewer.model_copy(update={"lens_instructions": instructions})
+
     # Challenger seat.
     challenger_updates = _update_seat(
         "challenger",
