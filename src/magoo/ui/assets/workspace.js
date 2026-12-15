@@ -121,8 +121,12 @@ function page(name) {
   $("lenses").hidden = name !== "lenses";
   if (name === "lenses") showLensLibrary();
   if (name === "comments") {
+    if (reportRun !== commentRun) $("rail-moved").hidden = true;
+    pinnedRun = commentRun;
     heldSurface = "comments";
     showSurface("comments");
+    loadFindings(pinnedRun).catch(error => notify(error.message));
+    renderToolbar("comments");
   } else if (name === "report") {
     heldSurface = null;
     showSurface("report");
@@ -614,9 +618,6 @@ function renderActive() {
       shown = heldSurface === "comments" && commentRun === pinnedRun ? "comments" : "report";
       showSurface(shown);
       loadFindings(pinnedRun).catch(error => notify(error.message));
-    } else if (heldSurface === "comments" && surface === "report" && commentRun === job.run) {
-      shown = "comments";
-      showSurface(shown);
     } else {
       heldSurface = null;
       showSurface(surface);
