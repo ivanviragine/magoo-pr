@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from magoo.method.lenses import LENS_DEFINITIONS, LENSES
 from magoo.recipes.loader import RecipeError, parse_recipe
-from magoo.recipes.models import Recipe
+from magoo.recipes.models import Recipe, Seat
 
 COMPANIES: tuple[tuple[str, str], ...] = (
     ("anthropic", "Anthropic"),
@@ -122,7 +122,9 @@ def recipe_form(recipe: Recipe) -> dict[str, Any]:
         "challenger": {**_seat_form(recipe.challenger), "rigor": recipe.challenger.rigor},
         "synthesizer": None if recipe.synthesizer is None else _seat_form(recipe.synthesizer),
         "final_challenge": (
-            None if recipe.final_challenge is None else _seat_form(recipe.final_challenge)
+            None
+            if recipe.final_challenge is None
+            else _seat_form(recipe.final_challenge, inherit=True)
         ),
         "combine_challenge_and_classify": recipe.combine_challenge_and_classify,
         "require_baseline_isolation": recipe.require_baseline_isolation,
@@ -148,8 +150,8 @@ def dump_recipe_form(data: dict[str, Any], *, name: str) -> str:
     return text if text.endswith("\n") else f"{text}\n"
 
 
-def _seat_form(seat: Any) -> dict[str, Any]:
-    return {
+def _seat_form(seat: Seat, *, inherit: bool = False) -> dict[str, Any]:
+    values = {
         "tool": seat.tool or "",
         "model": seat.model or "",
         "effort": seat.effort or "",
@@ -158,6 +160,9 @@ def _seat_form(seat: Any) -> dict[str, Any]:
         "mcp": list(seat.mcp),
         "search_commands": seat.search_commands,
     }
+    if inherit:
+        return {key: value for key, value in values.items() if key in seat.model_fields_set}
+    return values
 
 
 def _reviewer_form(seat: Any) -> dict[str, Any]:
@@ -185,7 +190,7 @@ def _document(form: RecipeForm, *, name: str) -> dict[str, Any]:
     if form.synthesizer is not None:
         document["synthesizer"] = _seat_document(form.synthesizer)
     if form.final_challenge is not None:
-        document["final_challenge"] = _seat_document(form.final_challenge)
+        document["final_challenge"] = _seat_document(form.final_challenge, inherit=True)
     if form.combine_challenge_and_classify:
         document["combine_challenge_and_classify"] = True
     if form.require_baseline_isolation:
@@ -203,25 +208,20 @@ def _document(form: RecipeForm, *, name: str) -> dict[str, Any]:
     return document
 
 
-def _seat_document(seat: SeatForm) -> dict[str, Any]:
-    data: dict[str, Any] = {}
-    if seat.tool.strip():
-        data["tool"] = seat.tool.strip()
-    if seat.model.strip():
-        data["model"] = seat.model.strip()
-    if seat.effort.strip():
-        data["effort"] = seat.effort.strip()
-    if seat.instructions.strip():
-        data["instructions"] = seat.instructions.strip()
-    skills = _names(seat.skills)
-    if skills:
-        data["skills"] = skills
-    servers = _names(seat.mcp)
-    if servers:
-        data["mcp"] = servers
-    if seat.search_commands:
-        data["search_commands"] = True
-    return data
+def _seat_document(seat: SeatForm, *, inherit: bool = False) -> dict[str, Any]:
+    values = {
+        "tool": seat.tool.strip() or None,
+        "model": seat.model.strip() or None,
+        "effort": seat.effort.strip() or None,
+        "instructions": seat.instructions.strip() or None,
+        "skills": _names(seat.skills),
+        "mcp": _names(seat.mcp),
+        "search_commands": seat.search_commands,
+    }
+    if inherit:
+        # Omitted fields inherit. Explicit empty resources, false and null clear a setting.
+        return {key: value for key, value in values.items() if key in seat.model_fields_set}
+    return {key: value for key, value in values.items() if value}
 
 
 def _reviewer_document(seat: ReviewerForm) -> dict[str, Any]:

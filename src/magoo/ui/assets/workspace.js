@@ -515,6 +515,11 @@ function invalidateReportLoad() {
   loadingRun = 0;
 }
 
+function invalidateReport(id) {
+  if (mountedRun === id) mountedRun = 0;
+  if (loadingRun === id) invalidateReportLoad();
+}
+
 async function loadFindings(id) {
   if (!id || loadingRun === id) return;
   if (loadingRun) invalidateReportLoad();
@@ -820,8 +825,7 @@ function reusableTab(id) {
 async function resumeRun(id) {
   const reusable = reusableTab(id);
   const job = await api("resume", reusable ? {run: id, tab: reusable.job.tab} : {run: id});
-  if (mountedRun === id) mountedRun = 0;
-  if (loadingRun === id) invalidateReportLoad();
+  invalidateReport(id);
   generation++;
   readJob(job);
   activateTab(job.tab);
@@ -1031,7 +1035,7 @@ function setRecipeEditable(edit) {
   applyRecipeLocks();
 }
 
-function mountSeat(seat) {
+function mountSeat(seat, inherit = false) {
   const card = document.createElement("div");
   card.className = "seat-fields";
   card.innerHTML = `
@@ -1062,7 +1066,7 @@ function mountSeat(seat) {
   list.id = "seat-models-" + (++seatSeq);
   model.setAttribute("list", list.id);
   card.append(list);
-  const source = seat || blankSeat();
+  const source = seat || {};
 
   function fillTools() {
     const options = [new Option("Recipe default", "")];
@@ -1108,15 +1112,21 @@ function mountSeat(seat) {
     fillEfforts("");
   });
   model.addEventListener("input", () => fillEfforts(effort.value));
-  card.read = () => ({
-    tool: tool.value,
-    model: model.value.trim(),
-    effort: effort.value,
-    instructions: card.querySelector("[data-seat=instructions]").value.trim(),
-    skills: splitList(card.querySelector("[data-seat=skills]").value),
-    mcp: splitList(card.querySelector("[data-seat=mcp]").value),
-    search_commands: card.querySelector("[data-seat=search]").checked,
-  });
+  card.read = () => {
+    const values = {
+      tool: tool.value,
+      model: model.value.trim(),
+      effort: effort.value,
+      instructions: card.querySelector("[data-seat=instructions]").value.trim(),
+      skills: splitList(card.querySelector("[data-seat=skills]").value),
+      mcp: splitList(card.querySelector("[data-seat=mcp]").value),
+      search_commands: card.querySelector("[data-seat=search]").checked,
+    };
+    if (!inherit) return values;
+    // Retain fields the recipe explicitly set, even if their form controls are empty.
+    return Object.fromEntries(Object.entries(values).filter(([key, value]) =>
+      Object.hasOwn(source, key) || (Array.isArray(value) ? value.length : value)));
+  };
   return card;
 }
 
@@ -1299,8 +1309,8 @@ function mountReviewer(reviewer) {
   return card;
 }
 
-function placeSeat(host, seat) {
-  host.replaceChildren(mountSeat(seat || blankSeat()));
+function placeSeat(host, seat, inherit = false) {
+  host.replaceChildren(mountSeat(seat, inherit));
 }
 
 function coveredLenses() {
@@ -1416,7 +1426,7 @@ function writeRecipeForm(doc) {
     $("synth-same").checked = !doc.synthesizer;
     placeSeat($("synth-seat"), doc.synthesizer);
     $("final-same").checked = !doc.final_challenge;
-    placeSeat($("final-seat"), doc.final_challenge);
+    placeSeat($("final-seat"), doc.final_challenge, true);
     $("baseline-isolation").checked = Boolean(doc.require_baseline_isolation);
     $("combine-challenge").checked = Boolean(doc.combine_challenge_and_classify);
     const limited = Array.isArray(doc.providers);
@@ -1951,6 +1961,11 @@ function renderRowDiscussion(runId, row, disc) {
           finding_id: row.id,
           discussion_id: disc.discussion_id,
         });
+        invalidateReport(runId);
+        if (viewedRun() === runId && !$("review-workspace").hidden &&
+            (shownSurface === "report" || shownSurface === "comments")) {
+          loadFindings(runId).catch(error => notify(error.message));
+        }
         notify(`Applied official revision ${rev.revision_id} (${rev.status} · ${rev.priority}).`);
         if (requestToken === navigation && commentRun === runId) {
           await openComments(runId, {force: true, preserveEdits: true});

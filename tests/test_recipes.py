@@ -447,6 +447,26 @@ def test_recipe_form_round_trips_starters_and_edits() -> None:
         dump_recipe_form(form, name="quick")
 
 
+def test_recipe_form_preserves_explicit_final_challenge_overrides() -> None:
+    from magoo.recipes.form import dump_recipe_form, recipe_form
+
+    recipe = parse_recipe(
+        "challenger: {tool: claude, model: claude-opus-5-5, effort: high, "
+        "instructions: Draft, skills: [shared], mcp: [docs], search_commands: true}\n"
+        "final_challenge: {model: null, skills: [], mcp: [], search_commands: false}\n",
+        name="custom",
+    )
+    form = recipe_form(recipe)
+    form["description"] = "Updated description"
+    edited = parse_recipe(dump_recipe_form(form, name="custom"), name="custom")
+
+    assert edited.final_challenge is not None
+    assert edited.final_challenge.model_fields_set == {"model", "skills", "mcp", "search_commands"}
+    final = edited.effective_final_challenge()
+    assert (final.tool, final.effort, final.instructions) == ("claude", "high", "Draft")
+    assert (final.model, final.skills, final.mcp, final.search_commands) == (None, (), (), False)
+
+
 def test_reviewer_can_replace_a_lens_checklist() -> None:
     text = """\
 name: custom
