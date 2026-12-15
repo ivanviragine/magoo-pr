@@ -4,7 +4,7 @@ let activeRoot = null;
 
 function mountReport(root) {
   activeRoot = root;
-  root.classList.add("js");
+  (root.documentElement ?? root).classList.add("js");
   const copyStatus = root.querySelector("#copy-status");
   const fallback = root.querySelector("#copy-fallback");
   const textBox = fallback?.querySelector("textarea");

@@ -161,7 +161,7 @@ def parse_lens_text(text: str, lens_id: str) -> CustomLens:
         raise LensError(f"Lens `{lens_id}` is not valid YAML: {exc}") from exc
     if not isinstance(data, dict):
         raise LensError(f"Lens `{lens_id}` must be a YAML mapping.")
-    unknown = sorted(set(data) - {"heading", "instructions"})
+    unknown = sorted(str(key) for key in data if key not in {"heading", "instructions"})
     if unknown:
         raise LensError(f"Lens `{lens_id}` has unsupported fields: {', '.join(unknown)}.")
     try:

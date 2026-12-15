@@ -27,6 +27,7 @@ from magoo.project_lenses import (
     LensError,
     assigned_library_lenses,
     delete_project_lens,
+    parse_lens_text,
     read_project_lenses,
     save_project_lens,
 )
@@ -71,6 +72,11 @@ def test_project_lens_library_uses_the_checkout_and_the_commit(repo: Path) -> No
     records, errors = read_project_lenses(repo, trusted_tree=tree, include_drafts=True)
     assert errors == []
     assert records[0].lens.instructions == "- Charges match the invoice."
+
+
+def test_project_lens_reports_unknown_yaml_keys_of_any_type() -> None:
+    with pytest.raises(LensError, match="unsupported fields: 2, notes"):
+        parse_lens_text("heading: Billing\ninstructions: Check.\n2: true\nnotes: extra", "billing")
 
 
 def test_save_reload_and_delete_a_project_lens(repo: Path) -> None:
