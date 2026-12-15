@@ -62,6 +62,16 @@ def test_all_nine_review_skill_lenses_present_and_normalizable() -> None:
     assert "WEIGHTED" in rendered
     assert "### `security`" in rendered
     assert "### `correctness`" in rendered
+    custom = render_lenses(["security"], instructions={"security": "- Only the token cache."})
+    assert "Only the token cache." in custom
+    assert "AuthZ" not in custom
+    assert "### `security`" in custom
+    defined = render_lenses(
+        ["billing"],
+        catalog={"billing": ("Billing", "- Charges match the invoice.")},
+    )
+    assert "### `billing` — Billing" in defined
+    assert "Charges match the invoice." in defined
 
 
 @pytest.mark.parametrize(
@@ -294,6 +304,7 @@ def test_prompts_include_untrusted_boundary_and_strict_instructions() -> None:
         files=(["app.py", "auth.py"], 2),
     )
     assert "security" in r
+    assert "AuthZ/AuthN" in r
     assert "app.py" in r
     assert "hotfix" in r
 

@@ -9,7 +9,7 @@ import json
 from collections.abc import Callable, Mapping
 from math import ceil
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from crossby import api
 from crossby.api import (
@@ -33,7 +33,8 @@ from magoo.engine.capacity import (
 from magoo.engine.workspaces import owned_seat_workspace, review_directory
 from magoo.findings.evidence import FindingError, load_completed_outcome
 from magoo.git.trusted import TrustedTree, TrustedTreeError, normalize_tree_path
-from magoo.recipes.models import PostMode, ResolvedRunConfig, Rigor, Seat
+from magoo.project_lenses import LensError, assigned_library_lenses
+from magoo.recipes.models import PostMode, ResolvedRunConfig, ReviewerSeat, Rigor, Seat
 from magoo.targets.base import ReviewTarget, TrustedSource
 from magoo.targets.ci import CIStatus
 
@@ -65,6 +66,7 @@ class PlanSeat(_Model):
     model_source: str | None = None
     effort: str | None = None
     lenses: list[str] = Field(default_factory=list)
+    lens_instructions: dict[str, str] = Field(default_factory=dict)
     family: str | None = None
     companies: list[str] = Field(default_factory=list)
     route_source: str | None = None
@@ -74,6 +76,13 @@ class PlanSeat(_Model):
     search_commands: bool = False
     skills: list[str] = Field(default_factory=list)
     mcp: list[str] = Field(default_factory=list)
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler: Any) -> dict[str, Any]:
+        data = cast(dict[str, Any], handler(self))
+        if not data.get("lens_instructions"):
+            data.pop("lens_instructions", None)
+        return data
 
 
 class PlanTargetSummary(_Model):
@@ -91,6 +100,14 @@ class PlanTargetSummary(_Model):
     pull_request: dict[str, Any] | None = None
 
 
+class PlanLens(_Model):
+    """A project checklist saved with the plan that used it."""
+
+    id: str
+    heading: str
+    instructions: str
+
+
 class Plan(_Model):
     version: int = PLAN_VERSION
     plan_id: str = ""
@@ -102,6 +119,7 @@ class Plan(_Model):
     challenger_rigor: Rigor | None = None
     target: PlanTargetSummary
     seats: list[PlanSeat]
+    custom_lenses: list[PlanLens] = Field(default_factory=list)
     companies: list[str]
     providers: list[str] | None = None
     provider_overrides: dict[str, list[str] | None] = Field(default_factory=dict)
@@ -124,6 +142,13 @@ class Plan(_Model):
     @property
     def capacity_options(self) -> list[dict[str, Any]]:
         return self._capacity_options
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler: Any) -> dict[str, Any]:
+        data = cast(dict[str, Any], handler(self))
+        if not data.get("custom_lenses"):
+            data.pop("custom_lenses", None)
+        return data
 
     @property
     def requires_full_phases(self) -> bool:
@@ -348,6 +373,14 @@ def review_restrictions(
     return required
 
 
+def _lens_instructions(seat: Seat, lenses: list[str]) -> dict[str, str]:
+    """Checklists this reviewer seat replaces. Other stages have none."""
+    if not isinstance(seat, ReviewerSeat):
+        return {}
+    assigned = set(lenses)
+    return {slug: text for slug, text in seat.lens_instructions.items() if slug in assigned}
+
+
 def _preflight_seat(
     *,
     seat_id: str,
@@ -365,6 +398,7 @@ def _preflight_seat(
     require_baseline_isolation: bool = False,
     capacity_check: Callable[[AskRequest], None] | None = None,
 ) -> PlanSeat:
+    lens_instructions = _lens_instructions(seat, lenses)
     tool_str = seat.tool or "claude"
     try:
         tool_id = AIToolID(tool_str)
@@ -378,6 +412,7 @@ def _preflight_seat(
             model_source=model_source,
             effort=seat.effort,
             lenses=lenses,
+            lens_instructions=lens_instructions,
         )
 
     effort_enum: EffortLevel | None = None
@@ -487,6 +522,7 @@ def _preflight_seat(
         model_source=model_source,
         effort=seat.effort,
         lenses=lenses,
+        lens_instructions=lens_instructions,
         family=family,
         companies=companies,
         route_source=route_source,
@@ -777,6 +813,11 @@ def build_plan(
         for r in config.extra_repos
     ]
 
+    try:
+        library_lenses = assigned_library_lenses(recipe, tuple(config.library))
+    except LensError as exc:
+        raise PlanError(str(exc)) from exc
+
     plan = Plan(
         root=str(repo_root.resolve()),
         recipe=config.recipe_name,
@@ -786,6 +827,10 @@ def build_plan(
         challenger_rigor=recipe.challenger.rigor,
         target=target_summary,
         seats=seats,
+        custom_lenses=[
+            PlanLens(id=lens.id, heading=lens.heading, instructions=lens.instructions)
+            for lens in library_lenses
+        ],
         companies=companies,
         providers=list(recipe.providers) if recipe.providers is not None else None,
         provider_overrides={

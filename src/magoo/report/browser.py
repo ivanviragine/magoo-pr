@@ -97,13 +97,79 @@ def _list(title: str, items: list[str]) -> str:
     return f"<h3>{title}</h3><ul>" + "".join(f"<li>{_esc(item)}</li>" for item in items) + "</ul>"
 
 
+_TONES = {
+    "confirmed": "ok",
+    "passing": "ok",
+    "failed": "bad",
+    "failing": "bad",
+    "pending": "warn",
+    "unverified": "warn",
+    "stale": "warn",
+}
+_ARTIFACT_LABELS = {
+    "baseline-review": "Blind baseline",
+    "context": "Review context",
+    "comprehension": "Comprehension",
+    "deep-review": "Deep review",
+    "findings-draft": "Draft findings",
+    "challenge": "Draft challenge",
+    "findings-final": "Final findings",
+    "reconciliation": "Reconciliation",
+    "classification": "Classification",
+    "final-challenge": "Final challenge",
+}
+
+
+def _inline(text: str) -> str:
+    """Escape *text*, then show `backticked` names as code."""
+    return re.sub(r"`([^`\n]+)`", r"<code>\1</code>", _esc(text))
+
+
+def _plural(count: int, noun: str) -> str:
+    return f"{count} {noun}" + ("" if count == 1 else "s")
+
+
+def _chip(label: str, tone: str | None = None) -> str:
+    tone = _TONES.get(label, "") if tone is None else tone
+    classes = f"chip {tone}" if tone else "chip"
+    return f"<span class='{classes}'>{_esc(label)}</span>"
+
+
+def _group(title: str, body: str, count: int | None = None) -> str:
+    badge = f"<span class='count'>{count}</span>" if count is not None else ""
+    return f"<section class='evidence-group'><h3>{_esc(title)}{badge}</h3>{body}</section>"
+
+
+def _list_group(title: str, items: list[str]) -> str:
+    if not items:
+        return ""
+    body = "<ul>" + "".join(f"<li>{_inline(item)}</li>" for item in items) + "</ul>"
+    return _group(title, body, len(items))
+
+
+def _callout(title: str, items: list[str], tone: str) -> str:
+    if not items:
+        return ""
+    body = "".join(f"<li>{_inline(item)}</li>" for item in items)
+    return f"<section class='callout {tone}'><h3>{_esc(title)}</h3><ul>{body}</ul></section>"
+
+
+def _fact(label: str, value: str, *details: str, tab_only: bool = False) -> str:
+    """One labelled row: *value* and *details* are already-escaped HTML."""
+    more = "".join(f"<span class='fact-detail'>{detail}</span>" for detail in details)
+    extra = " tab-only" if tab_only else ""
+    return f"<div class='fact{extra}'><dt>{_esc(label)}</dt><dd>{value}{more}</dd></div>"
+
+
 def _artifact(path: Path) -> str:
     body = _read(path)
     if not body:
         return ""
+    label = _ARTIFACT_LABELS.get(path.stem, path.stem)
     return (
-        f"<details id='artifact-{path.stem}'><summary>{path.name}</summary>"
-        f"{render_markdown(body)}</details>"
+        f"<details id='artifact-{path.stem}' class='artifact'><summary class='row-line'>"
+        f"<span class='row-name'>{_esc(label)}</span><code class='file'>{_esc(path.name)}</code>"
+        f"</summary>{render_markdown(body)}</details>"
     )
 
 
@@ -238,6 +304,13 @@ def _finding(
             for ref in finding.ci_evidence
         ],
     )
+    lens_row = ""
+    if finding.lenses:
+        chips = "".join(f"<li>{_chip(lens, '')}</li>" for lens in finding.lenses)
+        noun = "Lens" if len(finding.lenses) == 1 else "Lenses"
+        lens_row = (
+            f"<div class='finding-lenses'><span>{noun}</span><ul class='chips'>{chips}</ul></div>"
+        )
     return (
         f"<article class='finding' id='finding-{_esc(fid)}' "
         f"data-status='{finding.status}' data-priority='{finding.priority}' "
@@ -248,7 +321,7 @@ def _finding(
         f"{finding.priority}</span> <code>{_esc(fid)}</code> "
         f"<strong>{_esc(finding.title)}</strong> {status}</span>"
         f"<code class='location'>{_esc(location)}</code></summary>"
-        f"<div class='finding-body'><h4>Trigger</h4>{render_markdown(finding.evidence)}"
+        f"<div class='finding-body'>{lens_row}<h4>Trigger</h4>{render_markdown(finding.evidence)}"
         f"<h4>Impact</h4>{render_markdown(finding.impact)}"
         f"{_excerpt(index, finding)}{_copy('Copy location', location, fid) if location else ''}"
         f"<h4>Suggested action</h4>{render_markdown(finding.action)}{suggestion}"
@@ -264,9 +337,70 @@ def _finding(
     )
 
 
-def _review_evidence(
-    run: store.RunFolder, receipts: RunReceipts | None, outcome: RunOutcome | None
+def _lens_coverage(reviewer: ReviewerReceipt) -> str:
+    """Show which assigned lenses the seat's notes covered, and which they missed."""
+    assigned = list(reviewer.lenses_assigned)
+    covered = set(reviewer.lenses_covered)
+    missing = [lens for lens in assigned if lens not in covered]
+    chips = [_chip(lens, "ok") for lens in assigned if lens in covered]
+    chips += [
+        f"<span class='chip bad' title='Assigned but not covered'>{_esc(lens)} · not covered</span>"
+        for lens in missing
+    ]
+    chips += [_chip(lens, "") for lens in reviewer.lenses_covered if lens not in assigned]
+    if not chips:
+        return "<p class='muted'>No lens coverage was recorded for this seat.</p>"
+    heading = (
+        f"{len(assigned) - len(missing)} of {len(assigned)} assigned lenses covered"
+        if assigned
+        else "Lenses covered"
+    )
+    items = "".join(f"<li>{chip}</li>" for chip in chips)
+    return (
+        f"<div class='lens-coverage'><h4>{_esc(heading)}</h4><ul class='chips'>{items}</ul></div>"
+    )
+
+
+def _stage_row(
+    title: str,
+    stage: StageReceipt | FinalChallengeReceipt,
+    source: Path,
+    description: str,
+    extra: str = "",
 ) -> str:
+    """One pipeline stage: status, tool, model and time up front, the rest on expand."""
+    who = f"{_esc(stage.tool or 'Tool unavailable')} / {_esc(stage.model or 'model unavailable')}"
+    note_class = "stage-error" if stage.error else "muted"
+    link = (
+        f"<p><a href='#artifact-{source.stem}'>View {_esc(source.name)}</a></p>"
+        if source.is_file()
+        else ""
+    )
+    # A stage that did not finish is the reason to open this tab, so show it.
+    opened = " open" if stage.status in {"failed", "pending"} or stage.error else ""
+    return (
+        f"<details class='stage'{opened}><summary class='row-line'>"
+        f"<span class='row-name'>{_esc(title)}</span>{_chip(stage.status)}"
+        f"<span class='row-meta'>{who}</span><span class='row-time'>{stage.duration_s:.1f}s</span>"
+        f"</summary><div class='row-body'>"
+        f"<p class='{note_class}'>{_esc(stage.error or description)}</p>{extra}{link}"
+        "</div></details>"
+    )
+
+
+def _review_evidence(
+    run: store.RunFolder,
+    receipts: RunReceipts | None,
+    outcome: RunOutcome | None,
+    *,
+    gate: str = "",
+    usage: dict[str, Any] | None = None,
+) -> str:
+    """Build the evidence section: the gate and checks first, then stages and artifacts.
+
+    *usage* is shown only in the workspace's tabbed view. There the run summary above
+    the sections is hidden outside Findings, so the cost belongs with the evidence.
+    """
     open_attr = " open" if outcome is None else ""
     parts = [
         f"<details id='review-evidence' class='report-section'{open_attr}>"
@@ -279,19 +413,52 @@ def _review_evidence(
         seal_label = "intact" if receipts.reconciler.baseline_seal_intact else "broken"
         isolation_label = "verified" if receipts.baseline.isolated else "unverified"
         policy_suffix = " (required by policy)" if receipts.require_baseline_isolation else ""
-        parts.append(
-            f"<p>Baseline isolation · {_esc(receipts.firewall_status)} "
-            f"(seal: {_esc(seal_label)} · read isolation: {_esc(isolation_label)}"
-            f"{_esc(policy_suffix)})</p>"
-        )
         ci_counts = receipts.ci_counts or {}
         ci_sha = receipts.ci_commit_sha[:10] if receipts.ci_commit_sha else "unspecified"
-        parts.append(
-            f"<p>Existing CI evidence · {_esc(receipts.ci_status)} "
-            f"(commit {_esc(ci_sha)} · passing {int(ci_counts.get('passing', 0))} · "
-            f"failing {int(ci_counts.get('failing', 0))} · "
-            f"stale {int(ci_counts.get('stale', 0))})</p>"
-        )
+        passed = receipts.overall_passed
+        facts = [
+            _fact(
+                "Review gate",
+                _chip(
+                    gate or ("Review gates passed" if passed else "Review gates not passed"),
+                    "ok" if passed else "bad",
+                ),
+            ),
+            _fact(
+                "Baseline isolation",
+                _chip(receipts.firewall_status),
+                _esc(f"seal {seal_label} · read isolation {isolation_label}{policy_suffix}"),
+            ),
+            _fact(
+                "Existing CI evidence",
+                _chip(receipts.ci_status),
+                _esc(
+                    f"commit {ci_sha} · {int(ci_counts.get('passing', 0))} passing · "
+                    f"{int(ci_counts.get('failing', 0))} failing · "
+                    f"{int(ci_counts.get('stale', 0))} stale"
+                ),
+            ),
+        ]
+        if usage and usage.get("count"):
+            cost = usage.get("reported_cost_usd")
+            cost_text = f" · ${cost:.2f} reported" if cost is not None else ""
+            facts.append(
+                _fact(
+                    "Model usage",
+                    _esc(
+                        f"{usage['count']} sessions · "
+                        f"{usage['session_seconds']}s model time{cost_text}"
+                    ),
+                    *(
+                        f"<span class='block'>{_esc(line)}</span>"
+                        for line in token_usage_lines(usage)
+                    ),
+                    tab_only=True,
+                )
+            )
+        parts.append(f"<dl class='facts'>{''.join(facts)}</dl>")
+        parts.append(_callout("Gate reasons", receipts.reasons, "bad"))
+        parts.append(_callout("Warnings", receipts.warnings, "warn"))
         if run.target_meta.is_file():
             with contextlib.suppress(store.StoreError, ValueError):
                 meta = store.read_json(run.target_meta)
@@ -304,63 +471,55 @@ def _review_evidence(
                         for c in ci_raw["checks"]
                         if isinstance(c, dict)
                     ]
-                    parts.append(_list("Recorded CI checks", check_rows))
-        parts.append(_list("Gate reasons", receipts.reasons))
-        parts.append(_list("Warnings", receipts.warnings))
+                    parts.append(_list_group("Recorded CI checks", check_rows))
         baseline = receipts.baseline
         challenger = receipts.challenger
         reconciler = receipts.reconciler
-        stages: list[tuple[str, StageReceipt | FinalChallengeReceipt, Path, str]] = [
-            (
+        rows = [
+            _stage_row(
                 "Baseline",
                 baseline,
                 run.baseline_md,
-                f"{len(baseline.concern_ids)} concerns"
+                _plural(len(baseline.concern_ids), "concern")
                 + (f" · seal {baseline.sha256[:12]}" if baseline.sha256 else ""),
             ),
             *[
-                (
+                _stage_row(
                     f"Reviewer · {reviewer.seat_id}",
                     reviewer,
                     run.findings_draft_md,
-                    f"Lenses covered: {', '.join(reviewer.lenses_covered) or 'none'} · "
-                    f"Assigned: {', '.join(reviewer.lenses_assigned) or 'none'}",
+                    "",
+                    _lens_coverage(reviewer),
                 )
                 for reviewer in receipts.reviewers
             ],
-            (
+            _stage_row(
                 "Draft challenge",
                 challenger,
                 run.challenge_md,
-                f"{len(challenger.verdicted_ids)} of {len(challenger.input_ids)} candidates "
-                "received a verdict",
+                f"{len(challenger.verdicted_ids)} of "
+                f"{_plural(len(challenger.input_ids), 'candidate')} received a verdict",
             ),
-            (
+            _stage_row(
                 "Reconciliation and classification",
                 reconciler,
                 run.classification_md,
-                f"{len(reconciler.promoted_ids)} baseline findings promoted",
+                f"{_plural(len(reconciler.promoted_ids), 'baseline finding')} promoted",
             ),
         ]
         if final := receipts.final_challenge:
-            stages.append(("Final challenge", final, run.final_challenge_md, final.summary))
+            rows.append(_stage_row("Final challenge", final, run.final_challenge_md, final.summary))
         else:
-            parts.append("<p>Final challenge receipt unavailable.</p>")
-        for title, stage, source, description in stages:
-            artifact_link = (
-                f"<p><a href='#artifact-{source.stem}'>View {source.name}</a></p>"
-                if source.is_file()
-                else ""
+            rows.append(
+                "<div class='stage unavailable'><div class='row-line'>"
+                "<span class='row-name'>Final challenge</span>"
+                f"{_chip('unavailable', '')}"
+                "<span class='row-meta'>No receipt was recorded for this run</span></div></div>"
             )
-            parts.append(
-                f"<details><summary>{_esc(title)} · {_esc(stage.status)}</summary>"
-                f"<p>{_esc(stage.tool or 'Tool unavailable')} / "
-                f"{_esc(stage.model or 'model unavailable')} · {stage.duration_s:.1f}s</p>"
-                f"<p>{_esc(stage.error or description)}</p>{artifact_link}</details>"
-            )
+        parts.append(_group("Review pipeline", f"<div class='rows'>{''.join(rows)}</div>"))
         if receipts.final_challenge and not outcome:
             parts.append(
-                _list(
+                _list_group(
                     "Recorded final challenge verdicts",
                     [
                         f"{v.id} · {v.verdict} · {v.evidence}"
@@ -369,16 +528,22 @@ def _review_evidence(
                 )
             )
     if outcome is not None:
-        parts.append(_list("Release checks", outcome.release_checks))
-        parts.append(_list("Refuted, unconfirmed, and dropped candidates", outcome.dropped))
-        for item in outcome.disagreements:
-            positions = "".join(
-                f"<p><strong>{_esc(p.participant)}</strong> {_esc(p.position)}</p>"
-                for p in item.positions
-            )
+        parts.append(_list_group("Release checks", outcome.release_checks))
+        parts.append(_list_group("Refuted, unconfirmed, and dropped candidates", outcome.dropped))
+        if outcome.disagreements:
+            rows = []
+            for item in outcome.disagreements:
+                positions = "".join(
+                    f"<p><strong>{_esc(p.participant)}</strong> {_esc(p.position)}</p>"
+                    for p in item.positions
+                )
+                rows.append(
+                    f"<details class='stage'><summary class='row-line'>"
+                    f"<span class='row-name'>{_esc(item.topic)}</span></summary>"
+                    f"<div class='row-body'>{positions}</div></details>"
+                )
             parts.append(
-                f"<details><summary>Disagreement · {_esc(item.topic)}</summary>"
-                f"{positions}</details>"
+                _group("Disagreements", f"<div class='rows'>{''.join(rows)}</div>", len(rows))
             )
     if run.revisions.is_file():
         rev_items: list[str] = []
@@ -399,21 +564,28 @@ def _review_evidence(
                 f"{rec.get('revision_id')} · {rec.get('finding_id')} ({prev_p} → {next_p}) · "
                 f"{gate_label} · discussion {rec.get('discussion_id')} · rev {rev_sha}"
             )
-        parts.append(_list("Official finding revisions", rev_items))
-    parts.append("<h3>Phase artifacts</h3>")
-    for path in (
-        run.baseline_md,
-        run.context_md,
-        run.comprehension_md,
-        run.deep_review_md,
-        run.findings_draft_md,
-        run.challenge_md,
-        run.findings_final_md,
-        run.reconciliation_md,
-        run.classification_md,
-        run.final_challenge_md,
-    ):
-        parts.append(_artifact(path))
+        parts.append(_list_group("Official finding revisions", rev_items))
+    artifacts = [
+        _artifact(path)
+        for path in (
+            run.baseline_md,
+            run.context_md,
+            run.comprehension_md,
+            run.deep_review_md,
+            run.findings_draft_md,
+            run.challenge_md,
+            run.findings_final_md,
+            run.reconciliation_md,
+            run.classification_md,
+            run.final_challenge_md,
+        )
+    ]
+    if artifacts := [artifact for artifact in artifacts if artifact]:
+        parts.append(
+            _group(
+                "Phase artifacts", f"<div class='rows'>{''.join(artifacts)}</div>", len(artifacts)
+            )
+        )
     parts.append("</div></details>")
     return "".join(parts)
 
@@ -649,7 +821,7 @@ def render_html(
         "<a href='#review-evidence'>Review evidence</a>",
         "<a href='#draft-comments'>Draft comments</a>" if show_drafts else "",
         "</nav></aside><main>",
-        f"<div class='overview'><h1>{heading}</h1>",
+        f"<div class='overview{' complete' if trusted else ''}'><h1>{heading}</h1>",
         f"<p class='counts'>{count_labels}</p>" if count_labels else "",
         _follow_up_summary(outcome) if outcome is not None else "",
         f"<p class='gate'>{badge}</p>" if badge else "",
@@ -746,7 +918,9 @@ def render_html(
         parts.append(f"<section id='held-back'>{details}</section>")
     if trusted:
         parts.append("</div></details>")
-    parts.append(_review_evidence(run, receipts, outcome))
+    parts.append(
+        _review_evidence(run, receipts, outcome, gate=badge, usage=usage if trusted else None)
+    )
     if show_drafts:
         parts.append(_draft_section(run, index, open_findings, pr, embedded=embedded))
     parts.extend(

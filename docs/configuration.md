@@ -125,7 +125,8 @@ material, provider preflight, and the reproducible review command.
 - Repeat `--lens` to restrict coverage. Repeat `--weight` to emphasize lenses
   while keeping the configured coverage. The nine lenses are `correctness`,
   `error-handling`, `concurrency`, `security`, `data-contracts`, `interfaces`,
-  `performance`, `tests`, and `config-rollout`.
+  `performance`, `tests`, and `config-rollout`. A committed project lens (see
+  [Project lenses](#project-lenses)) works with both options too.
 - `--providers openai,anthropic` or repeated `--providers` flags restrict the
   provider companies. `--providers any` removes a recipe's restriction.
 - `--context` accepts literal text or a file path. `--no-auto-context` skips
@@ -243,6 +244,53 @@ reporting:
 - **Context** combines auto-discovered trusted files, trusted project context,
   and explicit CLI context. Set `MAGOO_HOME` to use another user config,
   recipe, and run-storage directory.
+
+## Project lenses
+
+A project lens is a checklist that every recipe in the repository can use, next to
+the nine built-in lenses. Open **Lenses** in `magoo ui` to add, edit, and delete
+them. Each lens is one file, `.magoo/lenses/<id>.yml`, and the filename is its id:
+
+```yaml
+# .magoo/lenses/billing.yml
+heading: Billing
+instructions: |
+  - Charges match the invoice and the contract.
+  - Refunds cannot exceed the original payment.
+```
+
+To start from an existing checklist, select any lens on the Lenses page and
+choose **Use as template**. That opens an editable copy under a new id, such as
+`security-project`, and leaves the original unchanged. The nine built-in lenses
+cannot be edited in place, so `lenses: all` always means the same nine
+checklists. A reviewer seat can replace any checklist for that seat only.
+
+Assign a lens by id on a reviewer seat. `lenses: all` still means the nine
+built-in lenses only, so a project lens always needs an explicit assignment.
+A seat can replace the checklist of any assigned lens, built-in or project, with
+`lens_instructions`. An empty replacement keeps the lens's own checklist.
+Reviewer `instructions` stay separate from lens checklists.
+
+```yaml
+reviewers:
+  - id: money
+    lenses: [security, billing]
+    lens_instructions:
+      billing: |
+        - Only check the refund path in this change.
+```
+
+Every assigned lens, including a project lens, needs its own note in the
+reviewer's output. The plan saves the checklists it used, so a run stays
+reproducible after a lens changes.
+
+Project lenses follow the same trust rule as named project recipes. `magoo`
+commands read lenses from the pinned trusted revision, the base branch for a pull
+request, so a branch under review cannot rewrite its own checklist. Commit a lens
+to the base branch to use it from the command line. `magoo ui` also reads lens
+files you saved in your checkout, marked **draft** on the Lenses page, so you can
+try a lens before you commit it. A built-in lens id such as `security` is not
+allowed as a filename.
 
 ## Trusted project configuration
 

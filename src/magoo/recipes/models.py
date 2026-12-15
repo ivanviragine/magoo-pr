@@ -65,11 +65,59 @@ class Seat(_Frozen):
         return cleaned
 
 
+def _lens_slug(value: str) -> str:
+    """Return a lens id. Built-in and custom lenses share this shape."""
+    slug = value.strip().lower()
+    if slug == "all" or not _ID_RE.fullmatch(slug):
+        raise ValueError(f"lens {value!r} must be a short slug such as billing")
+    return slug
+
+
+class CustomLens(_Frozen):
+    """A checklist in the project library, alongside the nine built-in lenses."""
+
+    id: str
+    heading: str
+    instructions: str
+
+    @field_validator("id")
+    @classmethod
+    def _valid_id(cls, value: str) -> str:
+        slug = _lens_slug(value)
+        if slug in LENSES:
+            raise ValueError(
+                f"lens {slug!r} is built in. Choose another name, "
+                "or replace its checklist on a reviewer seat."
+            )
+        return slug
+
+    @field_validator("heading")
+    @classmethod
+    def _heading(cls, value: str) -> str:
+        text = value.strip()
+        if not text:
+            raise ValueError("must not be empty")
+        if len(text) > 80:
+            raise ValueError("must be at most 80 characters")
+        return text
+
+    @field_validator("instructions")
+    @classmethod
+    def _instructions(cls, value: str) -> str:
+        text = value.strip()
+        if not text:
+            raise ValueError("must not be empty")
+        if len(text) > 4000:
+            raise ValueError("must be at most 4000 characters")
+        return text
+
+
 class ReviewerSeat(Seat):
     """One parallel reviewer seat with its assigned review lenses."""
 
     id: str = "reviewer"
     lenses: tuple[str, ...] | Literal["all"] = "all"
+    lens_instructions: dict[str, str] = Field(default_factory=dict)
 
     @field_validator("id")
     @classmethod
@@ -86,16 +134,36 @@ class ReviewerSeat(Seat):
         if value == "all":
             return "all"
         if isinstance(value, list | tuple):
-            items = tuple(str(v).strip() for v in value)
+            items = tuple(dict.fromkeys(_lens_slug(str(item)) for item in value))
             if not items:
                 raise ValueError("lenses must be 'all' or a non-empty list of lens slugs")
-            unknown = [v for v in items if v not in LENSES]
-            if unknown:
-                raise ValueError(
-                    f"Unknown lens(es): {', '.join(unknown)}. Choose from: {', '.join(LENSES)}"
-                )
-            return tuple(dict.fromkeys(items))
+            return items
         raise ValueError("lenses must be 'all' or a list of lens slugs")
+
+    @field_validator("lens_instructions", mode="before")
+    @classmethod
+    def _validate_lens_instructions(cls, value: Any) -> Any:
+        if value is None:
+            return {}
+        if not isinstance(value, dict):
+            raise ValueError("lens_instructions must map a lens slug to its checklist")
+        cleaned: dict[str, str] = {}
+        for key, text in value.items():
+            slug = _lens_slug(str(key))
+            body = str(text).strip()
+            if body:
+                cleaned[slug] = body
+        return cleaned
+
+    @model_validator(mode="after")
+    def _instructions_match_assignment(self) -> ReviewerSeat:
+        assigned = set(self.resolved_lenses())
+        extra = [slug for slug in self.lens_instructions if slug not in assigned]
+        if extra:
+            raise ValueError(
+                "lens instructions cover " + ", ".join(extra) + ", which this seat is not assigned"
+            )
+        return self
 
     def resolved_lenses(self) -> tuple[str, ...]:
         return LENSES if self.lenses == "all" else self.lenses
@@ -168,7 +236,7 @@ class Recipe(_Frozen):
 
     @model_validator(mode="after")
     def _coherent(self) -> Recipe:
-        ids = [r.id for r in self.reviewers]
+        ids = [reviewer.id for reviewer in self.reviewers]
         if len(set(ids)) != len(ids):
             raise ValueError("reviewer ids must be unique")
         if self.combine_challenge_and_classify and self.baseline is not None:
@@ -230,6 +298,7 @@ class ResolvedRunConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     recipe: Recipe
+    library: tuple[CustomLens, ...] = ()
     recipe_name: str = DEFAULT_RECIPE
     recipe_source: str = "built-in starter"
     auto_turn_timeout: bool = False
@@ -245,15 +314,19 @@ class ResolvedRunConfig(BaseModel):
     keep_worktree: bool = False
     audit: ResolutionAudit = Field(default_factory=ResolutionAudit, exclude=True)
 
-    @field_validator("weight", "scoped_lenses")
-    @classmethod
-    def _known_lenses(cls, value: list[str]) -> list[str]:
-        unknown = [v for v in value if v not in LENSES]
-        if unknown:
-            raise ValueError(
-                f"Unknown lens(es): {', '.join(unknown)}. Choose from: {', '.join(LENSES)}"
-            )
-        return list(dict.fromkeys(value))
+    @model_validator(mode="after")
+    def _known_lenses(self) -> ResolvedRunConfig:
+        known = set(LENSES) | {lens.id for lens in self.library}
+        weight = list(dict.fromkeys(self.weight))
+        scoped = list(dict.fromkeys(self.scoped_lenses))
+        for values in (weight, scoped):
+            unknown = [value for value in values if value not in known]
+            if unknown:
+                choices = ", ".join([*LENSES, *(lens.id for lens in self.library)])
+                raise ValueError(f"Unknown lens(es): {', '.join(unknown)}. Choose from: {choices}")
+        if weight != self.weight or scoped != self.scoped_lenses:
+            return self.model_copy(update={"weight": weight, "scoped_lenses": scoped})
+        return self
 
     def summary_rows(self) -> list[tuple[str, str]]:
         """Compact key/value summary for headers and explain."""

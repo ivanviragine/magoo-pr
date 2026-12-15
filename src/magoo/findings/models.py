@@ -77,6 +77,7 @@ class Finding(_Model):
     new: bool = True
     raised_by: list[str] = Field(default_factory=list)
     families: list[str] = Field(default_factory=list)
+    lenses: list[str] = Field(default_factory=list)
     turns: list[TurnRef] = Field(default_factory=list)
     notes: list[AuthorNote] = Field(default_factory=list)
     dismissal: Dismissal | None = None

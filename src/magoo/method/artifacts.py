@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import TYPE_CHECKING
 
-from magoo.method.lenses import lens_heading, normalize_lens
+from magoo.method.lenses import lens_label, resolve_lens
 from magoo.method.prompts import ConfirmedDraft, IndexedDraft
 from magoo.method.schemas import (
     BaselineOutput,
@@ -81,16 +81,21 @@ def render_comprehension_md(outputs: dict[str, ReviewerOutput]) -> str:
     return "\n".join(parts).rstrip() + "\n"
 
 
-def render_deep_review_md(outputs: dict[str, ReviewerOutput]) -> str:
+def render_deep_review_md(
+    outputs: dict[str, ReviewerOutput],
+    *,
+    headings: Mapping[str, str] | None = None,
+) -> str:
     """Phase 3 artifact — lens-by-lens deep review notes."""
+    titles = headings or {}
     by_lens: dict[str, list[tuple[str, str]]] = {}
     for seat_id, out in outputs.items():
         for note in out.lens_notes:
-            slug = normalize_lens(note.lens) or note.lens
+            slug = resolve_lens(note.lens, extra=titles) or note.lens
             by_lens.setdefault(slug, []).append((seat_id, note.notes))
     parts = ["# Deep Review", ""]
     for slug, entries in by_lens.items():
-        heading = lens_heading(slug) if normalize_lens(slug) else slug
+        heading = titles.get(slug) or lens_label(slug)
         parts.append(f"## {heading}")
         for seat_id, text in entries:
             prefix = f"**{seat_id}:** " if len(outputs) > 1 else ""
