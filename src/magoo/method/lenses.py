@@ -119,8 +119,11 @@ def resolve_lens(value: str, *, extra: Mapping[str, str] | None = None) -> str |
     if not extra:
         return None
     cleaned = value.strip().lower()
+    for slug in extra:
+        if cleaned == slug.lower():
+            return slug
     for slug, heading in extra.items():
-        if cleaned in {slug.lower(), heading.strip().lower()}:
+        if cleaned == heading.strip().lower():
             return slug
     return None
 

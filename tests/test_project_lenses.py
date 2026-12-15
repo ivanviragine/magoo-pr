@@ -320,6 +320,13 @@ def test_every_assigned_project_lens_needs_its_own_note() -> None:
     )
 
 
+def test_exact_lens_ids_take_precedence_over_custom_headings() -> None:
+    output = ReviewerOutput.model_validate(_reviewer_payload(["billing", "PAYMENTS"]))
+    assigned = ["billing", "payments"]
+    headings = {"billing": "Payments", "payments": "Payment provider"}
+    assert validate_reviewer_output(output, assigned, extra=headings) == []
+
+
 def test_command_line_runs_use_committed_lenses_only(repo: Path) -> None:
     folder = repo / ".magoo" / "lenses"
     folder.mkdir(parents=True)
