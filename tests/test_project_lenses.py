@@ -114,6 +114,29 @@ def test_save_reload_and_delete_a_project_lens(repo: Path) -> None:
     assert errors == []
 
 
+@pytest.mark.parametrize("filename", ["Billing.yaml", " Billing .yaml"])
+def test_lens_edits_use_the_filename_discovered_in_the_checkout(repo: Path, filename: str) -> None:
+    folder = repo / ".magoo" / "lenses"
+    folder.mkdir(parents=True)
+    lens_path = folder / filename
+    lens_path.write_text("heading: Billing\ninstructions: Check invoices.\n", encoding="utf-8")
+
+    records, errors = read_project_lenses(repo, trusted_tree=None, include_drafts=True)
+    assert errors == []
+    assert [record.lens.id for record in records] == ["billing"]
+    updates = {"lens_id": "billing", "heading": "Billing", "instructions": "Check refunds."}
+    with pytest.raises(LensError, match="already exists"):
+        save_project_lens(repo, revision="", **updates)
+    save_project_lens(repo, revision=records[0].revision, **updates)
+    assert [file.name for file in folder.iterdir()] == [filename]
+    assert "Check refunds." in lens_path.read_text(encoding="utf-8")
+
+    records, errors = read_project_lenses(repo, trusted_tree=None, include_drafts=True)
+    assert errors == []
+    delete_project_lens(repo, lens_id="billing", revision=records[0].revision)
+    assert list(folder.iterdir()) == []
+
+
 def test_built_in_filename_and_a_missing_assignment(repo: Path) -> None:
     folder = repo / ".magoo" / "lenses"
     folder.mkdir(parents=True)

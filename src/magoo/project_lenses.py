@@ -204,7 +204,7 @@ def _trusted_texts(tree: TrustedTree | None) -> tuple[dict[str, str], list[str]]
         if lens_id is None:
             continue
         if lens_id in texts:
-            errors.append(f"Lens `{lens_id}` has both a .yml and a .yaml file.")
+            errors.append(f"Multiple files use lens id `{lens_id}`.")
             continue
         try:
             content = tree.read_text(path, required=True)
@@ -237,7 +237,7 @@ def _workdir_texts(repo_root: Path) -> tuple[dict[str, str], list[str]] | None:
             errors.append(problem or f"`.magoo/lenses/{candidate.name}` is not a lens file.")
             continue
         if lens_id is None or lens_id in texts:
-            errors.append(f"Lens `{lens_id}` has both a .yml and a .yaml file.")
+            errors.append(f"Multiple files use lens id `{lens_id}`.")
             continue
         try:
             texts[lens_id] = candidate.read_text(encoding="utf-8")
@@ -255,10 +255,14 @@ def _folder(repo_root: Path) -> Path:
 
 
 def _existing_file(folder: Path, lens_id: str) -> Path | None:
-    matches = [folder / f"{lens_id}{suffix}" for suffix in _SUFFIXES]
-    found = [path for path in matches if path.exists()]
+    try:
+        found = [path for path in folder.iterdir() if _classify_filename(path.name)[0] == lens_id]
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise LensError(f"Could not read .magoo/lenses: {exc}") from exc
     if len(found) > 1:
-        raise LensError(f"Lens `{lens_id}` has both a .yml and a .yaml file.")
+        raise LensError(f"Multiple files use lens id `{lens_id}`.")
     return found[0] if found else None
 
 
