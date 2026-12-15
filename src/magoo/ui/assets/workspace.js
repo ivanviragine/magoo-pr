@@ -1216,8 +1216,8 @@ function mountReviewer(reviewer) {
   hint.className = "hint";
   hint.textContent = "Edit a checklist to replace it for this seat. Clear it to keep that lens's own text.";
   list.append(hint);
-  const areas = {};
-  const overrides = reviewer.lens_instructions || {};
+  const areas = Object.create(null);
+  const overrides = Object.assign(Object.create(null), reviewer.lens_instructions);
   function ensureArea(id, label, baseline) {
     const builtin = (baseline || "").trim();
     if (!areas[id]) {
@@ -1298,7 +1298,7 @@ function mountReviewer(reviewer) {
     const ids = assignedIds();
     const onlyBuiltin = ids.every(id => builtinIds().includes(id));
     const lenses = all.checked && onlyBuiltin ? "all" : ids;
-    const lens_instructions = {};
+    const lens_instructions = Object.create(null);
     for (const id of ids) {
       const area = areas[id];
       if (!area) continue;
