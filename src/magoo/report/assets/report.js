@@ -2,7 +2,7 @@
 
 let activeRoot = null;
 
-function mountReport(root) {
+function mountReport(root, selectSection) {
   activeRoot = root;
   (root.documentElement ?? root).classList.add("js");
   const copyStatus = root.querySelector("#copy-status");
@@ -126,6 +126,8 @@ function mountReport(root) {
       return;
     }
     const target = id ? root.querySelector("#" + CSS.escape(id)) : null;
+    const section = target?.closest(".report-section")?.id;
+    if (section) selectSection?.(section);
     for (let ancestor = target?.parentElement; ancestor && ancestor !== root; ancestor = ancestor.parentElement) {
       if (ancestor.tagName === "DETAILS") ancestor.open = true;
     }
@@ -143,14 +145,13 @@ function mountReport(root) {
       target.querySelector("summary").focus({preventScroll: true});
       target.scrollIntoView();
     }
-    const section = target?.closest(".report-section")?.id || "findings";
     for (const link of root.querySelectorAll("nav a")) {
-      if (link.hash === "#" + section) link.setAttribute("aria-current", "location");
+      if (link.hash === "#" + (section || "findings")) link.setAttribute("aria-current", "location");
       else link.removeAttribute("aria-current");
     }
   }
 
-  for (const link of root.querySelectorAll("nav a")) {
+  for (const link of root.querySelectorAll('a[href^="#"]')) {
     link.addEventListener("click", () => {
       if (link.hash === location.hash) followFragment();
     });

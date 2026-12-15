@@ -397,7 +397,7 @@ function renderReportTabs() {
   const bar = $("rail-sections");
   const available = availableReportTabs();
   const reading = shownSurface === "report" || shownSurface === "comments";
-  bar.hidden = !reading || !available.length;
+  bar.hidden = !reading || $("report-host").hidden || !available.length;
   const key = available.map(([id]) => id).join();
   if (bar.dataset.tabs !== key) {
     bar.dataset.tabs = key;
@@ -509,35 +509,61 @@ function renderToolbar(surface) {
 }
 
 let loadingRun = 0;
+
+function invalidateReportLoad() {
+  reportSeq++;
+  loadingRun = 0;
+}
+
 async function loadFindings(id) {
-  if (!id || loadingRun === id ||
-      (mountedRun === id && $("report-host").shadowRoot?.querySelector(".report-mount"))) return;
+  if (!id || loadingRun === id) return;
+  if (loadingRun) invalidateReportLoad();
+  reportRun = id;
+
+  const host = $("report-host");
+  const cached = mountedRun === id ? reportMount() : null;
+  if (cached) {
+    host.hidden = false;
+    renderReportTabs();
+    $("report-post").hidden = !cached.hasAttribute("data-posting-available");
+    return;
+  }
+
   const seq = ++reportSeq;
   loadingRun = id;
-  reportRun = id;
+  host.hidden = true;
+  renderReportTabs();
+  $("report-post").hidden = true;
   try {
     const response = await fetch("/api/report-fragment?run=" + id, {
       headers: {"X-Magoo-Token": token},
     });
     const html = await response.text();
+    if (seq !== reportSeq) return;
     if (!response.ok) {
       let message = "Magoo did not respond.";
       try { message = JSON.parse(html).error || message; } catch { /* HTML error pages stay generic. */ }
       throw new Error(message);
     }
-    if (seq !== reportSeq) return;
-    const host = $("report-host");
     const shadow = host.shadowRoot || host.attachShadow({mode: "open"});
     shadow.innerHTML =
       `<link rel="stylesheet" href="/report.css"><link rel="stylesheet" href="/markdown.css">${html}`;
     const mount = shadow.querySelector(".report-mount");
-    if (mount) window.mountReport(mount);
+    if (mount) {
+      window.mountReport(mount, section => {
+        reportTab = section;
+        applyReportTab();
+      });
+    }
+    host.hidden = false;
     mountedRun = id;
     reportTab = "findings";
     applyReportTab();
     $("report-post").hidden = !mount?.hasAttribute("data-posting-available");
+  } catch (error) {
+    if (seq === reportSeq) throw error;
   } finally {
-    if (loadingRun === id) loadingRun = 0;
+    if (seq === reportSeq) loadingRun = 0;
   }
 }
 
@@ -590,7 +616,6 @@ function renderActive() {
       heldSurface = null;
       showSurface(surface);
       if (surface === "report") {
-        reportRun = job.run;
         loadFindings(job.run).catch(error => notify(error.message));
       }
     }
@@ -748,7 +773,6 @@ $("stop").onclick = () => tabAction("stop");
 async function readReport(id) {
   pinnedRun = id;
   heldSurface = null;
-  reportRun = id;
   $("review-workspace").hidden = false;
   $("runs").hidden = true;
   $("recipes").hidden = true;
@@ -796,6 +820,8 @@ function reusableTab(id) {
 async function resumeRun(id) {
   const reusable = reusableTab(id);
   const job = await api("resume", reusable ? {run: id, tab: reusable.job.tab} : {run: id});
+  if (mountedRun === id) mountedRun = 0;
+  if (loadingRun === id) invalidateReportLoad();
   generation++;
   readJob(job);
   activateTab(job.tab);
