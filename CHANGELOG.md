@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.21.0](https://github.com/ivanviragine/magoo-pr/compare/v0.20.0...v0.21.0) (2026-12-15)
+
+
+### Features
+
+* **workspace:** add project lenses and improve review navigation ([#97](https://github.com/ivanviragine/magoo-pr/issues/97)) ([e424446](https://github.com/ivanviragine/magoo-pr/commit/e4244465dbbe1db7e6563e454c617f0b676531c7))
+
 ## [0.20.0](https://github.com/ivanviragine/magoo-pr/compare/v0.19.0...v0.20.0) (2026-12-12)
 
 
