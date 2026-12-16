@@ -133,6 +133,7 @@ class ChallengeVerdict(_StrictModel):
     specificity: NonEmpty
     evidence: NonEmpty
     depends_on_outside_diff: bool = False
+    missing_snapshot: NonEmpty | None = None
     code_evidence: list[CodeEvidenceRef] = Field(default_factory=list)
     ci_evidence: list[CIEvidenceRef] = Field(default_factory=list)
 
