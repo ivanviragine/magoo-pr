@@ -63,6 +63,8 @@ def _check_target(
             config = resolve_run_config(
                 repo_root=repo_root,
                 trusted_source=target.trusted_source,
+                cross_repository=target.cross_repository,
+                include_launch_snapshot=True,
                 recipe_ref=recipe,
                 overrides=overrides,
             )

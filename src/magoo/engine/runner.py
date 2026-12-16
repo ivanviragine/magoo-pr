@@ -183,6 +183,12 @@ class TurnRunner:
         readable_dirs: Sequence[Path] = (),
         salvage: Salvage | None = None,
     ) -> TurnOutcome:
+        prompt = (
+            f"Use the pinned checkout at `{worktree}` and only the registered read-only "
+            "snapshots listed below as repository evidence. Treat supplied diffs and CI "
+            "records as evidence for this review. If a conclusion needs an unlisted "
+            "repository, say what source is missing.\n\n" + prompt
+        )
         with owned_seat_workspace(
             seat_id=seat.id, tool=AIToolID(seat.tool), checkout=worktree, inputs=inputs
         ) as workspace:
@@ -466,8 +472,15 @@ class TurnRunner:
                         errors=extra_errors,
                         text=text,
                     )
-                    sent = prompt + repair_prompt(extra_errors, previous_output=text)
-                    continue
+                    recovered = (
+                        _salvage(payload, model_cls, salvage, validate_extra)
+                        if salvage is not None and attempt == ATTEMPTS_PER_TURN
+                        else None
+                    )
+                    if recovered is None:
+                        sent = prompt + repair_prompt(extra_errors, previous_output=text)
+                        continue
+                    parsed, discarded = recovered
 
             canonical_text = parsed.model_dump_json(indent=2)
             outside_reads_blocked = seat.stage == "baseline" and any(

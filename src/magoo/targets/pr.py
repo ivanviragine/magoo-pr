@@ -59,6 +59,7 @@ class PullRequest:
     is_draft: bool = False
     labels: list[str] | None = None
     ci_snapshot: CISnapshot | None = None
+    head_nwo: str | None = None
 
 
 def require_gh() -> str:
@@ -130,6 +131,8 @@ def fetch_metadata(repo_root: Path, number: int | str) -> PullRequest:
             "baseRefOid",
             "headRefName",
             "headRefOid",
+            "headRepository",
+            "headRepositoryOwner",
             "isDraft",
             "labels",
             "url",
@@ -140,6 +143,8 @@ def fetch_metadata(repo_root: Path, number: int | str) -> PullRequest:
     pr_number = int(data["number"])
     hostname, base_nwo = _base_identity_from_url(data.get("url", ""), pr_number)
     head_sha = str(data.get("headRefOid") or "")
+    head_owner = (data.get("headRepositoryOwner") or {}).get("login")
+    head_name = (data.get("headRepository") or {}).get("name")
     ci_snapshot: CISnapshot | None = None
     if _HEX_OID.fullmatch(head_sha):
         try:
@@ -168,6 +173,7 @@ def fetch_metadata(repo_root: Path, number: int | str) -> PullRequest:
         is_draft=bool(data.get("isDraft")),
         labels=[label.get("name", "") for label in (data.get("labels") or [])],
         ci_snapshot=ci_snapshot,
+        head_nwo=f"{head_owner}/{head_name}" if head_owner and head_name else None,
     )
 
 
@@ -209,7 +215,7 @@ def resolve(repo_root: Path, number: int | str, base: str | None = None) -> Revi
         raise GhError(f"PR #{meta.number} metadata did not include an immutable head OID")
     if base is None and not meta.base_sha:
         raise GhError(f"PR #{meta.number} metadata did not include an immutable base OID")
-    transport = _fetch_transport(repo_root, meta)
+    transport, cross_repository = _fetch_transport(repo_root, meta)
     checkout_ref = _ensure_commit_local(
         repo_root,
         transport=transport,
@@ -251,6 +257,7 @@ def resolve(repo_root: Path, number: int | str, base: str | None = None) -> Revi
         base=resolved_base,
         intent=_format_intent(meta),
         files=files,
+        cross_repository=cross_repository,
         pull_request=PullRequestIdentity(
             number=meta.number,
             base_nwo=meta.base_nwo,
@@ -275,19 +282,23 @@ def resolve(repo_root: Path, number: int | str, base: str | None = None) -> Revi
     )
 
 
-def _fetch_transport(repo_root: Path, meta: PullRequest) -> str:
-    """Use a configured remote for the PR's repository or its canonical HTTPS URL."""
+def _fetch_transport(repo_root: Path, meta: PullRequest) -> tuple[str, bool]:
+    """Resolve the PR remote and detect a different, identifiable launch repository."""
     expected = (meta.hostname.casefold(), meta.base_nwo.casefold())
+    head = (meta.hostname.casefold(), meta.head_nwo.casefold()) if meta.head_nwo else None
+    has_remote_identity = False
+    matches_head = False
     for name in git.run_git("remote", cwd=repo_root).stdout.splitlines():
         configured = git.run_git(
             "config", "--get", f"remote.{name}.url", cwd=repo_root, check=False
         ).stdout.strip()
-        if _remote_identity(configured) == expected:
-            return name
         effective = git.run_git("remote", "get-url", "--", name, cwd=repo_root, check=False)
-        if _remote_identity(effective.stdout.strip()) == expected:
-            return name
-    return f"https://{meta.hostname}/{meta.base_nwo}.git"
+        identities = (_remote_identity(configured), _remote_identity(effective.stdout.strip()))
+        if expected in identities:
+            return name, False
+        matches_head |= head is not None and head in identities
+        has_remote_identity |= any(identity is not None for identity in identities)
+    return f"https://{meta.hostname}/{meta.base_nwo}.git", has_remote_identity and not matches_head
 
 
 def _remote_identity(remote: str) -> tuple[str, str] | None:

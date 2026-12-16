@@ -72,6 +72,7 @@ class Finding(_Model):
     quote: str = ""
     suggestion: str | None = None
     challenge_summary: str = ""
+    requires_snapshot_evidence: bool = False
     status: Status = "open"
     first_run: int = 1
     new: bool = True

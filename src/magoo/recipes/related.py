@@ -34,8 +34,17 @@ class RelatedRepository(BaseModel):
         return f"{self.name}@{self.revision[:12]} ({self.snapshot_id})"
 
 
+def snapshot_id_for(index: int, source_root: Path, revision: str) -> str:
+    identity = hashlib.sha256(str(source_root).encode()).hexdigest()[:8]
+    return f"{index:02d}-{_slug(source_root.name)}-{revision[:12]}-{identity}"
+
+
 def resolve_related_repositories(
-    values: list[Path | str], *, primary_repo: Path
+    values: list[Path | str],
+    *,
+    primary_repo: Path,
+    cross_repository: bool = False,
+    include_launch_snapshot: bool = False,
 ) -> list[RelatedRepository]:
     """Canonicalize exact Git roots, reject overlap, and pin each ``HEAD``."""
     primary = primary_repo.resolve()
@@ -43,7 +52,17 @@ def resolve_related_repositories(
     resolved: list[RelatedRepository] = []
     seen: set[Path] = set()
 
-    for index, raw in enumerate(values, start=1):
+    def add_snapshot(root: Path, revision: str) -> None:
+        resolved.append(
+            RelatedRepository(
+                name=root.name,
+                revision=revision,
+                snapshot_id=snapshot_id_for(len(resolved) + 1, root, revision),
+                source_root=root,
+            )
+        )
+
+    for raw in values:
         supplied = Path(raw).expanduser()
         try:
             candidate = supplied.resolve(strict=True)
@@ -54,7 +73,7 @@ def resolve_related_repositories(
             raise RelatedRepositoryError("--repo cannot expose the filesystem root.")
         if candidate == home:
             raise RelatedRepositoryError("--repo cannot expose the user's home directory.")
-        if _overlaps(candidate, primary):
+        if _overlaps(candidate, primary) and not (cross_repository and candidate == primary):
             raise RelatedRepositoryError(
                 f"--repo must not be the primary repository or its ancestor/descendant: {raw}"
             )
@@ -72,18 +91,16 @@ def resolve_related_repositories(
             raise RelatedRepositoryError(f"--repo was supplied more than once: {raw}")
         seen.add(candidate)
 
-        revision = git.rev_parse(candidate, "HEAD")
-        slug = _slug(candidate.name)
-        identity = hashlib.sha256(str(candidate).encode()).hexdigest()[:8]
-        snapshot_id = f"{index:02d}-{slug}-{revision[:12]}-{identity}"
-        resolved.append(
-            RelatedRepository(
-                name=candidate.name,
-                revision=revision,
-                snapshot_id=snapshot_id,
-                source_root=candidate,
-            )
-        )
+        add_snapshot(candidate, git.rev_parse(candidate, "HEAD"))
+
+    if (
+        cross_repository
+        and include_launch_snapshot
+        and primary not in seen
+        and primary not in {home, Path(primary.anchor)}
+        and (launch_revision := git.find_commit(primary, "HEAD")) is not None
+    ):
+        add_snapshot(primary, launch_revision)
     return resolved
 
 

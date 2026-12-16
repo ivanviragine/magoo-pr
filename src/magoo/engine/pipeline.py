@@ -18,6 +18,7 @@ from typing import Any
 
 import structlog
 from crossby import api
+from pydantic import ValidationError
 
 from magoo import store
 from magoo.engine import receipts as rc
@@ -75,7 +76,7 @@ from magoo.method.schemas import (
     discard_malformed_challenge_evidence,
 )
 from magoo.recipes.models import PRIORITY_ORDER, Priority, ReportingPolicy, ResolvedRunConfig
-from magoo.recipes.related import RelatedRepository
+from magoo.recipes.related import RelatedRepository, snapshot_id_for
 from magoo.report.diff import DiffIndex
 from magoo.report.walk import parse_anchor
 from magoo.review_events import EventType
@@ -277,7 +278,7 @@ def execute_run(
             )
             receipts.ci_counts = {"passing": 0, "failing": 0, "stale": 0, "missing": 0}
 
-        snapshots, related_pairs = _restore_related_snapshots(meta)
+        snapshots, related_pairs = _restore_related_snapshots(plan, meta)
         related_dirs = [Path(path) for _, path in related_pairs]
 
         # Create detached disposable worktree and apply local/stash changes if any.
@@ -966,6 +967,8 @@ def _run_full_stages2_and_3(
     confirmed: list[ConfirmedDraft] = []
     dropped_in_challenge: list[tuple[IndexedDraft, ChallengeVerdict]] = []
     challenge_ci_by_id: dict[str, list[CIEvidenceRef]] = {}
+    evidence_pending_ids: set[str] = set()
+    snapshot_evidence_ids: set[str] = set()
 
     challenge_reused = skip_legacy_challenge
     if not skip_legacy_challenge:
@@ -974,10 +977,61 @@ def _run_full_stages2_and_3(
             f"on {len(drafts)} draft(s)"
         )
 
+        diff_index = DiffIndex.parse(diff_text)
+        outside_diff_ids = {d.id for d in drafts if _location_outside_diff(d.location, diff_index)}
+        related_roots = {snapshot_id: Path(path) for snapshot_id, path in related_pairs}
+        rejected_evidence_ids: set[str] = set()
+
+        def citation_errors(verdict: ChallengeVerdict) -> list[str]:
+            if verdict.verdict == "unconfirmed":
+                return []
+            needs_code = (
+                verdict.depends_on_outside_diff
+                or verdict.id in outside_diff_ids
+                or verdict.id in rejected_evidence_ids
+            )
+            ci_only_drop = verdict.verdict == "dropped" and bool(verdict.ci_evidence)
+            if not verdict.code_evidence and (not needs_code or ci_only_drop):
+                return []
+            _, errors = ev.verify_code_evidence(
+                verdict.code_evidence, worktree=run.worktree, related_roots=related_roots
+            )
+            return errors
+
         def validate_challenge(out: ChallengeOutput) -> list[str]:
-            return rc.validate_challenge_output(out, draft_ids) + _validate_challenge_ci(
+            errors = rc.validate_challenge_output(out, draft_ids) + _validate_challenge_ci(
                 out.verdicts, ci_snapshot
             )
+            if errors or not plan.requires_full_phases:
+                return errors
+            for verdict in out.verdicts:
+                issues = citation_errors(verdict)
+                if issues:
+                    rejected_evidence_ids.add(verdict.id)
+                    errors.extend(f"{verdict.id} code_evidence: {issue}" for issue in issues)
+            return errors
+
+        def salvage_challenge(payload: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+            cleaned, notes = discard_malformed_challenge_evidence(payload)
+            verdicts = cleaned.get("verdicts")
+            if not plan.requires_full_phases or not isinstance(verdicts, list):
+                return cleaned, notes
+            for item in verdicts:
+                try:
+                    verdict = ChallengeVerdict.model_validate(item)
+                except ValidationError:
+                    continue
+                code_notes = [
+                    note for note in notes if note.startswith(f"{verdict.id} code_evidence")
+                ]
+                issues = citation_errors(verdict)
+                if code_notes or issues:
+                    notes.extend(f"{verdict.id} code_evidence: {issue}" for issue in issues)
+                    item["verdict"] = "unconfirmed"
+                    item["challenge"] += " Evidence verification failed: " + "; ".join(
+                        [*code_notes, *issues]
+                    )
+            return cleaned, notes
 
         reused_ch = _try_reuse(
             kept_turns, "challenger", challenger_seat.id, ChallengeOutput, validate_challenge
@@ -1006,7 +1060,7 @@ def _run_full_stages2_and_3(
                 model_cls=ChallengeOutput,
                 validate_extra=validate_challenge,
                 readable_dirs=related_dirs,
-                salvage=discard_malformed_challenge_evidence,
+                salvage=salvage_challenge,
             )
         if ch_out.parsed is None or ch_out.turn_id is None:
             receipts.challenger = rc.ChallengerReceipt(
@@ -1034,8 +1088,34 @@ def _run_full_stages2_and_3(
             v = verdicts_by_id[d.id]
             if v.verdict == "confirmed":
                 confirmed.append(ConfirmedDraft(draft=d, verdict=v))
+                if plan.requires_full_phases and (
+                    v.depends_on_outside_diff
+                    or d.id in outside_diff_ids
+                    or any(
+                        not diff_index.contains_range(ref.path, ref.start_line, ref.end_line)
+                        for ref in v.code_evidence
+                    )
+                ):
+                    snapshot_evidence_ids.add(d.id)
             else:
                 dropped_in_challenge.append((d, v))
+            if (
+                plan.requires_full_phases
+                and v.verdict == "unconfirmed"
+                and (
+                    v.depends_on_outside_diff
+                    or v.code_evidence
+                    or d.id in outside_diff_ids
+                    or d.id in rejected_evidence_ids
+                    or any(note.startswith(f"{d.id} code_evidence") for note in ch_out.discarded)
+                    or (
+                        ch_out.reused
+                        and receipts.challenger.turn_id == ch_out.turn_id
+                        and d.id in receipts.challenger.evidence_pending_ids
+                    )
+                )
+            ):
+                evidence_pending_ids.add(d.id)
 
         run.challenge_md.write_text(art.render_challenge_md(ch_parsed.verdicts), encoding="utf-8")
         run.findings_final_md.write_text(art.render_findings_final_md(confirmed), encoding="utf-8")
@@ -1045,6 +1125,7 @@ def _run_full_stages2_and_3(
             verdicted_ids=[v.id for v in ch_parsed.verdicts],
             confirmed_ids=[c.draft.id for c in confirmed],
             unconfirmed_ids=[v.id for v in ch_parsed.verdicts if v.verdict == "unconfirmed"],
+            evidence_pending_ids=sorted(evidence_pending_ids),
             dropped_ids=[v.id for v in ch_parsed.verdicts if v.verdict == "dropped"],
             discarded_evidence=list(ch_out.discarded),
             tool=ch_out.tool,
@@ -1067,7 +1148,10 @@ def _run_full_stages2_and_3(
 
     def validate_synthesis(out: ReconcileClassifyOutput) -> list[str]:
         return rc.validate_reconcile_output(
-            out, baseline_ids=baseline_ids, confirmed_ids=confirmed_ids
+            out,
+            baseline_ids=baseline_ids,
+            confirmed_ids=confirmed_ids,
+            evidence_pending_ids=evidence_pending_ids,
         ) + rc.validate_prior_verdicts(out.prior_verdicts, out.findings, earlier_findings)
 
     reused_syn = (
@@ -1089,6 +1173,7 @@ def _run_full_stages2_and_3(
             baseline_enabled=baseline_enabled,
             confirmed=confirmed,
             dropped_in_challenge=dropped_in_challenge,
+            evidence_pending_ids=evidence_pending_ids,
             target_summary=target_summary,
             worktree_path=str(run.worktree),
             release_context=inputs.release_context,
@@ -1163,7 +1248,11 @@ def _run_full_stages2_and_3(
     )
 
     dropped_lines = [
-        *(f"{d.id} — {v.verdict} in Phase 5: {v.challenge}" for d, v in dropped_in_challenge),
+        *(
+            f"{d.id} — {v.verdict} in Phase 5: {v.challenge}"
+            for d, v in dropped_in_challenge
+            if d.id not in evidence_pending_ids
+        ),
         *(f"{d.id} — {d.reason}" for d in syn_parsed.dropped),
     ]
     disagreements = [
@@ -1194,6 +1283,7 @@ def _run_full_stages2_and_3(
         judge_seat=synthesizer_seat,
         judge_turn_id=syn_out.turn_id,
         challenge_ci_by_id=challenge_ci_by_id,
+        snapshot_evidence_ids=snapshot_evidence_ids | evidence_pending_ids,
     )
 
 
@@ -1214,7 +1304,7 @@ def _location_outside_diff(location: str, diff_index: DiffIndex) -> bool:
 @dataclass(frozen=True, slots=True)
 class _FinalEvidenceFailure:
     priority: Priority
-    code_errors: list[str]
+    code_errors: list[ev.EvidenceIssue]
 
 
 def _verify_final_verdicts(
@@ -1232,18 +1322,20 @@ def _verify_final_verdicts(
     for verdict in verdicts:
         finding = candidates[verdict.id]
         is_blocking = finding.rank <= 1 or verdict.priority in {"P0", "P1"}
-        if is_blocking and verdict.verdict in {"confirmed", "refuted"}:
+        if verdict.verdict in {"confirmed", "refuted"}:
             errors: list[str] = []
-            code_errors: list[str] = []
-            outside_diff = verdict.depends_on_outside_diff or _location_outside_diff(
-                finding.location, diff_index
+            code_errors: list[ev.EvidenceIssue] = []
+            outside_diff = (
+                finding.requires_snapshot_evidence
+                or verdict.depends_on_outside_diff
+                or (is_blocking and _location_outside_diff(finding.location, diff_index))
             )
             ci_only_refute = (
                 verdict.verdict == "refuted"
                 and bool(verdict.ci_evidence)
                 and not verdict.code_evidence
             )
-            if verdict.ci_evidence:
+            if verdict.ci_evidence and (is_blocking or (outside_diff and ci_only_refute)):
                 ci_ok, ci_errs = verify_ci_evidence(
                     verdict.ci_evidence,
                     ci_snapshot,
@@ -1255,12 +1347,12 @@ def _verify_final_verdicts(
                 outside_diff and not (ci_only_refute and not errors)
             )
             if need_code_check:
-                _, code_errors = ev.verify_code_evidence(
+                code_errors = ev.code_evidence_issues(
                     verdict.code_evidence,
                     worktree=worktree,
                     related_roots=related_roots,
                 )
-                errors.extend(code_errors)
+                errors.extend(message for _, message in code_errors)
             if errors:
                 reason = "; ".join(errors)
                 evidence_failures[verdict.id] = _FinalEvidenceFailure(
@@ -1324,6 +1416,7 @@ def _run_final_challenge(
                     "introduced",
                     "raised_by",
                     "challenge_summary",
+                    "requires_snapshot_evidence",
                 },
             )
             for finding in candidates.values()
@@ -1394,14 +1487,21 @@ def _run_final_challenge(
         errors = [
             f"{finding_id} code_evidence: {error}"
             for finding_id, failure in failures.items()
-            for error in failure.code_errors
+            if PRIORITY_ORDER[failure.priority] <= 1
+            for _, error in failure.code_errors
         ]
         if errors:
             rejected_output = parsed
-            errors.append(
-                "Reread the pinned snapshot. Quote contiguous verbatim excerpts, including "
-                "intervening comments, and use separate references for disjoint excerpts."
-            )
+            if any(
+                kind == "citation"
+                for failure in failures.values()
+                if PRIORITY_ORDER[failure.priority] <= 1
+                for kind, _ in failure.code_errors
+            ):
+                errors.append(
+                    "Reread the pinned snapshot. Quote contiguous verbatim excerpts, including "
+                    "intervening comments, and use separate references for disjoint excerpts."
+                )
         return errors
 
     previous = receipts.final_challenge
@@ -1447,6 +1547,20 @@ def _run_final_challenge(
         return None
 
     verified_verdicts, evidence_failures = verify(parsed)
+    if turn.turn_id is not None and rejected_output is not None:
+        _, rejected_failures = verify(rejected_output)
+        for index, verdict in enumerate(verified_verdicts):
+            failure = rejected_failures.get(verdict.id)
+            if verdict.verdict == "unconfirmed" and failure and failure.code_errors:
+                explanation = "; ".join(message for _, message in failure.code_errors)
+                verified_verdicts[index] = verdict.model_copy(
+                    update={
+                        "evidence": (
+                            f"{verdict.evidence} [Evidence verification failed: {explanation}]"
+                        )
+                    }
+                )
+                evidence_failures[verdict.id] = failure
     receipt.summary = parsed.summary
     receipt.verdicts = verified_verdicts
     lines = ["# Final challenge", "", parsed.summary, ""]
@@ -1476,7 +1590,9 @@ def _run_final_challenge(
         finding.id: finding.priority for finding in candidates.values() if finding.rank <= 1
     }
     blocking_priorities.update(
-        (finding_id, failure.priority) for finding_id, failure in evidence_failures.items()
+        (finding_id, failure.priority)
+        for finding_id, failure in evidence_failures.items()
+        if PRIORITY_ORDER[failure.priority] <= 1
     )
     receipt.blockers = [
         rc.FinalChallengeBlocker(
@@ -1617,6 +1733,7 @@ def _assemble_outcome(
     judge_seat: PlanSeat,
     judge_turn_id: str,
     challenge_ci_by_id: dict[str, list[CIEvidenceRef]] | None = None,
+    snapshot_evidence_ids: set[str] | None = None,
 ) -> RunOutcome:
     """Merge provenance, verify --prior verdicts with checked evidence, and apply Python policy."""
     consumed_new_ids: set[str] = set()
@@ -1747,6 +1864,9 @@ def _assemble_outcome(
         )
 
         details = item.model_dump(exclude={"id", "source_ids"})
+        details["requires_snapshot_evidence"] = bool(
+            snapshot_evidence_ids and snapshot_evidence_ids.intersection(item.source_ids)
+        )
         if earlier_match is not None:
             refreshed[earlier_match.id] = earlier_match.model_copy(
                 update={
@@ -2011,7 +2131,7 @@ def run_discuss(
         snapshots: related_snapshots.RelatedSnapshots | None = None
         try:
             _materialize_meta(meta, wt_path)
-            snapshots, related_pairs = _restore_related_snapshots(meta)
+            snapshots, related_pairs = _restore_related_snapshots(plan, meta)
             prompt_text = prompts.dig_prompt(
                 finding_id=finding.id,
                 title=finding.title,
@@ -2244,7 +2364,7 @@ def apply_finding_revision(
                 snapshots: related_snapshots.RelatedSnapshots | None = None
                 try:
                     _materialize_meta(meta, wt_path)
-                    snapshots, related_pairs = _restore_related_snapshots(meta)
+                    snapshots, related_pairs = _restore_related_snapshots(plan, meta)
                     related_dirs = [Path(path) for _, path in related_pairs]
                     diff_dirs: list[Path] = []
                     diff_path = run.diff
@@ -2351,6 +2471,7 @@ def apply_finding_revision(
 
 
 def _restore_related_snapshots(
+    plan: Plan,
     meta: dict[str, Any],
 ) -> tuple[related_snapshots.RelatedSnapshots | None, list[tuple[str, str]]]:
     repositories = [
@@ -2362,6 +2483,22 @@ def _restore_related_snapshots(
         )
         for item in (meta.get("extra_repos") or [])
     ]
+    pinned = [
+        {
+            "name": repo.name,
+            "revision": repo.revision,
+            "snapshot_id": repo.snapshot_id,
+            "access": "read-only",
+        }
+        for repo in repositories
+    ]
+    if pinned != plan.related_repositories or any(
+        repo.snapshot_id != snapshot_id_for(index, repo.source_root.resolve(), repo.revision)
+        for index, repo in enumerate(repositories, start=1)
+    ):
+        raise related_snapshots.SnapshotError(
+            "Saved related repositories differ from the approved plan."
+        )
     snapshots = related_snapshots.materialize(
         repositories, parent=store.home() / "related-snapshots"
     )

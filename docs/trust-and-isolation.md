@@ -51,13 +51,24 @@ saved before owned workspaces can still be opened and inspected. Starting
 or resuming an incomplete review with one of those plans requires a fresh
 preview and review.
 
-`--repo` takes the root of a sibling Git repository and pins its `HEAD`. Magoo
+`--repo` takes the root of a related Git repository and pins its `HEAD`. Magoo
 exports committed Git blobs into a temporary read-only snapshot and supplies
 that path to Crossby through `readable_dirs`. Snapshots honor the committed
 contents even for files marked for export filtering or substitution. Omission
 warnings identify entries such as submodules and links with absolute or
 parent-directory targets. `readable_dirs` grants access to those snapshots.
-Outside-workspace read enforcement depends on the backend.
+Repository-reading stages use the pinned checkout and registered snapshots as
+their evidence sources. Cite a related file as `snapshot:<id>/<path>`, using
+the snapshot ID from the plan. Crossby currently supports blocking outside
+reads for isolated baselines on verified backends. Repository-reading turns
+use read grants, which Crossby currently treats as incompatible with that
+isolation mode. Magoo checks citation scope independently of backend access.
+
+When the PR belongs to a different repository from the launch checkout, the
+workspace and CLI previews include the launch checkout's committed `HEAD`
+as read-only context. The normal review approval covers that snapshot and
+the target. Direct CLI runs without a preview can include it explicitly with
+`--repo <launch-repository-root>`. Resuming uses the original snapshots.
 
 `magoo check` lists the resolved provider companies, tool versions, and
 restrictions for each seat, including the final challenger. Use
@@ -71,7 +82,7 @@ those companies. Provider routing and restrictions are recorded in `plan.json`.
 | 0 | A separate, diff-only baseline completes and its output is sealed with SHA-256. |
 | 1 | The review context is prepared and hashed. |
 | 2–4 | Every planned reviewer completes a separate turn and accounts for all assigned lenses. |
-| 5–6 | The draft challenge gives each candidate an evidence-backed disposition. It can confirm, leave unconfirmed, or drop a draft. |
+| 5–6 | The draft challenge checks code citations against the approved snapshots. A candidate with unresolved evidence stays in scope for Phase 9. |
 | 7–8 | The reconciler accounts for both witnesses and classifies the proposed findings. The baseline seal is checked. |
 | 9 | A fresh turn checks the proposed report, including baseline promotions. Every open candidate gets a confirmed, refuted, or unconfirmed verdict. Blocking P0/P1 decisions that depend on code outside the diff require structured `code_evidence` verified against the pinned snapshot. Incomplete review or an unresolved P0/P1 blocks publication. |
 

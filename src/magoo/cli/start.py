@@ -343,6 +343,8 @@ def start(
         config = resolve_run_config(
             repo_root=repo_root,
             trusted_source=resolved_target.trusted_source,
+            cross_repository=resolved_target.cross_repository,
+            include_launch_snapshot=True,
             recipe_ref=sel_recipe,
             overrides=overrides,
         )

@@ -41,7 +41,9 @@ def test_review_option_contract(
     words = ["check", target] if entry == "check" else [target]
     if module is not None:
         monkeypatch.setattr(
-            module, "resolve", lambda *_a, **_kw: SimpleNamespace(trusted_source=None)
+            module,
+            "resolve",
+            lambda *_a, **_kw: SimpleNamespace(trusted_source=None, cross_repository=False),
         )
 
     captured: list[dict[str, Any]] = []
@@ -91,6 +93,7 @@ def test_review_option_contract(
     result = runner.invoke(app, [*args, "-p", "deep", *flags])
     assert result.exit_code == 0, result.output
     assert captured[-1]["recipe_ref"] == "deep"
+    assert captured[-1].get("include_launch_snapshot", False) is (entry == "check")
     assert captured[-1]["overrides"] == {key: value for _, key, value in options}
 
     result = runner.invoke(app, args)

@@ -123,6 +123,9 @@ class ReviewTarget:
     files: list[str] = field(default_factory=list)
     """Paths touched, for the run summary."""
 
+    cross_repository: bool = False
+    """The PR has a different repository identity from the launch checkout."""
+
     pull_request: PullRequestIdentity | None = None
     """Typed delivery identity for PR targets. Other target kinds leave it unset."""
 

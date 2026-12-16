@@ -132,6 +132,7 @@ class ChallengeVerdict(_StrictModel):
     dominance: NonEmpty
     specificity: NonEmpty
     evidence: NonEmpty
+    depends_on_outside_diff: bool = False
     code_evidence: list[CodeEvidenceRef] = Field(default_factory=list)
     ci_evidence: list[CIEvidenceRef] = Field(default_factory=list)
 
@@ -160,10 +161,9 @@ def discard_malformed_challenge_evidence(
 ) -> tuple[dict[str, Any], list[str]]:
     """Drop Stage 2 evidence entries that fail their schema where that cannot hide a finding.
 
-    Stage 2 never verifies ``code_evidence``, so a malformed code reference is dropped from
-    any verdict. A malformed ``ci_evidence`` entry is dropped only from a ``confirmed``
-    verdict, so no candidate leaves the review on evidence Magoo threw away. Returns the
-    cleaned payload and one note per discarded entry.
+    A malformed ``ci_evidence`` entry is dropped only from a ``confirmed`` verdict.
+    Full reviews use the returned notes to keep verdicts with malformed code citations
+    under review. Returns the cleaned payload and one note per discarded entry.
     """
     verdicts = payload.get("verdicts")
     if not isinstance(verdicts, list):

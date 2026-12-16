@@ -405,6 +405,8 @@ def resolve_run_config(
     user_home: Path | None = None,
     default_tool_fn: Any = None,
     lens_drafts: bool = False,
+    cross_repository: bool = False,
+    include_launch_snapshot: bool = False,
 ) -> ResolvedRunConfig:
     """Resolve recipe + user defaults + trusted project config + explicit CLI overrides.
 
@@ -558,11 +560,13 @@ def resolve_run_config(
     context.extend(_expand_cli_context(cli_context, repo_root))
     context_sources.extend("explicit CLI context" for _ in cli_context)
 
-    # Extra related repositories (CLI only).
+    # Preview can include the launch repository for a cross-repository PR.
     try:
         extra_repos = resolve_related_repositories(
             list(explicit.get("extra_repos") or []),
             primary_repo=repo_root,
+            cross_repository=cross_repository,
+            include_launch_snapshot=include_launch_snapshot,
         )
     except RelatedRepositoryError as exc:
         raise ConfigError(str(exc)) from exc

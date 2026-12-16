@@ -62,6 +62,7 @@ def test_metadata_uses_the_repository_that_owns_the_pr_number(
 
     assert metadata.base_nwo == expected_base
     assert metadata.hostname == expected_host
+    assert metadata.head_nwo == f"{head_owner}/{head_repo}"
 
 
 def test_fetch_metadata_passes_the_pr_link_to_gh(
@@ -82,6 +83,32 @@ def test_fetch_metadata_passes_the_pr_link_to_gh(
         "acme/demo",
         7,
     )
+
+
+@pytest.mark.parametrize(
+    ("launch", "cross_repository"),
+    [
+        ("acme/flow-manager", True),
+        ("acme/demo", False),
+        ("contributor/fork", False),
+    ],
+)
+def test_pr_detects_a_different_launch_repository(
+    repo_with_branch: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    launch: str,
+    cross_repository: bool,
+) -> None:
+    root = repo_with_branch
+    git("remote", "add", "origin", f"git@github.com:{launch}.git", cwd=root)
+    _stub_pr(
+        monkeypatch,
+        head_sha=git("rev-parse", "feature", cwd=root).strip(),
+        base_sha=git("rev-parse", "main", cwd=root).strip(),
+        head_nwo="contributor/fork",
+    )
+
+    assert pr_target.resolve(root, 7).cross_repository is cross_repository
 
 
 @pytest.mark.parametrize(
@@ -161,6 +188,7 @@ def _stub_pr(
     head_sha: str,
     base_ref: str = "main",
     base_sha: str = "",
+    head_nwo: str | None = None,
 ) -> None:
     monkeypatch.setattr(pr_target, "require_gh", lambda: "gh")
     monkeypatch.setattr(
@@ -175,6 +203,7 @@ def _stub_pr(
             head_sha=head_sha,
             base_nwo="acme/demo",
             base_sha=base_sha,
+            head_nwo=head_nwo,
         ),
     )
 

@@ -158,6 +158,10 @@ def _plan_brief(plan: Plan) -> dict[str, Any]:
             "Read access to the pinned checkout. Hooks and project settings stay outside "
             "the launch folder."
         )
+    access.extend(
+        f"Read-only context: {repo['name']}@{repo['revision'][:12]}"
+        for repo in plan.related_repositories
+    )
     return {
         "seats": seats,
         "access": access,
@@ -620,6 +624,8 @@ class Workspace:
             config = loader.resolve_run_config(
                 repo_root=self.root,
                 trusted_source=target.trusted_source,
+                cross_repository=target.cross_repository,
+                include_launch_snapshot=True,
                 recipe_ref=recipe or None,
                 overrides=overrides,
                 lens_drafts=True,

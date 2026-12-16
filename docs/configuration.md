@@ -132,7 +132,9 @@ material, provider preflight, and the reproducible review command.
 - `--context` accepts literal text or a file path. `--no-auto-context` skips
   automatic discovery of `REVIEW.md`, `.review.md`, and `.magoo/REVIEW.md`.
   Explicit context and context listed in trusted project configuration still
-  apply. `--repo` adds a read-only snapshot of a related Git repository.
+  apply. `--repo` adds a read-only snapshot of a related Git repository. When
+  the PR targets a different repository, the preview automatically includes
+  the launch checkout's pinned `HEAD`. The plan lists each snapshot and revision.
 - `--release-context` takes `hotfix`, `routine`, or `low-stakes`. Reporting
   thresholds apply after Phase 9. `--max-findings 0` leaves the count uncapped,
   and the count limit always keeps eligible P0s.
