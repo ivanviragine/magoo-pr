@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.21.1](https://github.com/ivanviragine/magoo-pr/compare/v0.21.0...v0.21.1) (2026-12-16)
+
+
+### Bug Fixes
+
+* explain final challenge posting blocks ([#99](https://github.com/ivanviragine/magoo-pr/issues/99)) ([1341bf5](https://github.com/ivanviragine/magoo-pr/commit/1341bf5a724c635b11d1d6e1ba72fe6c66cc538c))
+
 ## [0.21.0](https://github.com/ivanviragine/magoo-pr/compare/v0.20.0...v0.21.0) (2026-12-15)
 
 
