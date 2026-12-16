@@ -11,7 +11,7 @@ Every stage Magoo spawns records a verifiable receipt in ``receipts.json``:
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -80,6 +80,7 @@ class ChallengerReceipt(_Model):
     verdicted_ids: list[str] = Field(default_factory=list)
     confirmed_ids: list[str] = Field(default_factory=list)
     unconfirmed_ids: list[str] = Field(default_factory=list)
+    evidence_pending_ids: list[str] = Field(default_factory=list)
     dropped_ids: list[str] = Field(default_factory=list)
     missing_ids: list[str] = Field(default_factory=list)
     discarded_evidence: list[str] = Field(default_factory=list)
@@ -386,6 +387,7 @@ def validate_reconcile_output(
     *,
     baseline_ids: Sequence[str],
     confirmed_ids: Sequence[str],
+    evidence_pending_ids: Collection[str] = (),
 ) -> list[str]:
     """Return accounting errors if any B* or confirmed F* ID was omitted."""
     errors: list[str] = []
@@ -430,14 +432,22 @@ def validate_reconcile_output(
         errors.append(
             f"Conflicting or duplicate reconciliation decisions: {', '.join(sorted(repeated))}"
         )
-    unknown = (accounted_b - set(baseline_ids)) | (accounted_f - set(confirmed_ids))
+    pending = set(evidence_pending_ids)
+    unknown = (accounted_b - set(baseline_ids)) | (accounted_f - set(confirmed_ids) - pending)
     if unknown:
         errors.append(f"Reconciliation contains unknown ID(s): {', '.join(sorted(unknown))}")
     errors.extend(
-        _validate_classification_sources(output.findings, must_classify | set(overlapping_b))
+        _validate_classification_sources(
+            output.findings, must_classify | set(overlapping_b) | pending
+        )
     )
 
     classified_sources = {sid for f in output.findings for sid in f.source_ids}
+    if missing_evidence := pending - classified_sources:
+        errors.append(
+            "Keep candidates with unresolved evidence in findings for Phase 9: "
+            + ", ".join(sorted(missing_evidence))
+        )
     dropped_ids = {d.id for d in output.dropped}
     duplicates = classified_sources & dropped_ids
     if duplicates:

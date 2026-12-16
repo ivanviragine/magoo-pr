@@ -187,6 +187,11 @@ def test_pipeline_passes_related_snapshot_via_read_only_readable_dirs(
         repo_root=repo_with_branch, target=target, config=config, plan=plan, inputs=inputs
     )
 
+    redirected = store.read_json(run_folder.target_meta)
+    redirected["extra_repos"][0]["source_root"] = str(repo_with_branch)
+    with pytest.raises(related_snapshots.SnapshotError, match="differ from the approved plan"):
+        pipeline._restore_related_snapshots(plan, redirected)
+
     captured: list[Path] = []
 
     def fake_ask(request: AskRequest, **_kwargs: object) -> AskResult:

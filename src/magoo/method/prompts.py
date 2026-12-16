@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -87,7 +87,10 @@ def _related_snapshot_block(snapshots: Sequence[tuple[str, str]]) -> str:
     if not snapshots:
         return ""
     rows = "\n".join(f"- **{snapshot_id}** — `{path}`" for snapshot_id, path in snapshots)
-    return f"\n## Related repositories (read-only)\n{rows}\n"
+    return (
+        f"\n## Related repositories (read-only)\n{rows}\n"
+        "Cite these sources as `snapshot:<id>/<path>` with a path relative to that snapshot.\n"
+    )
 
 
 def _file_list_block(files: tuple[Sequence[str], int] | None) -> str:
@@ -361,6 +364,7 @@ def challenger_prompt(
                 "dominance": "Whether a more fundamental failure already dominates this.",
                 "specificity": "Introduced or worsened by this change, vs. pre-existing.",
                 "evidence": "Verified file:line and concrete trigger (or refutation).",
+                "depends_on_outside_diff": True,
                 "code_evidence": [
                     {
                         "path": "src/caller.py",
@@ -388,6 +392,12 @@ Treat each candidate finding as a claim to test against the reviewed code.
 {CHALLENGE_RUBRIC}
 {strict_block}
 {GOTCHAS_TEXT}
+
+Set `depends_on_outside_diff` when settling a candidate requires code outside the displayed
+diff, including when you return `unconfirmed` because that code is unavailable.
+For a `confirmed` or `dropped` verdict that relies on such code, cite the lines verbatim
+in `code_evidence`. For another repository, use `snapshot:<id>/<path>` and its approved ID.
+If the needed repository is absent, use `unconfirmed` and identify the missing source.
 
 ## Candidate findings to challenge (MANDATORY: emit ONE verdict for EVERY ID: {ids or "(none)"})
 
@@ -476,6 +486,7 @@ def reconcile_classify_prompt(
     related_snapshots: Sequence[tuple[str, str]] = (),
     search_commands: bool = False,
     files: tuple[Sequence[str], int] | None = None,
+    evidence_pending_ids: Collection[str] = (),
 ) -> str:
     """Phases 7-8 — reconcile sealed baseline vs confirmed findings, classify P0-P3, draft fixes."""
     baseline_text = (
@@ -506,10 +517,25 @@ def reconcile_classify_prompt(
     )
     killed_text = (
         "\n".join(
-            f"- {d.id} ({v.verdict}): {d.title} — {v.challenge}" for d, v in dropped_in_challenge
+            f"- {d.id} ({v.verdict}): {d.title} — {v.challenge}"
+            for d, v in dropped_in_challenge
+            if d.id not in evidence_pending_ids
         )
         if dropped_in_challenge
         else "(None.)"
+    )
+    pending = "\n".join(
+        f"- {d.id} (`{d.location}`) {d.title} — {d.evidence} Challenge: {v.challenge}"
+        for d, v in dropped_in_challenge
+        if d.id in evidence_pending_ids
+    )
+    pending_block = (
+        "\n## Candidates with unresolved evidence\n"
+        "Keep each ID below in `findings[*].source_ids` for Phase 9 to adjudicate. "
+        "Assign priority by plausible impact and describe the outstanding evidence.\n"
+        f"{pending}\n"
+        if pending
+        else ""
     )
     b_ids = ", ".join(c.id for c in baseline_concerns) or "(none)"
     f_ids = ", ".join(c.draft.id for c in confirmed) or "(none)"
@@ -597,6 +623,7 @@ You are the **Reconciler & Classifier** executing **Phases 7-8 (Reconciliation &
 
 ## Current drafts dropped or unconfirmed in Phase 5 (context only)
 {killed_text}
+{pending_block}
 
 {prior_block.context if prior_block else ""}
 
@@ -798,7 +825,9 @@ permission check, or config file), and `false` when the pinned diff is self-cont
 Whenever `depends_on_outside_diff` is `true` on a P0/P1 decision—or whenever you cite files
 outside the diff—populate `code_evidence` with one or more exact `{{"path", "start_line",
 "end_line", "excerpt"}}` entries verified against the pinned checkout (or
-`<snapshot-id>/<path>` for a related repository). Each excerpt must be contiguous and
+`snapshot:<id>/<path>` for a registered related repository). Candidates with
+`requires_snapshot_evidence` need the same evidence check on blocking decisions. If a
+source is missing, record it and use `unconfirmed`. Each excerpt must be contiguous and
 verbatim, including intervening comments. Use separate references for disjoint excerpts.
 Magoo verifies these references against the pinned snapshot; unverified blocking claims
 are downgraded to `unconfirmed`.
@@ -908,7 +937,7 @@ attributable, plausible, non-dominated, and appropriately prioritized.
 - Set `depends_on_outside_diff` to `true` whenever your conclusion depends on code outside
   the pinned diff (e.g., an unchanged caller, guard, or config). Populate `code_evidence`
   with exact `{{"path", "start_line", "end_line", "excerpt"}}` entries verified against the
-  pinned checkout (or `<snapshot-id>/<path>` for a related repo). Magoo verifies these
+  pinned checkout (or `snapshot:<id>/<path>` for a related repo). Magoo verifies these
   references against the pinned snapshot before allowing an official revision.
 
 {_json_contract(example)}"""

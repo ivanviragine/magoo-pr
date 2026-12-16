@@ -1449,6 +1449,109 @@ def test_phase9_zero_tool_steps_warning_distinguishes_zero_from_unavailable() ->
     assert not any("Final challenge answered with 0 tool steps" in w for w in r_empty.warnings)
 
 
+@pytest.mark.parametrize("case", ["repair", "blocking", "nonblocking"])
+def test_full_review_checks_challenge_citations_before_synthesis(
+    repo_with_branch: Path, magoo_home: Path, tmp_path: Path, case: str
+) -> None:
+    repair = case == "repair"
+    root = repo_with_branch
+    target = branch_target.resolve(root, "feature")
+    config = resolve_run_config(
+        repo_root=root,
+        trusted_source=target.trusted_source,
+        recipe_ref="standard",
+        overrides={"tool": "claude"},
+    )
+    plan, inputs = build_plan(
+        repo_root=root,
+        target=target,
+        config=config,
+        preflight=_preflight,
+        env={},
+        home=tmp_path,
+    )
+    run = pipeline.prepare_run(
+        repo_root=root, target=target, config=config, plan=plan, inputs=inputs
+    )
+    stage_two = 0
+    phase_nine = 0
+    unknown = {
+        "path": "snapshot:flow-manager/client.py",
+        "start_line": 1,
+        "end_line": 1,
+        "excerpt": "Caller requests a division.",
+    }
+    valid = {"path": "app.py", "start_line": 6, "end_line": 6, "excerpt": "return a / b"}
+
+    def ask(request: AskRequest, **_kwargs: object) -> AskResult:
+        nonlocal stage_two, phase_nine
+        prompt = request.prompt
+        if "blind baseline code review" in prompt:
+            assert not request.readable_dirs
+            return _ok_result(request, _baseline_payload())
+        assert "only the registered read-only snapshots" in prompt
+        if "Phases 2-4" in prompt:
+            return _ok_result(request, _reviewer_payload(list(LENSES)))
+        if "Phase 5 (Adversarial Challenge)" in prompt:
+            stage_two += 1
+            if stage_two == 2:
+                assert "Snapshot `flow-manager` is unregistered" in prompt
+            output = _challenge_payload(["F1"])
+            output["verdicts"][0].update(
+                depends_on_outside_diff=True,
+                code_evidence=[valid if repair and stage_two == 2 else unknown],
+            )
+            return _ok_result(request, output)
+        if "Phases 7-8" in prompt:
+            assert stage_two == 2
+            if not repair:
+                assert "## Candidates with unresolved evidence" in prompt
+                assert "Snapshot `flow-manager` is unregistered" in prompt
+            output = _reconcile_payload(finding_ids=["F1"])
+            if case == "nonblocking":
+                output["findings"][0]["priority"] = "P2"
+            return _ok_result(request, output)
+        assert "Final Challenge (Phase 9)" in prompt
+        phase_nine += 1
+        output = _final_challenge_payload(prompt)
+        if repair:
+            output["verdicts"][0].update(code_evidence=[valid])
+        elif phase_nine == 1:
+            output["verdicts"][0].update(code_evidence=[unknown])
+        else:
+            correction = prompt.split("## CORRECTION REQUIRED", 1)[1]
+            assert "Snapshot `flow-manager` is unregistered" in correction
+            assert "Quote contiguous verbatim excerpts" not in correction
+            output["verdicts"][0].update(verdict="unconfirmed", priority=None)
+        return _ok_result(request, output)
+
+    result = pipeline.execute_run(run, ask=ask, target=target, config=config)
+    assert result.trustworthy is (case != "blocking")
+    assert result.receipts.challenger.evidence_pending_ids == ([] if repair else ["F1"])
+    if case == "nonblocking":
+        assert phase_nine == 1 and result.exit_code == EXIT_CLEAN
+        outcome = load_completed_outcome(run)
+        assert outcome.raw_findings[0].status == "unconfirmed"
+        assert not any(outcome.counts().values())
+    if case == "blocking":
+        assert result.exit_code == EXIT_GATE_FAILED
+        assert not run.findings_json.exists()
+        final = result.receipts.final_challenge
+        assert final is not None and final.blockers[0].evidence_failed
+        assert "Snapshot `flow-manager` is unregistered" in final.blockers[0].evidence
+
+        def ask_on_resume(request: AskRequest, **_kwargs: object) -> AskResult:
+            assert "Final Challenge (Phase 9)" in request.prompt
+            output = _final_challenge_payload(request.prompt)
+            # A blocking candidate carried from Stage 2 still needs a verifiable citation.
+            output["verdicts"][0].update(code_evidence=[valid])
+            return _ok_result(request, output)
+
+        resumed = pipeline.execute_run(run, ask=ask_on_resume, resume=True)
+        assert resumed.trustworthy and resumed.exit_code == EXIT_P1
+        assert resumed.receipts.challenger.evidence_pending_ids == ["F1"]
+
+
 def test_verify_code_evidence_checks_worktree_related_and_safety(tmp_path: Path) -> None:
     from magoo.findings.evidence import verify_code_evidence
     from magoo.method.schemas import CodeEvidenceRef
@@ -1491,6 +1594,17 @@ def test_verify_code_evidence_checks_worktree_related_and_safety(tmp_path: Path)
         related_roots={"api@abc": related},
     )
     assert ok_rel and errs_rel == []
+
+    explicit = CodeEvidenceRef(
+        path="snapshot:api@abc/client.py", start_line=1, end_line=1, excerpt="TIMEOUT = 30"
+    )
+    assert verify_code_evidence([explicit], worktree=wt, related_roots={"api@abc": related}) == (
+        True,
+        [],
+    )
+    ordinary = explicit.model_copy(update={"path": "api@abc/client.py"})
+    assert "unregistered" in verify_code_evidence([explicit], worktree=wt)[1][0]
+    assert "not found in the pinned snapshot" in verify_code_evidence([ordinary], worktree=wt)[1][0]
 
     ok_empty, errs_empty = verify_code_evidence([], worktree=wt)
     assert not ok_empty and "no code_evidence" in errs_empty[0]

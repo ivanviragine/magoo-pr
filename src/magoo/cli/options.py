@@ -222,7 +222,7 @@ ExtraRepos = Annotated[
     list[Path] | None,
     typer.Option(
         "--repo",
-        help="Sibling Git repository root exposed as a read-only snapshot. Repeatable.",
+        help="Git repository root to pin as read-only evidence. Repeatable.",
     ),
 ]
 ReleaseContextOpt = Annotated[

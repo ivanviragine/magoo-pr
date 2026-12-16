@@ -377,6 +377,47 @@ def test_browser_recipe_review_and_exact_post_workflow(
     assert len(posted) == 1
 
 
+def test_cross_repository_preview_pins_launch_snapshot_before_start(
+    server: ReviewServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = server.workspace.root
+    target = workspace.pr.resolve(root, "123")
+    target.cross_repository = True
+    monkeypatch.setattr(workspace.pr, "resolve", lambda *_args: target)
+    launch_file = root / "launch-only.txt"
+    launch_file.write_text("reviewed launch context\n", encoding="utf-8")
+    git("add", launch_file.name, cwd=root)
+    git("commit", "-qm", "Record launch context", cwd=root)
+    launch_revision = git("rev-parse", "HEAD", cwd=root).strip()
+    options = {"tab": 1, "target": "123", "tool": "claude"}
+    assert _request(server, "/api/preview", options)[0] == 202
+    _wait_for_worker(server)
+    tab = server.workspace.tabs[1]
+    assert tab.job["status"] == "ready" and tab.prepared is not None
+    (snapshot,) = tab.prepared.config.extra_repos
+    assert snapshot.source_root == root and snapshot.revision == launch_revision
+    assert f"Read-only context: {root.name}@{launch_revision[:12]}" in tab.job["brief"]["access"]
+
+    launch_file.write_text("new launch context\n", encoding="utf-8")
+    git("add", launch_file.name, cwd=root)
+    git("commit", "-qm", "Advance launch context after preview", cwd=root)
+
+    def ask(request: AskRequest, **kwargs: Any) -> AskResult:
+        if "blind baseline code review" not in request.prompt:
+            (source,) = (
+                path for path in request.readable_dirs if path.name == snapshot.snapshot_id
+            )
+            assert (source / launch_file.name).read_text(
+                encoding="utf-8"
+            ) == "reviewed launch context\n"
+        return _ask(request, **kwargs)
+
+    monkeypatch.setattr(pipeline, "execute_run", partial(pipeline.execute_run, ask=ask))
+    assert _request(server, "/api/start", {"tab": 1, "preview": tab.job["preview"]})[0] == 202
+    _wait_for_worker(server)
+    assert tab.job["status"] == "done", tab.job
+
+
 def test_browser_report_distinguishes_incomplete_and_unverified_runs(server: ReviewServer) -> None:
     status, _ = _request(server, "/api/preview", {"tab": 1, "target": "123", "tool": "claude"})
     assert status == 202
