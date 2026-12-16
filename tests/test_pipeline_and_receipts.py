@@ -1449,7 +1449,7 @@ def test_phase9_zero_tool_steps_warning_distinguishes_zero_from_unavailable() ->
     assert not any("Final challenge answered with 0 tool steps" in w for w in r_empty.warnings)
 
 
-@pytest.mark.parametrize("case", ["repair", "blocking", "nonblocking"])
+@pytest.mark.parametrize("case", ["repair", "blocking", "nonblocking", "missing_snapshot"])
 def test_full_review_checks_challenge_citations_before_synthesis(
     repo_with_branch: Path, magoo_home: Path, tmp_path: Path, case: str
 ) -> None:
@@ -1497,16 +1497,28 @@ def test_full_review_checks_challenge_citations_before_synthesis(
             if stage_two == 2:
                 assert "Snapshot `flow-manager` is unregistered" in prompt
             output = _challenge_payload(["F1"])
-            output["verdicts"][0].update(
-                depends_on_outside_diff=True,
-                code_evidence=[valid if repair and stage_two == 2 else unknown],
-            )
+            if case == "missing_snapshot":
+                output["verdicts"][0].update(
+                    verdict="unconfirmed",
+                    depends_on_outside_diff=True,
+                    missing_snapshot="flow-manager",
+                )
+            else:
+                output["verdicts"][0].update(
+                    depends_on_outside_diff=True,
+                    code_evidence=[valid if repair and stage_two == 2 else unknown],
+                )
             return _ok_result(request, output)
         if "Phases 7-8" in prompt:
-            assert stage_two == 2
+            assert stage_two == (1 if case == "missing_snapshot" else 2)
             if not repair:
                 assert "## Candidates with unresolved evidence" in prompt
-                assert "Snapshot `flow-manager` is unregistered" in prompt
+                expected = (
+                    "Missing snapshot: flow-manager"
+                    if case == "missing_snapshot"
+                    else "Snapshot `flow-manager` is unregistered"
+                )
+                assert expected in prompt
             output = _reconcile_payload(finding_ids=["F1"])
             if case == "nonblocking":
                 output["findings"][0]["priority"] = "P2"
@@ -1526,14 +1538,14 @@ def test_full_review_checks_challenge_citations_before_synthesis(
         return _ok_result(request, output)
 
     result = pipeline.execute_run(run, ask=ask, target=target, config=config)
-    assert result.trustworthy is (case != "blocking")
+    assert result.trustworthy is (case in {"repair", "nonblocking"})
     assert result.receipts.challenger.evidence_pending_ids == ([] if repair else ["F1"])
     if case == "nonblocking":
         assert phase_nine == 1 and result.exit_code == EXIT_CLEAN
         outcome = load_completed_outcome(run)
         assert outcome.raw_findings[0].status == "unconfirmed"
         assert not any(outcome.counts().values())
-    if case == "blocking":
+    if case in {"blocking", "missing_snapshot"}:
         assert result.exit_code == EXIT_GATE_FAILED
         assert not run.findings_json.exists()
         final = result.receipts.final_challenge
@@ -1550,6 +1562,100 @@ def test_full_review_checks_challenge_citations_before_synthesis(
         resumed = pipeline.execute_run(run, ask=ask_on_resume, resume=True)
         assert resumed.trustworthy and resumed.exit_code == EXIT_P1
         assert resumed.receipts.challenger.evidence_pending_ids == ["F1"]
+
+
+@pytest.mark.parametrize("case", ["valid", "repaired", "stale_receipt"])
+def test_verified_context_without_a_trigger_stays_an_observation(
+    repo_with_branch: Path, magoo_home: Path, tmp_path: Path, case: str
+) -> None:
+    root = repo_with_branch
+    target = branch_target.resolve(root, "feature")
+    config = resolve_run_config(
+        repo_root=root,
+        trusted_source=target.trusted_source,
+        recipe_ref="standard",
+        overrides={"tool": "claude", "confidence": 80},
+    )
+    plan, inputs = build_plan(
+        repo_root=root,
+        target=target,
+        config=config,
+        preflight=_preflight,
+        env={},
+        home=tmp_path,
+    )
+    run = pipeline.prepare_run(
+        repo_root=root, target=target, config=config, plan=plan, inputs=inputs
+    )
+    challenge_calls = 0
+    synthesis_calls = 0
+    resuming = False
+    observation = "Check whether production callers can pass an unchecked divisor to div()."
+
+    def ask(request: AskRequest, **_kwargs: object) -> AskResult:
+        nonlocal challenge_calls, synthesis_calls
+        prompt = request.prompt
+        if "blind baseline code review" in prompt:
+            return _ok_result(request, _baseline_payload())
+        if "Phases 2-4" in prompt:
+            return _ok_result(request, _reviewer_payload(list(LENSES)))
+        if "Phase 5 (Adversarial Challenge)" in prompt:
+            challenge_calls += 1
+            if challenge_calls == 2:
+                assert "out of bounds" in prompt
+            ref = {
+                "path": "app.py",
+                "start_line": 6,
+                "end_line": 6,
+                "excerpt": "return a / b",
+            }
+            if case == "repaired" and challenge_calls == 1:
+                ref["end_line"] = 99
+            output = _challenge_payload(["F1"])
+            output["verdicts"][0].update(
+                verdict="unconfirmed",
+                depends_on_outside_diff=True,
+                code_evidence=[ref],
+                challenge="Verified the division. Caller code does not establish reachability.",
+            )
+            return _ok_result(request, output)
+        if "Phases 7-8" in prompt:
+            synthesis_calls += 1
+            assert "## Candidates with unresolved evidence" not in prompt
+            if synthesis_calls == 1 and case == "valid":
+                output = _reconcile_payload(finding_ids=["F1"])
+                output["findings"][0]["confidence"] = 60
+                return _ok_result(request, output)
+            if case == "valid":
+                assert "Reconciliation contains unknown ID(s): F1" in prompt
+            output = _reconcile_payload(finding_ids=[])
+            output["dropped"] = [{"id": "F1", "reason": "Trigger is speculative."}]
+            output["release_checks"] = [observation]
+            return _ok_result(request, output)
+        assert "Final Challenge (Phase 9)" in prompt
+        output = _final_challenge_payload(prompt)
+        assert not output["verdicts"]
+        if case == "stale_receipt" and not resuming:
+            output["review_complete"] = False
+        return _ok_result(request, output)
+
+    result = pipeline.execute_run(run, ask=ask, target=target, config=config)
+    if case == "stale_receipt":
+        assert result.exit_code == EXIT_GATE_FAILED
+        result.receipts.challenger.evidence_pending_ids = ["F1"]
+        result.receipts.write(run)
+        resuming = True
+        result = pipeline.execute_run(run, ask=ask, resume=True)
+
+    assert challenge_calls == (2 if case == "repaired" else 1)
+    assert synthesis_calls == (1 if case == "repaired" else 2)
+    assert result.trustworthy and result.exit_code == EXIT_CLEAN
+    assert result.receipts.challenger.unconfirmed_ids == ["F1"]
+    assert not result.receipts.challenger.evidence_pending_ids
+    outcome = load_completed_outcome(run)
+    assert not outcome.raw_findings
+    assert outcome.release_checks == [observation]
+    assert "F1 — Trigger is speculative." in outcome.dropped
 
 
 def test_verify_code_evidence_checks_worktree_related_and_safety(tmp_path: Path) -> None:

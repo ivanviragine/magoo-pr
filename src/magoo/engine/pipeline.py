@@ -980,12 +980,13 @@ def _run_full_stages2_and_3(
         diff_index = DiffIndex.parse(diff_text)
         outside_diff_ids = {d.id for d in drafts if _location_outside_diff(d.location, diff_index)}
         related_roots = {snapshot_id: Path(path) for snapshot_id, path in related_pairs}
+        registered_snapshots = {name.casefold() for name in related_roots} | {
+            repo["name"].casefold() for repo in plan.related_repositories
+        }
         rejected_evidence_ids: set[str] = set()
 
         def citation_errors(verdict: ChallengeVerdict) -> list[str]:
-            if verdict.verdict == "unconfirmed":
-                return []
-            needs_code = (
+            needs_code = verdict.verdict != "unconfirmed" and (
                 verdict.depends_on_outside_diff
                 or verdict.id in outside_diff_ids
                 or verdict.id in rejected_evidence_ids
@@ -1028,6 +1029,14 @@ def _run_full_stages2_and_3(
                 if code_notes or issues:
                     notes.extend(f"{verdict.id} code_evidence: {issue}" for issue in issues)
                     item["verdict"] = "unconfirmed"
+                    if issues:
+                        item["code_evidence"] = [
+                            ref.model_dump(mode="json")
+                            for ref in verdict.code_evidence
+                            if not ev.code_evidence_issues(
+                                [ref], worktree=run.worktree, related_roots=related_roots
+                            )
+                        ]
                     item["challenge"] += " Evidence verification failed: " + "; ".join(
                         [*code_notes, *issues]
                     )
@@ -1103,22 +1112,20 @@ def _run_full_stages2_and_3(
                 plan.requires_full_phases
                 and v.verdict == "unconfirmed"
                 and (
-                    v.depends_on_outside_diff
-                    or v.code_evidence
-                    or d.id in outside_diff_ids
-                    or d.id in rejected_evidence_ids
-                    or any(note.startswith(f"{d.id} code_evidence") for note in ch_out.discarded)
-                    or (
-                        ch_out.reused
-                        and receipts.challenger.turn_id == ch_out.turn_id
-                        and d.id in receipts.challenger.evidence_pending_ids
+                    (
+                        v.missing_snapshot
+                        and v.missing_snapshot.casefold() not in registered_snapshots
                     )
+                    or any(note.startswith(f"{d.id} code_evidence") for note in ch_out.discarded)
                 )
             ):
                 evidence_pending_ids.add(d.id)
 
         run.challenge_md.write_text(art.render_challenge_md(ch_parsed.verdicts), encoding="utf-8")
         run.findings_final_md.write_text(art.render_findings_final_md(confirmed), encoding="utf-8")
+        challenge_reused = ch_out.reused and evidence_pending_ids == set(
+            receipts.challenger.evidence_pending_ids
+        )
         receipts.challenger = rc.ChallengerReceipt(
             status="confirmed",
             input_ids=draft_ids,
@@ -1135,7 +1142,6 @@ def _run_full_stages2_and_3(
             tool_steps=ch_out.tool_steps,
             turn_id=ch_out.turn_id,
         )
-        challenge_reused = ch_out.reused
     receipts.write(run)
 
     # --- Stage 3: Verify baseline seal, Reconcile & Classify ---
@@ -1247,11 +1253,12 @@ def _run_full_stages2_and_3(
         turn_id=syn_out.turn_id,
     )
 
+    synthesized_drops = {item.id for item in syn_parsed.dropped}
     dropped_lines = [
         *(
             f"{d.id} — {v.verdict} in Phase 5: {v.challenge}"
             for d, v in dropped_in_challenge
-            if d.id not in evidence_pending_ids
+            if d.id not in evidence_pending_ids and d.id not in synthesized_drops
         ),
         *(f"{d.id} — {d.reason}" for d in syn_parsed.dropped),
     ]

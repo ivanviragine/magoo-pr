@@ -365,6 +365,7 @@ def challenger_prompt(
                 "specificity": "Introduced or worsened by this change, vs. pre-existing.",
                 "evidence": "Verified file:line and concrete trigger (or refutation).",
                 "depends_on_outside_diff": True,
+                "missing_snapshot": None,
                 "code_evidence": [
                     {
                         "path": "src/caller.py",
@@ -396,8 +397,11 @@ Treat each candidate finding as a claim to test against the reviewed code.
 Set `depends_on_outside_diff` when settling a candidate requires code outside the displayed
 diff, including when you return `unconfirmed` because that code is unavailable.
 For a `confirmed` or `dropped` verdict that relies on such code, cite the lines verbatim
-in `code_evidence`. For another repository, use `snapshot:<id>/<path>` and its approved ID.
-If the needed repository is absent, use `unconfirmed` and identify the missing source.
+in `code_evidence`. Cite any context already inspected for an `unconfirmed` verdict the
+same way. For another repository, use `snapshot:<id>/<path>` and its approved ID.
+When a specific unregistered repository is needed to test the claim, use `unconfirmed`
+and name the repository in `missing_snapshot`. Use null when the available sources leave
+the triggering condition speculative.
 
 ## Candidate findings to challenge (MANDATORY: emit ONE verdict for EVERY ID: {ids or "(none)"})
 
@@ -526,13 +530,15 @@ def reconcile_classify_prompt(
     )
     pending = "\n".join(
         f"- {d.id} (`{d.location}`) {d.title} — {d.evidence} Challenge: {v.challenge}"
+        + (f" Missing snapshot: {v.missing_snapshot}." if v.missing_snapshot else "")
         for d, v in dropped_in_challenge
         if d.id in evidence_pending_ids
     )
     pending_block = (
         "\n## Candidates with unresolved evidence\n"
         "Keep each ID below in `findings[*].source_ids` for Phase 9 to adjudicate. "
-        "Assign priority by plausible impact and describe the outstanding evidence.\n"
+        "Describe the outstanding evidence. Use P0/P1 only when available evidence establishes "
+        "a realistic triggering path with the required impact.\n"
         f"{pending}\n"
         if pending
         else ""
@@ -623,6 +629,8 @@ You are the **Reconciler & Classifier** executing **Phases 7-8 (Reconciliation &
 
 ## Current drafts dropped or unconfirmed in Phase 5 (context only)
 {killed_text}
+When citations verify the surrounding code and the triggering condition remains speculative,
+record the uncertainty in `dropped`, or in `release_checks` if it warrants a concrete check.
 {pending_block}
 
 {prior_block.context if prior_block else ""}
