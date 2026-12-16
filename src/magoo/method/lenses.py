@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 LENSES: tuple[str, ...] = (
     "correctness",
@@ -111,12 +111,61 @@ def normalize_lens(value: str) -> str | None:
     return None
 
 
-def render_lenses(lenses: Sequence[str], *, weighted: Sequence[str] = ()) -> str:
-    """Render the assigned lenses, highlighting any weighted lenses."""
+def resolve_lens(value: str, *, extra: Mapping[str, str] | None = None) -> str | None:
+    """Map a slug or heading to a lens id. ``extra`` maps a custom slug to its heading."""
+    found = normalize_lens(value)
+    if found is not None:
+        return found
+    if not extra:
+        return None
+    cleaned = value.strip().lower()
+    for slug in extra:
+        if cleaned == slug.lower():
+            return slug
+    for slug, heading in extra.items():
+        if cleaned == heading.strip().lower():
+            return slug
+    return None
+
+
+def lens_label(slug: str) -> str:
+    """Heading for a built-in lens, or the slug when the lens was defined on a recipe."""
+    if slug in LENS_DEFINITIONS:
+        return LENS_DEFINITIONS[slug][0]
+    return slug
+
+
+def lens_sort_key(slug: str) -> tuple[int, int | str]:
+    """Built-in lenses stay in their canonical order, ahead of recipe lenses."""
+    if slug in LENSES:
+        return (0, LENSES.index(slug))
+    return (1, slug)
+
+
+def render_lenses(
+    lenses: Sequence[str],
+    *,
+    weighted: Sequence[str] = (),
+    instructions: Mapping[str, str] | None = None,
+    catalog: Mapping[str, tuple[str, str]] | None = None,
+) -> str:
+    """Render the assigned lenses, highlighting any weighted lenses.
+
+    ``instructions`` replaces the checklist for that slug. A blank value keeps the
+    built-in checklist, or the recipe lens checklist from ``catalog``.
+    """
+    custom = instructions or {}
+    defined = catalog or {}
     weighted_set = set(weighted)
     parts: list[str] = []
     for slug in lenses:
-        heading, bullets = LENS_DEFINITIONS[slug]
+        if slug in LENS_DEFINITIONS:
+            heading, builtin = LENS_DEFINITIONS[slug]
+        elif slug in defined:
+            heading, builtin = defined[slug]
+        else:
+            heading, builtin = slug, ""
+        bullets = custom.get(slug, "").strip() or builtin
         tag = " (WEIGHTED — dig deeper here)" if slug in weighted_set else ""
         parts.append(f"### `{slug}` — {heading}{tag}\n{bullets}")
     return "\n\n".join(parts)

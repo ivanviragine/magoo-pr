@@ -9,7 +9,7 @@ from magoo import store
 from magoo.engine.plan import Plan
 from magoo.engine.receipts import RunReceipts
 from magoo.findings.models import RunOutcome
-from magoo.method.lenses import LENSES, lens_heading, normalize_lens
+from magoo.method.lenses import lens_label, lens_sort_key, normalize_lens
 from magoo.report import walk
 
 
@@ -91,13 +91,13 @@ def _review_steps(plan: Plan, receipts: RunReceipts | None) -> list[str]:
         lenses: list[str] = []
         for reviewer in reviewers:
             for value in reviewer.lenses_covered or reviewer.lenses_assigned:
-                slug = normalize_lens(value)
-                if slug is not None and slug not in lenses:
+                slug = normalize_lens(value) or value.strip()
+                if slug and slug not in lenses:
                     lenses.append(slug)
         seats = _plural(len(reviewers), "reviewer")
         if lenses:
             # Some lens headings contain commas, so separate them with middle dots.
-            covered = " · ".join(lens_heading(slug) for slug in sorted(lenses, key=LENSES.index))
+            covered = " · ".join(lens_label(slug) for slug in sorted(lenses, key=lens_sort_key))
             seats += f" covering {_plural(len(lenses), 'lens', 'lenses')}: {covered}"
         steps.append(seats)
     if receipts.challenger.status == "confirmed" and receipts.challenger.input_ids:

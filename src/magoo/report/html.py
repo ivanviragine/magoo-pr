@@ -81,9 +81,10 @@ def render_markdown(data: dict[str, Any]) -> str:
         lines.append(
             f"## {finding['id']} [{finding['priority']}] ({finding['status']}) — {finding['title']}"
         )
+        lens_text = f" · Lenses: {', '.join(finding['lenses'])}" if finding.get("lenses") else ""
         lines.append(
             f"- Location: `{finding['location']}` · Confidence: {finding['confidence']} "
-            f"· Raised by: {', '.join(finding['raised_by'])}"
+            f"· Raised by: {', '.join(finding['raised_by'])}{lens_text}"
         )
         lines.append(f"- Evidence: {finding['evidence']}")
         lines.append(f"- Impact: {finding['impact']}")

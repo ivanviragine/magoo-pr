@@ -15,6 +15,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from magoo.recipes.form import company_choices, lens_choices
 from magoo.report.markdown import render_markdown
 from magoo.report.walk import ReviewEvent
 from magoo.ui.workspace import Workspace
@@ -50,6 +51,28 @@ class _Recipe(_Input):
     text: str
     draft: str = ""
     revision: str = ""
+
+
+class _RecipeYaml(_Input):
+    name: str = ""
+    form: dict[str, Any]
+
+
+class _RecipeText(_Input):
+    name: str = ""
+    text: str
+
+
+class _Lens(_Input):
+    id: str
+    heading: str
+    instructions: str
+    revision: str = ""
+
+
+class _DeleteLens(_Input):
+    id: str
+    revision: str
 
 
 class _ReplyTarget(_Input):
@@ -103,6 +126,8 @@ _ASSETS = {
     "/workspace.css": ("magoo.ui", "workspace.css", "text/css"),
     "/workspace.js": ("magoo.ui", "workspace.js", "text/javascript"),
     "/markdown.css": ("magoo.report", "markdown.css", "text/css"),
+    "/report.css": ("magoo.report", "report.css", "text/css"),
+    "/report.js": ("magoo.report", "report.js", "text/javascript"),
     "/magoo-logo.png": ("magoo.ui", "magoo-logo.png", "image/png"),
 }
 _MAX_BODY = 512 * 1024
@@ -227,13 +252,20 @@ class _Handler(BaseHTTPRequestHandler):
                 asset = resources.files(package).joinpath("assets", name).read_bytes()
                 self._send(asset, content_type)
             elif path == "/api/config":
+                catalog = workspace.lens_catalog()
                 self._json(
                     {
                         "project": workspace.root.name,
                         "tools": list(workspace.tools.values()),
                         "recipes": workspace.recipes(),
+                        "lenses": lens_choices(),
+                        "project_lenses": catalog["lenses"],
+                        "lens_errors": catalog["errors"],
+                        "companies": company_choices(),
                     }
                 )
+            elif path == "/api/lenses":
+                self._json(workspace.lens_catalog())
             elif path == "/api/status":
                 self._json({"tabs": workspace.review_tabs(), "runs": workspace.runs()})
             elif path == "/api/recipe":
@@ -247,6 +279,9 @@ class _Handler(BaseHTTPRequestHandler):
             elif path == "/api/pr-status":
                 run_id = int(parse_qs(request.query).get("run", [""])[0])
                 self._json(workspace.pr_status(run_id))
+            elif path == "/api/report-fragment":
+                run_id = int(parse_qs(request.query).get("run", [""])[0])
+                self._send(workspace.report_fragment(run_id).encode("utf-8"), "text/html")
             elif report:
                 ticket = self.server.report_for_ticket(path.removeprefix("/report/"))
                 if ticket is None:
@@ -307,6 +342,22 @@ class _Handler(BaseHTTPRequestHandler):
             elif self.path == "/api/recipe":
                 reference = workspace.save_recipe(**_Recipe.model_validate_json(body).model_dump())
                 self._json({"reference": reference, "recipes": workspace.recipes()})
+            elif self.path == "/api/recipe-yaml":
+                recipe_yaml = _RecipeYaml.model_validate_json(body)
+                text = workspace.render_recipe_form(recipe_yaml.name, recipe_yaml.form)
+                self._json({"text": text})
+            elif self.path == "/api/recipe-form":
+                recipe_text = _RecipeText.model_validate_json(body)
+                form = workspace.parse_recipe_form(recipe_text.name, recipe_text.text)
+                self._json({"form": form})
+            elif self.path == "/api/lens":
+                lens = _Lens.model_validate_json(body)
+                self._json(
+                    workspace.save_lens(lens.id, lens.heading, lens.instructions, lens.revision)
+                )
+            elif self.path == "/api/delete-lens":
+                removed = _DeleteLens.model_validate_json(body)
+                self._json(workspace.delete_lens(removed.id, removed.revision))
             elif self.path == "/api/preview-post":
                 request = _PreviewPost.model_validate_json(body)
                 replies = {

@@ -157,7 +157,8 @@ def _render_finding(finding: Finding) -> None:
     status_tag = "" if finding.status == "open" else f" [{finding.status.upper()}]"
     who = ", ".join(finding.raised_by)
     fams = ", ".join(routes.display(f) for f in finding.families)
-    prov = " · ".join(p for p in (who, fams) if p)
+    lenses = f"lens {', '.join(finding.lenses)}" if finding.lenses else ""
+    prov = " · ".join(p for p in (who, fams, lenses) if p)
     console.out.print(
         f"  [{style}]{finding.priority}[/] {rich_escape(finding.id)}{rich_escape(status_tag)} "
         f"{rich_escape(finding.title)} "

@@ -2186,7 +2186,7 @@ def test_ci_evidence_flows_read_only_and_verifies_commit_and_trigger_path_proven
     final_md = (res_confirmed.run_dir / "final-challenge.md").read_text(encoding="utf-8")
     assert "CI evidence: `CI/typecheck` [failing @" in final_md
     report_html = (res_confirmed.run_dir / "report.html").read_text(encoding="utf-8")
-    assert "Existing CI evidence · failing" in report_html
+    assert "<dt>Existing CI evidence</dt><dd><span class='chip bad'>failing</span>" in report_html
     assert "CI provenance" in report_html
 
     # 4) Refuting with a verified passing CI check on the exact reviewed commit covering the

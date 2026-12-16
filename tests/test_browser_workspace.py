@@ -194,6 +194,35 @@ def test_browser_recipe_review_and_exact_post_workflow(
 
     status, starter = _request(server, "/api/recipe?ref=standard")
     assert status == 200
+    assert starter["form"]["reviewers"][0]["lenses"] == "all"
+    status, rendered = _request(
+        server, "/api/recipe-yaml", {"name": "standard", "form": starter["form"]}
+    )
+    assert status == 200, rendered
+    assert "lenses: all" in rendered["text"]
+    status, parsed = _request(
+        server, "/api/recipe-form", {"name": "standard", "text": rendered["text"]}
+    )
+    assert status == 200, parsed
+    assert parsed["form"]["reporting"]["verbosity"] == "standard"
+    status, editor = _request(server, "/api/config")
+    assert status == 200
+    assert editor["lenses"][0]["id"] == "correctness"
+    assert editor["project_lenses"] == []
+    assert any(item["id"] == "anthropic" for item in editor["companies"])
+    status, saved_lens = _request(
+        server,
+        "/api/lens",
+        {
+            "id": "billing",
+            "heading": "Billing",
+            "instructions": "- Charges match the invoice.",
+            "revision": "",
+        },
+    )
+    assert status == 200, saved_lens
+    assert saved_lens["lenses"][0]["id"] == "billing"
+    assert _request(server, "/api/config")[1]["project_lenses"][0]["heading"] == "Billing"
     save_recipe = {"name": "browser-review", "text": starter["text"]}
     status, saved = _request(server, "/api/recipe", save_recipe)
     assert status == 200, saved
@@ -214,6 +243,8 @@ def test_browser_recipe_review_and_exact_post_workflow(
     job = _request(server, "/api/status")[1]["tabs"][0]
     assert job["status"] == "ready", job
     assert "GitHub delivery: draft" in job["plan"]
+    assert any(seat["stage"] == "reviewer" for seat in job["brief"]["seats"])
+    assert any(line.startswith("Companies on route:") for line in job["brief"]["access"])
     assert server.workspace.runs() == []
     assert _request(server, "/api/start", {"tab": 1, "preview": "outdated"})[0] == 400
     assert _request(server, "/api/start", {"tab": 1, "preview": job["preview"]})[0] == 202
@@ -237,6 +268,18 @@ def test_browser_recipe_review_and_exact_post_workflow(
     assert "Post an individual draft here" in report
     assert "Copy walk command" not in report
     assert "<details id='findings' class='report-section' open>" in report
+    status, fragment = _request(server, f"/api/report-fragment?run={job['run']}")
+    assert status == 200, fragment
+    assert "id='findings'" in fragment
+    # The workspace's report tabs show a section by id, so each must sit directly
+    # under the mount and the standalone report's section menu must stay out.
+    assert fragment.startswith("<div class='report-mount embedded'")
+    assert "<details id='review-evidence'" in fragment
+    # The run summary is shown on Findings only, and the evidence carries the cost.
+    assert "<div class='overview complete'>" in fragment
+    assert "<div class='fact tab-only'><dt>Model usage</dt>" in fragment
+    assert "<nav" not in fragment
+    assert "<header class='topbar'>" not in fragment
     assert "<details id='review-evidence' class='report-section'>" in report
     assert "<details id='draft-comments' class='report-section'>" in report
     assert "<summary>Markdown source</summary>" in report
@@ -318,6 +361,10 @@ def test_browser_recipe_review_and_exact_post_workflow(
     status, drafts = _request(server, f"/api/drafts?run={job['run']}")
     assert status == 200
     assert drafts["posted_at"] == delivered["posted_at"]
+    delivery = _request(server, "/api/status")[1]["runs"][0]["delivery"]
+    assert delivery["state"] == "posted"
+    assert delivery["action"] == "Comment"
+    assert delivery["at"] == delivered["posted_at"]
 
     assert posted[0]["event"] == "COMMENT"
     assert posted[0]["commit_id"] == head
@@ -394,6 +441,8 @@ def test_browser_report_distinguishes_incomplete_and_unverified_runs(server: Rev
     run.update_state(status="failed", reason="The reviewer tool exited early.")
     failed = inspect()
     assert "<h1>Review failed</h1>" in failed
+    # With no Findings tab, the summary is the only place that explains why.
+    assert "class='overview'" in failed and "overview complete" not in failed
     assert "The reviewer tool exited early." in failed
     assert gate_reason in failed
 
@@ -475,6 +524,9 @@ def test_browser_surfaces_final_challenge_blockers(
     assert "href='#artifact-final-challenge'" in overview
     assert " data-posting-available>" not in report
     assert "id='draft-comments'" not in report
+    status_code, fragment = _request(server, f"/api/report-fragment?run={run_id}")
+    assert status_code == 200 and overview in fragment
+    assert " data-posting-available>" not in fragment
     assert _request(server, f"/api/drafts?run={run_id}")[0] == 400
     assert (
         _request(server, "/api/preview-post", {"run": run_id, "bodies": {"F1": "Draft"}})[0] == 400
@@ -1276,3 +1328,59 @@ def test_logo_asset_served_and_permitted_by_csp(server: ReviewServer) -> None:
         assert body.startswith(b"\x89PNG\r\n\x1a\n")
     finally:
         connection.close()
+
+
+def test_lens_library_api_validates_edits_and_deletes(
+    server: ReviewServer, repo_with_branch: Path
+) -> None:
+    lens = {
+        "id": "billing",
+        "heading": "Billing",
+        "instructions": "- Charges match the invoice.",
+        "revision": "",
+    }
+    status, catalog = _request(server, "/api/lens", lens)
+    assert status == 200, catalog
+    assert catalog["errors"] == []
+    saved = catalog["lenses"][0]
+    assert (saved["id"], saved["source"]) == ("billing", "draft")
+    assert (repo_with_branch / ".magoo" / "lenses" / "billing.yml").is_file()
+
+    status, duplicate = _request(server, "/api/lens", lens)
+    assert status == 400
+    assert "already exists" in duplicate["error"]
+    for bad_id in ("security", "all", "Not A Slug!"):
+        status, rejected = _request(server, "/api/lens", {**lens, "id": bad_id})
+        assert status == 400, bad_id
+        assert rejected["error"]
+    status, empty = _request(server, "/api/lens", {**lens, "id": "empty", "instructions": " "})
+    assert status == 400
+    assert "instructions" in empty["error"]
+    assert not (repo_with_branch / ".magoo" / "lenses" / "empty.yml").exists()
+
+    edit = {**lens, "instructions": "- Charges match the contract.", "revision": saved["revision"]}
+    status, stale = _request(server, "/api/lens", {**edit, "revision": "stale"})
+    assert status == 400
+    assert "changed on disk" in stale["error"]
+    status, updated = _request(server, "/api/lens", edit)
+    assert status == 200, updated
+    assert updated["lenses"][0]["instructions"] == "- Charges match the contract."
+    assert updated["lenses"][0]["revision"] != saved["revision"]
+
+    status, stale_delete = _request(
+        server, "/api/delete-lens", {"id": "billing", "revision": saved["revision"]}
+    )
+    assert status == 400
+    assert "changed on disk" in stale_delete["error"]
+    status, missing = _request(server, "/api/delete-lens", {"id": "ghost", "revision": "x"})
+    assert status == 400
+    assert "not in this checkout" in missing["error"]
+    status, removed = _request(
+        server,
+        "/api/delete-lens",
+        {"id": "billing", "revision": updated["lenses"][0]["revision"]},
+    )
+    assert status == 200, removed
+    assert removed["lenses"] == []
+    assert _request(server, "/api/lenses", token=False)[0] == 401
+    assert _request(server, "/api/lens", lens, token=False)[0] == 401

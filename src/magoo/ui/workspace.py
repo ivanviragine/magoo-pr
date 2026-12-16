@@ -12,11 +12,12 @@ from pathlib import Path
 from threading import Event, Lock, Thread
 from typing import Any
 
-from magoo import store
-from magoo.engine import catalog, pipeline
+from magoo import project_lenses, store
+from magoo.engine import catalog, pipeline, routes
 from magoo.engine.plan import Plan, PlanInputs, build_plan, render_plan
 from magoo.engine.receipts import RunReceipts
 from magoo.findings.evidence import FindingError, load_completed_outcome
+from magoo.recipes import form as recipe_form
 from magoo.recipes import loader
 from magoo.recipes.models import ResolvedRunConfig
 from magoo.report import post, summary, walk
@@ -59,6 +60,185 @@ class ReviewTab:
 
 _BUSY = frozenset({"checking", "starting", "running", "stopping"})
 _RESUMABLE = frozenset({"failed", "partial", "stopped", "interrupted"})
+_TERMINAL = frozenset({"done", "failed", "partial", "stopped"})
+_ACTION_LABELS = {
+    "COMMENT": "Comment",
+    "APPROVE": "Approved",
+    "REQUEST_CHANGES": "Changes requested",
+}
+_STAGES = (
+    ("snapshot", "Snapshot"),
+    ("reviewers", "Reviewers"),
+    ("challenge", "Challenge"),
+    ("reconcile", "Reconcile"),
+    ("final", "Final challenge"),
+)
+
+
+def _delivery_view(run: store.RunFolder) -> dict[str, Any] | None:
+    """Return the posting mark for a run, leaving the review status untouched."""
+    state = run.read_state()
+    recorded = state.get("delivery")
+    delivery = recorded if isinstance(recorded, dict) else {}
+    status = delivery.get("status")
+    if status == "unconfirmed":
+        return {"state": "unconfirmed", "label": "Check GitHub", "at": delivery.get("at") or ""}
+    latest: dict[str, Any] = {}
+    with contextlib.suppress(OSError, store.StoreError, ValueError):
+        posts = post.previous_posts(run)
+        if posts:
+            latest = posts[-1]
+    if status != "posted" and not latest.get("at"):
+        return None
+    event = str(delivery.get("event") or latest.get("event") or "COMMENT")
+    return {
+        "state": "posted",
+        "label": "Posted",
+        "action": _ACTION_LABELS.get(event, "Comment"),
+        "at": delivery.get("at") or latest.get("at") or "",
+    }
+
+
+def _counts_view(run: store.RunFolder) -> dict[str, Any] | None:
+    if store.listed_run_state(run).get("status") != "done":
+        return None
+    try:
+        counts = load_completed_outcome(run).counts()
+    except FindingError:
+        return None
+    open_counts = {priority: count for priority, count in counts.items() if count}
+    blocking = open_counts.get("P0", 0) + open_counts.get("P1", 0)
+    open_total = sum(open_counts.values())
+    if blocking:
+        noun = "finding" if blocking == 1 else "findings"
+        headline = f"{blocking} {noun} to fix before merge"
+    elif open_total:
+        noun = "finding" if open_total == 1 else "findings"
+        headline = f"{open_total} open {noun}"
+    else:
+        headline = "No open findings reported"
+    return {"open": open_counts, "blocking": blocking, "headline": headline}
+
+
+def _plan_brief(plan: Plan) -> dict[str, Any]:
+    seats = [
+        {
+            "id": seat.id,
+            "stage": "final challenge" if seat.stage == "final-challenge" else seat.stage,
+            "tool": seat.tool,
+            "model": seat.model or f"{seat.tool} default",
+            "effort": seat.effort or "default",
+            "lenses": list(seat.lenses),
+        }
+        for seat in plan.seats
+    ]
+    separate_final = plan.requires_full_phases and not any(
+        seat.stage == "final-challenge" for seat in plan.seats
+    )
+    if separate_final:
+        try:
+            final = plan.final_challenge_seat()
+        except KeyError:
+            final = None
+        if final is not None:
+            seats.append(
+                {
+                    "id": "final challenge",
+                    "stage": "final challenge",
+                    "tool": final.tool,
+                    "model": final.model or "challenger seat",
+                    "effort": final.effort or "default",
+                    "lenses": [],
+                }
+            )
+    companies = ", ".join(routes.display(company) for company in plan.companies) or "none"
+    access = [f"Companies on route: {companies}"]
+    if plan.repo_workspace == "owned":
+        access.append(
+            "Read access to the pinned checkout. Hooks and project settings stay outside "
+            "the launch folder."
+        )
+    return {
+        "seats": seats,
+        "access": access,
+        "capacity": [
+            {
+                "candidate": choice["candidate"],
+                "eligible": bool(choice["eligible"]),
+                "reason": choice["reason"],
+            }
+            for choice in plan.capacity_options
+        ],
+        "files": plan.target.files_changed,
+        "label": plan.target.label,
+    }
+
+
+def _ensure_stages(job: dict[str, Any]) -> list[dict[str, Any]]:
+    stages = job.get("stages")
+    if (
+        isinstance(stages, list)
+        and len(stages) == len(_STAGES)
+        and all(isinstance(item, dict) for item in stages)
+    ):
+        return [item for item in stages if isinstance(item, dict)]
+    created = [
+        {"id": stage_id, "label": label, "state": "waiting", "detail": ""}
+        for stage_id, label in _STAGES
+    ]
+    job["stages"] = created
+    return created
+
+
+def _progress_stage(message: str) -> str | None:
+    if message.startswith("Stage 1"):
+        return "reviewers"
+    if message.startswith("Stage 2"):
+        return "challenge"
+    if message.startswith("Stage 3"):
+        return "reconcile"
+    if message.startswith("Stage 4"):
+        return "final"
+    if message.startswith(("Preparing", "Resuming")):
+        return "snapshot"
+    return None
+
+
+def _note_stage(job: dict[str, Any], message: str) -> None:
+    stage_id = _progress_stage(message)
+    if stage_id is None:
+        return
+    stages = _ensure_stages(job)
+    order = [stage_id for stage_id, _label in _STAGES]
+    index = order.index(stage_id)
+    by_id = {stage["id"]: stage for stage in stages}
+    for earlier in order[:index]:
+        if by_id[earlier]["state"] in {"waiting", "running"}:
+            by_id[earlier]["state"] = "passed"
+    current = by_id[stage_id]
+    current["state"] = "running"
+    current["detail"] = message
+    for later in order[index + 1 :]:
+        if by_id[later]["state"] == "running":
+            by_id[later]["state"] = "waiting"
+            by_id[later]["detail"] = ""
+
+
+def _finish_stages(job: dict[str, Any], status: str) -> None:
+    stages = job.get("stages")
+    if not isinstance(stages, list):
+        return
+    if status == "done":
+        for stage in stages:
+            if stage.get("state") != "failed":
+                stage["state"] = "passed"
+        return
+    if status not in {"failed", "partial", "stopped"}:
+        return
+    marked = "stopped" if status == "stopped" else "failed"
+    for stage in stages:
+        if stage.get("state") == "running":
+            stage["state"] = marked
 
 
 def _follow_up_message(
@@ -96,10 +276,12 @@ class Workspace:
         self.lock = Lock()
         self.delivery_lock = Lock()
         self.recipe_lock = Lock()
+        self.lens_lock = Lock()
         self.closed = False
         self.tabs = {1: ReviewTab(1)}
         self.next_tab = 2
         self.pending: dict[int, PostPreview] = {}
+        self._facts_cache: dict[int, tuple[tuple[int, ...], dict[str, Any]]] = {}
 
     def recipes(self) -> dict[str, list[str]]:
         return loader.list_recipes(self.root, trusted_tree=loader.trusted_tree_for_head(self.root))
@@ -123,7 +305,17 @@ class Workspace:
             "text": loaded.text,
             "draft": reference if is_draft else "",
             "revision": store.sha256(loaded.text.encode()),
+            "form": recipe_form.recipe_form(loaded.recipe),
         }
+
+    def render_recipe_form(self, name: str, form: dict[str, Any]) -> str:
+        """Return the YAML for a recipe built in the form."""
+        return recipe_form.dump_recipe_form(form, name=name.strip() or "custom")
+
+    def parse_recipe_form(self, name: str, text: str) -> dict[str, Any]:
+        """Return the form for recipe YAML the editor parsed."""
+        chosen = name.strip() or "custom"
+        return recipe_form.recipe_form(loader.parse_recipe(text, name=chosen))
 
     def _draft_path(self, filename: str) -> Path:
         folder = self.root / loader.PROJECT_RECIPES_DIR
@@ -164,6 +356,42 @@ class Workspace:
                     raise ValueError("That project recipe already exists.") from None
         return path.relative_to(self.root).as_posix()
 
+    def lens_catalog(self) -> dict[str, Any]:
+        records, errors = project_lenses.read_project_lenses(
+            self.root, trusted_tree=loader.trusted_tree_for_head(self.root), include_drafts=True
+        )
+        return {
+            "lenses": [
+                {
+                    "id": record.lens.id,
+                    "heading": record.lens.heading,
+                    "instructions": record.lens.instructions,
+                    "source": record.source,
+                    "revision": record.revision,
+                }
+                for record in records
+            ],
+            "errors": errors,
+        }
+
+    def save_lens(
+        self, lens_id: str, heading: str, instructions: str, revision: str
+    ) -> dict[str, Any]:
+        with self.lens_lock:
+            project_lenses.save_project_lens(
+                self.root,
+                lens_id=lens_id,
+                heading=heading,
+                instructions=instructions,
+                revision=revision,
+            )
+        return self.lens_catalog()
+
+    def delete_lens(self, lens_id: str, revision: str) -> dict[str, Any]:
+        with self.lens_lock:
+            project_lenses.delete_project_lens(self.root, lens_id=lens_id, revision=revision)
+        return self.lens_catalog()
+
     def _run(self, run_id: int) -> store.RunFolder:
         run = store.find_run(self.root, run_id)
         expected = store.home().resolve() / "projects" / store.project_store(self.root).name
@@ -177,24 +405,67 @@ class Workspace:
             with contextlib.suppress(store.StoreError, ValueError):
                 run = self._run(run_id)
                 state = store.listed_run_state(run)
-                gate_heading = review_gate_heading(state)
-                if gate_heading:
-                    with contextlib.suppress(store.StoreError, ValueError):
-                        receipts = RunReceipts.model_validate(store.read_json(run.receipts))
-                        gate_heading = review_gate_heading(state, receipts)
                 latest.append(
                     {
                         "id": run_id,
                         "target": state.get("target", ""),
                         "recipe": state.get("recipe", ""),
                         "status": state.get("status", "unknown"),
-                        "gate_heading": gate_heading,
                         "ended": state.get("ended"),
                         "resume_command": state.get("resume_command"),
                         "resumable": self._resume_plan(run, state) is not None,
+                        **self._run_facts(run, state=state),
+                        "follow_up": self._follow_up_identity(run) is not None,
                     }
                 )
         return latest
+
+    def _run_facts(
+        self, run: store.RunFolder, *, state: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        def stamp(path: Path) -> int:
+            try:
+                return path.stat().st_mtime_ns
+            except OSError:
+                return 0
+
+        key = (
+            stamp(run.state),
+            stamp(run.findings_json),
+            stamp(run.receipts),
+            stamp(run.posts),
+            stamp(run.plan),
+        )
+        cached = self._facts_cache.get(run.id)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        state = run.read_state() if state is None else state
+        gate_heading = review_gate_heading(state)
+        if gate_heading:
+            with contextlib.suppress(store.StoreError, ValueError):
+                receipts = RunReceipts.model_validate(store.read_json(run.receipts))
+                gate_heading = review_gate_heading(state, receipts)
+        facts = {
+            "delivery": _delivery_view(run),
+            "counts": _counts_view(run),
+            "gate_heading": gate_heading,
+        }
+        self._facts_cache[run.id] = (key, facts)
+        return facts
+
+    def _annotate(self, payload: dict[str, Any]) -> None:
+        run_id = payload.get("run")
+        status = payload.get("status")
+        if not isinstance(run_id, int) or status in _BUSY:
+            return
+        try:
+            run = self._run(run_id)
+        except (store.StoreError, ValueError):
+            return
+        payload.update(self._run_facts(run))
+        if status in _TERMINAL:
+            payload["follow_up"] = self._follow_up_identity(run) is not None
+            payload["resumable"] = self._resume_plan(run) is not None
 
     @staticmethod
     def _resume_plan(
@@ -221,7 +492,10 @@ class Workspace:
 
     def review_tabs(self) -> list[dict[str, Any]]:
         with self.lock:
-            return [tab.snapshot() for tab in self.tabs.values()]
+            snapshots = [tab.snapshot() for tab in self.tabs.values()]
+        for snapshot in snapshots:
+            self._annotate(snapshot)
+        return snapshots
 
     def _tab(self, tab_id: int) -> ReviewTab:
         if self.closed:
@@ -253,11 +527,20 @@ class Workspace:
             del self.tabs[tab.id]
             if not self.tabs:
                 self._new_tab()
-            return [item.snapshot() for item in self.tabs.values()]
+            snapshots = [item.snapshot() for item in self.tabs.values()]
+        for snapshot in snapshots:
+            self._annotate(snapshot)
+        return snapshots
 
     def _update(self, tab: ReviewTab, **changes: Any) -> None:
         with self.lock:
+            progress = changes.get("progress")
+            if isinstance(progress, str):
+                _note_stage(tab.job, progress)
             tab.job.update(changes)
+            status = changes.get("status")
+            if isinstance(status, str):
+                _finish_stages(tab.job, status)
 
     def preview(
         self,
@@ -339,6 +622,7 @@ class Workspace:
                 trusted_source=target.trusted_source,
                 recipe_ref=recipe or None,
                 overrides=overrides,
+                lens_drafts=True,
             )
             # Like the CLI, a follow-up can still check earlier findings when the diff is empty.
             if target.is_empty() and prior is None:
@@ -351,11 +635,14 @@ class Workspace:
                 prior=None if prior is None else str(prior),
             )
             with self.lock:
+                brief = _plan_brief(plan)
                 if plan.refusals:
-                    tab.job.update(status="refused", plan=render_plan(plan))
+                    tab.job.update(status="refused", plan=render_plan(plan), brief=brief)
                 else:
                     tab.prepared = PreparedReview(target, config, plan, inputs)
-                    tab.job.update(status="ready", plan=render_plan(plan), message=message)
+                    tab.job.update(
+                        status="ready", plan=render_plan(plan), message=message, brief=brief
+                    )
         except (RuntimeError, OSError, ValueError) as exc:
             self._update(tab, status="failed", message=str(exc))
 
@@ -431,6 +718,7 @@ class Workspace:
             tab.prepared = None
             tab.cancel = Event()
             tab.job.update(status="starting", progress="Preparing the reviewed snapshot")
+            _note_stage(tab.job, "Preparing the reviewed snapshot")
             self._spawn(tab, lambda: self._review(tab, prepared))
             return tab.snapshot()
 
@@ -491,6 +779,7 @@ class Workspace:
                 "run": run_id,
                 "progress": f"Resuming run {run_id} from its completed stages",
             }
+            _note_stage(tab.job, tab.job["progress"])
             self._spawn(tab, lambda: self._execute(tab, run, resume=True))
             return tab.snapshot()
 
@@ -509,7 +798,6 @@ class Workspace:
             self._update(
                 tab,
                 status="done" if result.trustworthy else state.get("status", "failed"),
-                gate_heading=review_gate_heading(state, result.receipts),
                 message=state.get("reason") or "",
                 exit_code=result.exit_code,
                 resumable=self.resumable(run.id),
@@ -560,6 +848,24 @@ class Workspace:
             run_state=state,
             incomplete_reason=verification_error,
             embedded=embedded,
+        )
+
+    def report_fragment(self, run_id: int) -> str:
+        """Return the report's reading column for the workspace page."""
+        document = self.report(run_id, embedded=True)
+        main = re.search(r"<main>(.*)</main>", document, re.DOTALL)
+        if main is None:
+            raise ValueError("The report could not be shown.")
+        extras = re.search(r"<div id='copy-status'.*<script>", document, re.DOTALL)
+        extra = extras.group(0).removesuffix("<script>") if extras else ""
+        posting = (
+            " data-posting-available"
+            if re.search(r"<body[^>]*data-posting-available", document)
+            else ""
+        )
+        return (
+            f"<div class='report-mount embedded' data-run='{run_id}'{posting}>"
+            f"{main.group(1)}{extra}</div>"
         )
 
     def drafts(self, run_id: int) -> dict[str, Any]:

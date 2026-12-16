@@ -11,14 +11,14 @@ Every stage Magoo spawns records a verifiable receipt in ``receipts.json``:
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from magoo import store
 from magoo.findings.models import Finding
-from magoo.method.lenses import normalize_lens
+from magoo.method.lenses import resolve_lens
 from magoo.method.schemas import (
     ChallengeOutput,
     ClassifiedFinding,
@@ -306,11 +306,13 @@ def validate_reviewer_output(
     assigned_lenses: Sequence[str],
     *,
     require_checked: bool = True,
+    extra: Mapping[str, str] | None = None,
 ) -> list[str]:
     """Return missing-lens errors if a reviewer skipped any assigned lens."""
+    assigned = {lens.lower(): lens for lens in assigned_lenses}
     covered = set()
     for note in output.lens_notes:
-        slug = normalize_lens(note.lens)
+        slug = resolve_lens(note.lens, extra=extra) or assigned.get(note.lens.strip().lower())
         if slug is None or len(note.notes.strip()) < 3:
             continue
         detail = note.notes.casefold().strip(" .-\u2013\u2014")

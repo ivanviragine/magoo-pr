@@ -1,4 +1,4 @@
-:root {
+:root, .report-mount {
   color-scheme: light dark;
   --canvas: #f4f6f9;
   --surface: #fff;
@@ -19,7 +19,7 @@
   --markdown-background: var(--soft);
 }
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root, .report-mount {
     --canvas: #10151e;
     --surface: #171f2d;
     --soft: #202b3c;
@@ -225,3 +225,148 @@ dialog textarea { display: block; width: 100%; min-height: 9rem; margin: .65rem 
   .js .finding > details > summary { padding-right: 7.2rem; }
   .row-action button { font-size: .76rem; }
 }
+.report-mount {
+  /* Contain the visually hidden live region. With no positioned ancestor it escapes
+     the workspace's scroller and makes the whole page scrollable, so jumping to an
+     anchor would move the window and push the workspace header off screen. */
+  position: relative;
+  color: var(--ink);
+  font: 1rem/1.55 system-ui, sans-serif;
+  background: transparent;
+}
+.report-mount h1 { font-size: 1.45rem; }
+.report-mount .overview {
+  border: 0;
+  background: transparent;
+  padding: 0 0 .4rem;
+}
+
+/* Review evidence: the gate and checks first, then the stages, then the artifacts. */
+#review-evidence .section-content { display: grid; gap: 1.2rem; }
+#review-evidence .section-content > * + * { margin-top: 0; }
+.evidence-group > h3, .callout > h3 {
+  margin-bottom: .45rem;
+  color: var(--muted);
+  font-size: .76rem;
+  letter-spacing: .07em;
+  text-transform: uppercase;
+}
+.count {
+  display: inline-block;
+  min-width: 1.5em;
+  margin-left: .45rem;
+  padding: 0 .4em;
+  border-radius: 99px;
+  background: var(--soft);
+  color: var(--ink);
+  font: 600 .72rem/1.6 var(--mono);
+  letter-spacing: 0;
+  text-align: center;
+}
+.chip {
+  display: inline-block;
+  padding: .06rem .55rem;
+  border-radius: 99px;
+  background: var(--soft);
+  color: var(--ink);
+  font-size: .78rem;
+  font-weight: 650;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.chip.ok { background: var(--green-bg); color: var(--green); }
+.chip.bad { background: var(--red-bg); color: var(--red); }
+.chip.warn { background: var(--amber-bg); color: var(--amber); }
+.facts, .rows {
+  margin: 0;
+  background: var(--surface);
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.fact {
+  display: grid;
+  grid-template-columns: minmax(8.5rem, 11rem) minmax(0, 1fr);
+  gap: .15rem 1rem;
+  align-items: baseline;
+  padding: .62rem .9rem;
+}
+.fact + .fact, .rows > * + * { border-top: 1px solid var(--edge); }
+.fact dt { color: var(--muted); font-size: .86rem; }
+.fact dd { font-size: .92rem; display: flex; flex-wrap: wrap; align-items: baseline; gap: .15rem .7rem; margin: 0; min-width: 0; }
+.fact-detail { color: var(--muted); font-size: .86rem; }
+.fact-detail .block { display: block; }
+.fact.tab-only { display: none; }
+.callout {
+  padding: .7rem .9rem;
+  background: var(--surface);
+  border: 1px solid var(--edge);
+  border-left: 3px solid var(--muted);
+  border-radius: 8px;
+}
+.callout.bad { background: var(--red-bg); border-left-color: var(--red); }
+.callout.warn { background: var(--amber-bg); border-left-color: var(--amber); }
+.callout.bad > h3 { color: var(--red); }
+.callout.warn > h3 { color: var(--amber); }
+.callout ul, .evidence-group > ul { margin: 0; padding-left: 1.15rem; }
+.evidence-group > ul { padding: .6rem .9rem .6rem 2.1rem; background: var(--surface); border: 1px solid var(--edge); border-radius: 8px; }
+.evidence-group > ul li + li { margin-top: .3rem; }
+
+/* A row is a stage, a disagreement, or a phase artifact. Its first line says what it is. */
+#review-evidence .rows > details, #review-evidence .rows > .stage { padding: 0; border: 0; border-radius: 0; }
+#review-evidence .rows > details[open] > summary { margin-bottom: 0; }
+.row-line {
+  display: grid;
+  grid-template-columns: 1rem minmax(0, 1.3fr) 6.5rem minmax(0, 2fr) 3.4rem;
+  gap: .75rem;
+  align-items: baseline;
+  padding: .58rem .9rem;
+}
+.rows > details > summary { list-style: none; }
+.rows > details > summary::-webkit-details-marker { display: none; }
+.rows > details > summary::before { content: "▸"; color: var(--muted); }
+.rows > details[open] > summary::before { content: "▾"; }
+.rows > .stage.unavailable > .row-line::before { content: ""; }
+.rows > details > summary:hover { background: var(--accent-bg); }
+.row-line > .chip { justify-self: start; }
+.row-name { font-size: .95rem; font-weight: 650; }
+.row-meta { color: var(--muted); font-size: .86rem; }
+.row-time { color: var(--muted); font: .82rem var(--mono); text-align: right; }
+.artifact > .row-line { grid-template-columns: 1rem minmax(0, 1fr) auto; }
+.file { color: var(--muted); font-size: .82rem; }
+.row-body { display: grid; gap: .5rem; padding: 0 .9rem .8rem 2.65rem; }
+.row-body > p { margin: 0; font-size: .92rem; }
+.stage-error { color: var(--red); }
+.finding-lenses { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .6rem; color: var(--muted); font-size: .84rem; }
+.finding-lenses > span { font-weight: 600; }
+.lens-coverage h4 { margin-bottom: .35rem; color: var(--muted); font-size: .82rem; font-weight: 600; }
+.chips { display: flex; flex-wrap: wrap; gap: .3rem; margin: 0; padding: 0; list-style: none; }
+.chips .chip { font: 500 .76rem/1.5 var(--mono); }
+.artifact > .markdown { margin: 0; padding: 0 .9rem .9rem 2.65rem; }
+@media (max-width: 700px) {
+  .fact { grid-template-columns: minmax(0, 1fr); }
+  .row-line { grid-template-columns: 1rem minmax(0, 1fr) auto; }
+  .row-line > .row-meta, .row-line > .row-time { grid-column: 2 / -1; text-align: left; }
+}
+
+/* The workspace shows one report section at a time. Its tabs name them, so the
+   section headings would repeat the tab label, and the section needs no frame of its
+   own. The standalone page has no data-tab and keeps its cards and headings. */
+.report-mount[data-tab] > .report-section { display: none; }
+.report-mount[data-tab="findings"] > #findings,
+.report-mount[data-tab="review-evidence"] > #review-evidence,
+.report-mount[data-tab="draft-comments"] > #draft-comments { display: block; }
+.report-mount[data-tab] > .report-section > summary { display: none; }
+.report-mount[data-tab] > .report-section {
+  padding: 0;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+}
+.report-mount[data-tab] > .report-section > .section-content { padding-top: 0; }
+/* An anchor jump lands below the workspace's pinned tab bar, not behind it. */
+.report-mount[data-tab] [id] { scroll-margin-top: 4.5rem; }
+/* The run summary belongs to Findings. Evidence carries its own gate and usage rows.
+   An incomplete run has no Findings tab, so its summary stays to explain why. */
+.report-mount[data-tab]:not([data-tab="findings"]) > .overview.complete { display: none; }
+.report-mount[data-tab] .fact.tab-only { display: grid; }

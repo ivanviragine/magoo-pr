@@ -68,6 +68,7 @@ def explain(
                 prompts.reviewer_prompt(
                     seat_id=first.id,
                     lenses=first.resolved_lenses(),
+                    lens_instructions=first.lens_instructions,
                     weighted=config.weight,
                     target_summary="<target>",
                     intent="<author intent>",
@@ -77,6 +78,9 @@ def explain(
                     context_items=config.context,
                     instructions=config.instruction,
                     seat_instructions=first.instructions,
+                    lens_catalog={
+                        lens.id: (lens.heading, lens.instructions) for lens in config.library
+                    },
                     related_snapshots=[
                         (r.display(), "<read-only snapshot>") for r in config.extra_repos
                     ],

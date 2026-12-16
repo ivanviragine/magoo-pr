@@ -7,180 +7,344 @@
   <link rel="icon" href="/magoo-logo.png" type="image/png">
   <link rel="stylesheet" href="/workspace.css">
   <link rel="stylesheet" href="/markdown.css">
+  <script src="/report.js" defer></script>
   <script src="/workspace.js" defer></script>
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand"><img class="brand-mark" src="/magoo-logo.png" alt="" width="40" height="40"><strong>Magoo PR</strong></div>
-    <span id="project" class="repo-context"></span>
-  </header>
-  <div class="layout">
-    <aside>
-      <nav aria-label="Workspace">
-        <button type="button" data-page="review" aria-current="page">Review a PR</button>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand"><img class="brand-mark" src="/magoo-logo.png" alt="" width="32" height="32"><strong>Magoo PR</strong></div>
+      <span id="project" class="repo-context"></span>
+      <button id="new-tab" type="button">+ New review</button>
+      <p class="side-label">Reviews</p>
+      <div id="review-tabs" role="tablist" aria-label="Reviews"></div>
+      <nav id="app-nav" aria-label="Workspace">
         <button type="button" data-page="runs">Runs</button>
         <button type="button" data-page="recipes">Recipes</button>
+        <button type="button" data-page="lenses">Lenses</button>
       </nav>
     </aside>
-    <main id="main" hidden>
-      <div class="review-tab-bar">
-        <div id="review-tabs" role="tablist" aria-label="Review tabs"></div>
-        <button id="new-tab" type="button">+ New review</button>
+    <div class="content">
+    <div id="review-workspace" class="workspace">
+      <div id="context-rail" class="page-toolbar">
+        <div class="context-identity">
+          <h1 id="rail-title">Review a pull request</h1>
+          <p id="rail-status" class="muted"></p>
+          <p id="rail-recipe" class="muted"></p>
+          <p id="rail-moved" class="rail-moved" hidden></p>
+        </div>
+        <div id="rail-actions" class="actions">
+          <button id="stop" type="button" hidden>Stop review</button>
+          <button id="report-post" class="primary" type="button" hidden>Post to GitHub</button>
+          <button id="report-resume" class="primary" type="button" hidden>Resume review</button>
+          <button id="report-follow-up" type="button" hidden>Follow-up review</button>
+          <button id="rail-findings" type="button" hidden>Findings</button>
+          <button id="report-popout" type="button" hidden>Open in new tab</button>
+        </div>
       </div>
-      <section id="review">
-        <div id="review-panel" role="tabpanel">
-          <div class="page-heading"><h1>Review a pull request</h1></div>
-          <section id="job" class="panel job-panel" hidden aria-labelledby="job-status">
-            <div class="section-heading">
-              <div>
-                <h2 id="job-status" aria-live="polite"></h2>
-                <p id="job-context" class="muted"></p>
-              </div>
-              <button id="stop" type="button" hidden>Stop review</button>
-            </div>
-            <p id="progress"></p>
-            <details id="plan-details" hidden>
-              <summary>Review plan</summary>
-              <pre id="plan" tabindex="0"></pre>
-            </details>
-            <div id="job-actions" class="actions"></div>
-          </section>
-          <form id="launch" class="panel">
-            <div class="launch-fields">
-              <label>Pull request
-                <input name="target" placeholder="GitHub PR URL or number"
-                       required maxlength="512" autocomplete="off">
-              </label>
-              <div class="field">
-                <label for="review-recipe">Recipe</label>
-                <select id="review-recipe" name="recipe"></select>
-              </div>
-            </div>
-            <input type="hidden" name="prior">
-            <div id="prior-note" class="prior-note" hidden>
-              <p id="prior-text"></p>
-              <button id="clear-prior" type="button">Remove</button>
-            </div>
-            <details id="customize">
-              <summary>Customize tool, model, and effort</summary>
-              <div class="fields">
-                <div class="field">
-                  <label for="tool">AI tool</label><select id="tool" name="tool"></select>
+      <div id="rail-sections" role="tablist" aria-label="Report sections" hidden></div>
+      <div class="work">
+        <section id="review">
+          <div id="review-panel" role="tabpanel">
+            <ol id="stages" hidden></ol>
+            <section id="job" class="panel job-panel" hidden aria-labelledby="job-status">
+              <div class="section-heading">
+                <div>
+                  <h2 id="job-status" aria-live="polite"></h2>
+                  <p id="job-context" class="muted"></p>
                 </div>
-                <label id="model-field" hidden>Model
-                  <input id="model" name="model" list="models" placeholder="Recipe default"
-                         maxlength="256" autocomplete="off">
-                  <datalist id="models"></datalist>
+              </div>
+              <p id="progress"></p>
+              <div id="job-actions" class="actions"></div>
+            </section>
+            <form id="launch" class="panel">
+              <div class="launch-fields">
+                <label>Pull request
+                  <input name="target" placeholder="GitHub PR URL or number"
+                         required maxlength="512" autocomplete="off">
                 </label>
-                <div class="field" id="effort-field" hidden>
-                  <label for="effort">Effort</label><select id="effort" name="effort"></select>
+                <div class="field">
+                  <label for="review-recipe">Recipe</label>
+                  <select id="review-recipe" name="recipe"></select>
                 </div>
               </div>
+              <input type="hidden" name="prior">
+              <div id="prior-note" class="prior-note" hidden>
+                <p id="prior-text"></p>
+                <button id="clear-prior" type="button">Remove</button>
+              </div>
+              <div id="brief" hidden>
+                <h2>Seats</h2>
+                <ul id="seat-list"></ul>
+                <div id="brief-access"></div>
+                <div id="brief-capacity"></div>
+              </div>
+              <details id="customize">
+                <summary>Customize tool, model, and effort</summary>
+                <div class="fields">
+                  <div class="field">
+                    <label for="tool">AI tool</label><select id="tool" name="tool"></select>
+                  </div>
+                  <label id="model-field" hidden>Model
+                    <input id="model" name="model" list="models" placeholder="Recipe default"
+                           maxlength="256" autocomplete="off">
+                    <datalist id="models"></datalist>
+                  </label>
+                  <div class="field" id="effort-field" hidden>
+                    <label for="effort">Effort</label><select id="effort" name="effort"></select>
+                  </div>
+                </div>
+              </details>
+              <details id="plan-details" hidden>
+                <summary>Review plan</summary>
+                <pre id="plan" tabindex="0"></pre>
+              </details>
+              <div class="actions panel-actions">
+                <button id="preview" class="primary">Preview plan</button>
+                <button id="start" type="button" disabled>Start review</button>
+              </div>
+            </form>
+          </div>
+        </section>
+        <section id="report" hidden>
+          <div id="report-host"></div>
+        </section>
+        <section id="comments" hidden>
+          <div class="section-heading page-heading">
+            <div><h1>Post to GitHub</h1><p id="comment-target" class="muted"></p></div>
+            <div class="actions">
+              <a id="comment-pr" class="button-link" target="_blank" rel="noopener noreferrer" hidden>Open pull request ↗</a>
+              <button id="comment-report" type="button">Read report</button>
+            </div>
+          </div>
+          <p id="delivery-status" class="delivery-status" role="status" hidden></p>
+          <div id="pr-moved" class="delivery-status moved-banner" data-state="warning" role="status" hidden>
+            <p id="pr-moved-text"></p>
+            <button id="pr-moved-follow-up" class="primary" type="button">Follow-up review</button>
+          </div>
+          <p id="comment-error" class="inline-error" role="alert" hidden></p>
+          <form id="comment-form" class="panel">
+            <div class="field">
+              <label for="review-event">GitHub review action</label>
+              <select id="review-event">
+                <option value="COMMENT">Comment (default)</option>
+                <option value="APPROVE">Approve</option>
+                <option value="REQUEST_CHANGES">Request changes</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="review-body">Main review comment (optional)</label>
+              <textarea id="review-body" rows="3" spellcheck="false"
+                        placeholder="Write a review comment in Markdown"></textarea>
+            </div>
+            <div id="summary-field" class="summary-field" hidden>
+              <label class="keep"><input id="include-summary" type="checkbox" checked>
+                Include Magoo's review summary</label>
+              <details id="summary-preview">
+                <summary>Preview summary</summary>
+                <div id="summary-html"></div>
+              </details>
+            </div>
+            <details id="comment-drafts" open>
+              <summary>Draft comments</summary>
+              <div id="comment-batch-options" class="actions" hidden>
+                <label class="keep"><input id="include-p2" type="checkbox"> Include P2 findings in batch</label>
+              </div>
+              <div id="comment-list"></div>
             </details>
+            <p id="comment-count" class="muted"></p>
             <div class="actions panel-actions">
-              <button id="preview" class="primary">Preview plan</button>
-              <button id="start" type="button" disabled>Start review</button>
+              <button id="copy-batch" type="button">Copy kept comments</button>
+              <button id="preview-post" class="primary">Preview GitHub review</button>
             </div>
           </form>
+        </section>
+      </div>
+    </div>
+    <section id="runs" hidden>
+      <h1>Recent runs</h1>
+      <div id="run-list" class="panel"></div>
+    </section>
+    <section id="recipes" hidden>
+      <h1>Recipes</h1>
+      <div class="panel">
+        <div class="field">
+          <label for="read-recipe">Recipe</label><select id="read-recipe"></select>
         </div>
-      </section>
-      <section id="runs" hidden>
-        <h1>Recent runs</h1>
-        <div id="run-list" class="panel"></div>
-      </section>
-      <section id="recipes" hidden>
-        <h1>Recipes</h1>
-        <div class="panel">
-          <div class="field">
-            <label for="read-recipe">Recipe</label><select id="read-recipe"></select>
+        <div class="actions">
+          <button id="open-recipe" type="button">Read recipe</button>
+          <button id="new-recipe" type="button">Use as template</button>
+        </div>
+      </div>
+      <form id="recipe-editor" class="panel" hidden>
+        <div class="section-heading">
+          <div>
+            <h2 id="recipe-heading"></h2>
+            <p id="recipe-source" class="muted"></p>
           </div>
-          <div class="actions">
-            <button id="open-recipe" type="button">Read recipe</button>
-            <button id="new-recipe" type="button">Use as template</button>
+          <div class="recipe-modes" role="tablist" aria-label="Recipe editor">
+            <button id="recipe-mode-form" type="button" role="tab" aria-selected="true">Form</button>
+            <button id="recipe-mode-yaml" type="button" role="tab" aria-selected="false">YAML</button>
           </div>
         </div>
-        <form id="recipe-editor" class="panel" hidden>
-          <h2 id="recipe-heading"></h2>
-          <p id="recipe-source" class="muted"></p>
-          <label id="recipe-name-field">Draft name
-            <input id="recipe-name" maxlength="32" pattern="[a-z0-9][a-z0-9_\-]{0,31}" required>
+        <p id="recipe-editor-help" class="hint"></p>
+        <label id="recipe-name-field">Draft name
+          <input id="recipe-name" maxlength="32" pattern="[a-z0-9][a-z0-9_\-]{0,31}"
+                 placeholder="lowercase-name" required autocomplete="off" spellcheck="false">
+        </label>
+        <p id="recipe-form-error" class="inline-error" hidden></p>
+        <div id="recipe-form">
+          <label>Description
+            <input id="recipe-description" maxlength="240" placeholder="What this recipe is for" autocomplete="off">
           </label>
-          <label>Recipe YAML
-            <textarea id="recipe-yaml" rows="17" spellcheck="false"></textarea>
-          </label>
-          <div class="actions">
-            <button id="save-recipe" class="primary">Save project draft</button>
-            <button id="use-recipe" type="button" hidden>Use in review</button>
-          </div>
-        </form>
-      </section>
-      <section id="report" hidden>
-        <div class="section-heading page-heading">
-          <div><h1>Review report</h1><p id="report-run" class="muted"></p></div>
-          <div class="actions">
-            <button id="report-popout" type="button">Open in new tab</button>
-            <button id="report-resume" class="primary" type="button" hidden>Resume review</button>
-            <button id="report-follow-up" type="button" hidden>Follow-up review</button>
-            <button id="report-post" class="primary" type="button" hidden>Post to GitHub</button>
-          </div>
-        </div>
-        <iframe id="report-frame" title="Magoo review report" sandbox="allow-scripts"
-                allow="clipboard-write *"></iframe>
-      </section>
-      <section id="comments" hidden>
-        <div class="section-heading page-heading">
-          <div><h1>Post to GitHub</h1><p id="comment-target" class="muted"></p></div>
-          <div class="actions">
-            <a id="comment-pr" class="button-link" target="_blank" rel="noopener noreferrer" hidden>Open pull request ↗</a>
-            <button id="comment-report" type="button">Read report</button>
-          </div>
-        </div>
-        <p id="delivery-status" class="delivery-status" role="status" hidden></p>
-        <div id="pr-moved" class="delivery-status moved-banner" data-state="warning" role="status" hidden>
-          <p id="pr-moved-text"></p>
-          <button id="pr-moved-follow-up" class="primary" type="button">Follow-up review</button>
-        </div>
-        <p id="comment-error" class="inline-error" role="alert" hidden></p>
-        <form id="comment-form" class="panel">
-          <div class="field">
-            <label for="review-event">GitHub review action</label>
-            <select id="review-event">
-              <option value="COMMENT">Comment (default)</option>
-              <option value="APPROVE">Approve</option>
-              <option value="REQUEST_CHANGES">Request changes</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="review-body">Main review comment (optional)</label>
-            <textarea id="review-body" rows="3" spellcheck="false"
-                      placeholder="Write a review comment in Markdown"></textarea>
-          </div>
-          <div id="summary-field" class="summary-field" hidden>
-            <label class="keep"><input id="include-summary" type="checkbox" checked>
-              Include Magoo's review summary</label>
-            <details id="summary-preview">
-              <summary>Preview summary</summary>
-              <div id="summary-html"></div>
-            </details>
-          </div>
-          <details id="comment-drafts" open>
-            <summary>Draft comments</summary>
-            <div id="comment-batch-options" class="actions" hidden>
-              <label class="keep"><input id="include-p2" type="checkbox"> Include P2 findings in batch</label>
+          <section class="recipe-block">
+            <h3>Blind baseline</h3>
+            <label class="check">
+              <input id="baseline-on" type="checkbox" checked>
+              Start with a blind pass, before the other reviewers
+            </label>
+            <div id="baseline-seat"></div>
+          </section>
+          <section class="recipe-block">
+            <h3>Reviewers</h3>
+            <p class="hint">These run at the same time. Give one seat all nine lenses, or split the built-in lenses across seats. Check a project lens to add it. All nine does not include those. Create project lenses on the Lenses page.</p>
+            <div id="reviewer-seats"></div>
+            <p id="lens-coverage" class="hint"></p>
+            <button id="add-reviewer" type="button">Add a reviewer</button>
+          </section>
+          <section class="recipe-block">
+            <h3>Challenge</h3>
+            <p class="hint">A fresh pass tries to knock down the findings before they are reported.</p>
+            <label>How hard it pushes back
+              <select id="challenger-rigor">
+                <option value="standard">Standard</option>
+                <option value="strict">Strict — drop findings it cannot defend</option>
+              </select>
+            </label>
+            <div id="challenger-seat"></div>
+            <label class="check">
+              <input id="synth-same" type="checkbox" checked>
+              Use this same model to reconcile and classify
+            </label>
+            <div id="synth-seat" hidden></div>
+            <label class="check">
+              <input id="final-same" type="checkbox" checked>
+              Use this same model for the final check
+            </label>
+            <div id="final-seat" hidden></div>
+          </section>
+          <section class="recipe-block">
+            <h3>What to report</h3>
+            <div class="fields">
+              <label>Include findings up to
+                <select id="recipe-priority">
+                  <option value="P0">P0 — critical only</option>
+                  <option value="P1">P1 — critical and blocking</option>
+                  <option value="P2">P2 — through normal fixes</option>
+                  <option value="P3">P3 — include notes</option>
+                </select>
+              </label>
+              <label>Minimum confidence
+                <input id="recipe-confidence" type="number" min="0" max="100" step="1" value="70">
+              </label>
+              <label>Finding limit
+                <input id="recipe-max-findings" type="number" min="0" step="1" value="0">
+              </label>
+              <label>Writing
+                <select id="recipe-verbosity">
+                  <option value="concise">Concise</option>
+                  <option value="standard">Standard</option>
+                  <option value="detailed">Detailed</option>
+                </select>
+              </label>
             </div>
-            <div id="comment-list"></div>
+            <p class="hint">A finding limit of 0 means no limit. Confidence is 0–100.</p>
+            <div class="fields">
+              <label>Time limit per turn
+                <input id="recipe-timeout-amount" type="number" min="1" step="1" value="15">
+              </label>
+              <label>Unit
+                <select id="recipe-timeout-unit">
+                  <option value="s">seconds</option>
+                  <option value="m">minutes</option>
+                  <option value="h">hours</option>
+                </select>
+              </label>
+            </div>
+          </section>
+          <details id="recipe-limits">
+            <summary>Companies, comments, and baseline rules</summary>
+            <div class="recipe-limits">
+              <div class="recipe-choice">
+                <label class="check"><input id="provider-any" type="radio" name="provider-mode" value="any" checked> Any company</label>
+                <label class="check"><input id="provider-only" type="radio" name="provider-mode" value="only"> Only these companies</label>
+              </div>
+              <div id="provider-list" class="lens-grid" hidden></div>
+              <label>Review comments to post, at most
+                <input id="recipe-comments" type="number" min="1" step="1" value="10">
+              </label>
+              <label class="check">
+                <input id="baseline-isolation" type="checkbox">
+                Require the baseline to run in isolation
+              </label>
+              <label class="check">
+                <input id="combine-challenge" type="checkbox">
+                Combine the challenge and the classification, with no separate reconcile step
+              </label>
+              <p class="hint">Combining those steps is only available when the blind baseline is off.</p>
+            </div>
           </details>
-          <p id="comment-count" class="muted"></p>
-          <div class="actions panel-actions">
-            <button id="copy-batch" type="button">Copy kept comments</button>
-            <button id="preview-post" class="primary">Preview GitHub review</button>
-          </div>
-        </form>
-      </section>
-    </main>
+        </div>
+        <label id="recipe-yaml-field" hidden>Recipe YAML
+          <textarea id="recipe-yaml" rows="22" spellcheck="false"></textarea>
+        </label>
+        <div class="actions">
+          <button id="save-recipe" class="primary">Save project draft</button>
+          <button id="use-recipe" type="button" hidden>Use in review</button>
+        </div>
+      </form>
+    </section>
+    <section id="lenses" hidden>
+      <h1>Lenses</h1>
+      <p class="hint">Checklists shared by every recipe in this project. The nine built-in lenses stay as they are. Use one as a template to start your own, then assign it on a reviewer seat.</p>
+      <p id="lens-library-error" class="inline-error" hidden></p>
+      <div class="panel">
+        <div class="field">
+          <label for="lens-pick">Lens</label>
+          <select id="lens-pick"></select>
+        </div>
+        <div class="actions">
+          <button id="open-lens" type="button">Open</button>
+          <button id="template-lens" type="button">Use as template</button>
+          <button id="new-lens" type="button">Add a lens</button>
+        </div>
+      </div>
+      <form id="lens-editor" class="panel" hidden>
+        <div>
+          <h2 id="lens-editor-title"></h2>
+          <p id="lens-source" class="muted"></p>
+        </div>
+        <p id="lens-error" class="inline-error" hidden></p>
+        <label>Name
+          <input id="lens-id" maxlength="32" placeholder="billing" autocomplete="off" spellcheck="false">
+        </label>
+        <label>Heading
+          <input id="lens-title" maxlength="80" placeholder="Billing" autocomplete="off">
+        </label>
+        <label>Checklist
+          <textarea id="lens-checklist" rows="8" maxlength="4000" spellcheck="false"
+                    placeholder="What this lens tells the reviewer to check"></textarea>
+        </label>
+        <div class="actions">
+          <button id="save-lens" class="primary">Save lens</button>
+          <button id="delete-lens" type="button">Delete</button>
+        </div>
+      </form>
+    </section>
     <p id="startup" role="status">Connecting to Magoo…</p>
+    </div>
   </div>
-  <p id="notice" role="status" hidden></p>
+  <p id="notice" role="status" hidden><span id="notice-text"></span> <button id="notice-close" type="button">Close</button></p>
   <dialog id="confirm-post" aria-labelledby="confirm-title">
     <h2 id="confirm-title">Confirm GitHub review</h2>
     <a id="confirm-pr" target="_blank" rel="noopener noreferrer" hidden></a>

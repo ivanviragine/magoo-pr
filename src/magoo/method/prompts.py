@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -192,6 +192,8 @@ def reviewer_prompt(
     omissions: Sequence[tuple[str, str]],
     release_context: str | None,
     search_commands: bool = False,
+    lens_instructions: Mapping[str, str] | None = None,
+    lens_catalog: Mapping[str, tuple[str, str]] | None = None,
     files: tuple[Sequence[str], int] | None = None,
     ci_block: str = "",
 ) -> str:
@@ -291,7 +293,7 @@ You are reviewer `{seat_id}` executing **Phases 2-4 (Comprehension, Deep Review 
 Even if a lens does not apply, include an entry with `"notes": "N/A — <reason>"`.
 Do NOT skip any assigned lens.
 
-{render_lenses(lenses, weighted=weighted)}
+{render_lenses(lenses, weighted=weighted, instructions=lens_instructions, catalog=lens_catalog)}
 
 ## Key discipline
 - **The diff hides context.** Read whole functions, callers, and callees.
