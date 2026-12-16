@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.21.3](https://github.com/ivanviragine/magoo-pr/compare/v0.21.2...v0.21.3) (2026-12-16)
+
+
+### Bug Fixes
+
+* keep speculative review findings from blocking ([#103](https://github.com/ivanviragine/magoo-pr/issues/103)) ([7730f2c](https://github.com/ivanviragine/magoo-pr/commit/7730f2cfd565b29a9503b253a5c6f0d7e9fd9bb7))
+
 ## [0.21.2](https://github.com/ivanviragine/magoo-pr/compare/v0.21.1...v0.21.2) (2026-12-16)
 
 
