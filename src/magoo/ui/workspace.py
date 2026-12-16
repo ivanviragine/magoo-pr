@@ -21,7 +21,7 @@ from magoo.recipes import form as recipe_form
 from magoo.recipes import loader
 from magoo.recipes.models import ResolvedRunConfig
 from magoo.report import post, summary, walk
-from magoo.report.browser import pr_url, render_html
+from magoo.report.browser import pr_url, render_html, review_gate_heading
 from magoo.report.markdown import render_markdown
 from magoo.targets import pr
 from magoo.targets.base import PullRequestIdentity, ReviewTarget
@@ -405,7 +405,6 @@ class Workspace:
             with contextlib.suppress(store.StoreError, ValueError):
                 run = self._run(run_id)
                 state = store.listed_run_state(run)
-                facts = self._run_facts(run)
                 latest.append(
                     {
                         "id": run_id,
@@ -415,14 +414,15 @@ class Workspace:
                         "ended": state.get("ended"),
                         "resume_command": state.get("resume_command"),
                         "resumable": self._resume_plan(run, state) is not None,
-                        "delivery": facts["delivery"],
-                        "counts": facts["counts"],
+                        **self._run_facts(run, state=state),
                         "follow_up": self._follow_up_identity(run) is not None,
                     }
                 )
         return latest
 
-    def _run_facts(self, run: store.RunFolder) -> dict[str, Any]:
+    def _run_facts(
+        self, run: store.RunFolder, *, state: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
         def stamp(path: Path) -> int:
             try:
                 return path.stat().st_mtime_ns
@@ -439,7 +439,17 @@ class Workspace:
         cached = self._facts_cache.get(run.id)
         if cached is not None and cached[0] == key:
             return cached[1]
-        facts = {"delivery": _delivery_view(run), "counts": _counts_view(run)}
+        state = run.read_state() if state is None else state
+        gate_heading = review_gate_heading(state)
+        if gate_heading:
+            with contextlib.suppress(store.StoreError, ValueError):
+                receipts = RunReceipts.model_validate(store.read_json(run.receipts))
+                gate_heading = review_gate_heading(state, receipts)
+        facts = {
+            "delivery": _delivery_view(run),
+            "counts": _counts_view(run),
+            "gate_heading": gate_heading,
+        }
         self._facts_cache[run.id] = (key, facts)
         return facts
 
@@ -452,9 +462,7 @@ class Workspace:
             run = self._run(run_id)
         except (store.StoreError, ValueError):
             return
-        facts = self._run_facts(run)
-        payload["delivery"] = facts["delivery"]
-        payload["counts"] = facts["counts"]
+        payload.update(self._run_facts(run))
         if status in _TERMINAL:
             payload["follow_up"] = self._follow_up_identity(run) is not None
             payload["resumable"] = self._resume_plan(run) is not None

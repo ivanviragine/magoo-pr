@@ -1205,13 +1205,20 @@ def test_final_challenge_reviews_baseline_promotions_and_gates_publication(
     assert calls == (2 if verdict == "missing" else 1)
     assert result.exit_code == EXIT_GATE_FAILED
     assert not result.trustworthy
+    assert not result.receipts.overall_passed
     assert not run.findings_json.exists()
     assert not run.report_html.exists()
     assert not run.comments_draft_md.exists()
     with pytest.raises(FindingError, match="passing receipts"):
         load_completed_outcome(run)
     if verdict == "unconfirmed":
+        assert receipt.review_complete
+        assert [(b.id, b.priority, b.evidence_failed) for b in receipt.blockers] == [
+            ("F1", "P1", False)
+        ]
         assert "Unresolved blocking findings: F1 (P1)" in result.receipts.reasons[-1]
+    else:
+        assert not receipt.review_complete and not receipt.blockers
 
     def ask_on_resume(request: AskRequest, **_kwargs: object) -> AskResult:
         assert "Final Challenge (Phase 9)" in request.prompt
@@ -1628,6 +1635,8 @@ def test_phase9_verifies_outside_diff_evidence_for_blocking_findings(
     assert res_missing.exit_code == EXIT_GATE_FAILED
     assert res_missing.receipts.final_challenge is not None
     assert res_missing.receipts.final_challenge.verdicts[0].verdict == "unconfirmed"
+    assert not res_missing.receipts.final_challenge.review_complete
+    assert res_missing.receipts.final_challenge.blockers[0].evidence_failed
     assert "Evidence verification failed" in (res_missing.receipts.final_challenge.error or "")
     assert len(missing_prompts) == ATTEMPTS_PER_TURN
     assert "F1 code_evidence: no code_evidence references were provided" in missing_prompts[1]

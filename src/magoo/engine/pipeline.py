@@ -1440,6 +1440,9 @@ def _run_final_challenge(
     parsed: FinalChallengeOutput | None = (
         turn.parsed if turn.turn_id is not None else rejected_output
     )
+    receipt.review_complete = (
+        turn.turn_id is not None and parsed is not None and parsed.review_complete
+    )
     if parsed is None:
         return None
 
@@ -1475,13 +1478,21 @@ def _run_final_challenge(
     blocking_priorities.update(
         (finding_id, failure.priority) for finding_id, failure in evidence_failures.items()
     )
-    blockers = [
-        f"{verdict.id} ({blocking_priorities[verdict.id]}): {verdict.evidence}"
+    receipt.blockers = [
+        rc.FinalChallengeBlocker(
+            id=verdict.id,
+            priority=blocking_priorities[verdict.id],
+            title=candidates[verdict.id].title,
+            evidence=verdict.evidence,
+            evidence_failed=verdict.id in evidence_failures,
+        )
         for verdict in verified_verdicts
         if verdict.verdict == "unconfirmed" and verdict.id in blocking_priorities
     ]
-    if blockers:
-        receipt.error = "Unresolved blocking findings: " + "; ".join(blockers)
+    if receipt.blockers:
+        receipt.error = rc.UNRESOLVED_BLOCKERS_PREFIX + "; ".join(
+            f"{blocker.id} ({blocker.priority}): {blocker.evidence}" for blocker in receipt.blockers
+        )
         return None
     if turn.turn_id is None:
         return None

@@ -24,6 +24,7 @@ from magoo.method.schemas import (
     ClassifiedFinding,
     FinalChallengeOutput,
     FinalChallengeVerdict,
+    Priority,
     PriorVerdictItem,
     QuickChallengeClassifyOutput,
     ReconcileClassifyOutput,
@@ -36,6 +37,7 @@ if TYPE_CHECKING:
 
 StageStatus = Literal["confirmed", "skipped", "failed", "pending"]
 FirewallStatus = Literal["confirmed", "unverified", "skipped", "failed"]
+UNRESOLVED_BLOCKERS_PREFIX = "Unresolved blocking findings: "
 
 
 class _Model(BaseModel):
@@ -108,10 +110,20 @@ class ReconcilerReceipt(_Model):
     error: str | None = None
 
 
+class FinalChallengeBlocker(_Model):
+    id: str
+    priority: Priority
+    title: str
+    evidence: str
+    evidence_failed: bool
+
+
 class FinalChallengeReceipt(_Model):
     status: StageStatus = "pending"
     input_ids: list[str] = Field(default_factory=list)
     verdicts: list[FinalChallengeVerdict] = Field(default_factory=list)
+    review_complete: bool | None = None
+    blockers: list[FinalChallengeBlocker] = Field(default_factory=list)
     summary: str = ""
     input_sha256: str = ""
     tool: str = ""

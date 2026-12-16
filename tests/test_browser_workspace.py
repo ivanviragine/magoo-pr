@@ -446,6 +446,10 @@ def test_browser_report_distinguishes_incomplete_and_unverified_runs(server: Rev
     assert "The reviewer tool exited early." in failed
     assert gate_reason in failed
 
+    run.update_state(exit_code=4)
+    assert "<h1>Review gate failed</h1>" in inspect()
+    assert _request(server, "/api/status")[1]["runs"][0]["gate_heading"] == "Review gate failed"
+
     run.update_state(status="done", reason=None)
     unverified = inspect()
     assert "<h1>Review could not be verified</h1>" in unverified
@@ -456,6 +460,87 @@ def test_browser_report_distinguishes_incomplete_and_unverified_runs(server: Rev
     assert "Stage receipts could not be read (<code>receipts.json</code>)" in inspect()
     run.receipts.unlink()
     assert "Stage receipts have not been saved (<code>receipts.json</code>)" in inspect()
+
+
+@pytest.mark.parametrize(
+    ("outcome", "heading", "evidence"),
+    [
+        (
+            "unconfirmed",
+            "Review finished · posting blocked",
+            "Could not establish the &lt;caller&gt;.",
+        ),
+        (
+            "bad evidence",
+            "Final challenge evidence could not be verified",
+            "Evidence verification failed",
+        ),
+        (
+            "incomplete",
+            "Final challenge left blocking findings unconfirmed",
+            "Could not establish the &lt;caller&gt;.",
+        ),
+    ],
+)
+def test_browser_surfaces_final_challenge_blockers(
+    server: ReviewServer,
+    monkeypatch: pytest.MonkeyPatch,
+    outcome: str,
+    heading: str,
+    evidence: str,
+) -> None:
+    def ask(request: AskRequest, **kwargs: Any) -> AskResult:
+        if "Final Challenge (Phase 9)" not in request.prompt:
+            return _ask(request, **kwargs)
+        payload = _final_challenge_payload(request.prompt)
+        verdict = payload["verdicts"][0]
+        if outcome == "bad evidence":
+            verdict["depends_on_outside_diff"] = True
+        else:
+            verdict.update(
+                verdict="unconfirmed", priority=None, evidence="Could not establish the <caller>."
+            )
+            payload["review_complete"] = outcome != "incomplete"
+        return _ok_result(request, payload)
+
+    monkeypatch.setattr(pipeline, "execute_run", partial(pipeline.execute_run, ask=ask))
+    assert _request(server, "/api/preview", {"tab": 1, "target": "123", "tool": "claude"})[0] == 202
+    _wait_for_worker(server)
+    job = server.workspace.review_tabs()[0]
+    assert _request(server, "/api/start", {"tab": 1, "preview": job["preview"]})[0] == 202
+    _wait_for_worker(server)
+
+    status = _request(server, "/api/status")[1]
+    job = status["tabs"][0]
+    assert job["status"] == "failed" and job["exit_code"] == 4 and job["resumable"]
+    assert job["gate_heading"] == status["runs"][0]["gate_heading"] == heading
+    run_id = job["run"]
+    opened = _request(server, "/api/open-report", {"run": run_id, "embedded": True})[1]
+    report = _request(server, opened["url"], token=False)[1]
+    overview = report.split("<div class='overview'>", 1)[1].split("</div>", 1)[0]
+    assert f"<h1>{heading}</h1>" in overview
+    assert "F1 (P1) · Division by zero in div()" in overview
+    assert evidence in overview
+    assert "href='#artifact-final-challenge'" in overview
+    assert " data-posting-available>" not in report
+    assert "id='draft-comments'" not in report
+    status_code, fragment = _request(server, f"/api/report-fragment?run={run_id}")
+    assert status_code == 200 and overview in fragment
+    assert " data-posting-available>" not in fragment
+    assert _request(server, f"/api/drafts?run={run_id}")[0] == 400
+    assert (
+        _request(server, "/api/preview-post", {"run": run_id, "bodies": {"F1": "Draft"}})[0] == 400
+    )
+
+    if outcome == "unconfirmed":
+        run = store.find_run(server.workspace.root, run_id)
+        receipts = store.read_json(run.receipts)
+        receipts["final_challenge"].pop("review_complete")
+        receipts["final_challenge"].pop("blockers")
+        store.write_json(run.receipts, receipts)
+        saved_heading = "Final challenge left blocking findings unconfirmed"
+        assert _request(server, "/api/status")[1]["runs"][0]["gate_heading"] == saved_heading
+        assert f"<h1>{saved_heading}</h1>" in _request(server, opened["url"], token=False)[1]
 
 
 def test_browser_resumes_an_incomplete_run_from_its_completed_stages(

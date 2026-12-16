@@ -236,7 +236,9 @@ function tabLabel(job) {
 
 function renderTabs() {
   const jobs = [...tabStates.values()].map(state => state.job);
-  const key = JSON.stringify([activeTab, jobs.map(job => [job.tab, tabLabel(job), job.status, job.delivery?.state || ""])]);
+  const key = JSON.stringify([activeTab, jobs.map(job => [
+    job.tab, tabLabel(job), job.status, job.gate_heading, job.delivery?.state,
+  ])]);
   if (key === tabKey) return;
   tabKey = key;
   const focused = document.activeElement?.id;
@@ -246,7 +248,7 @@ function renderTabs() {
   for (const job of jobs) {
     const selected = job.tab === activeTab;
     const label = tabLabel(job);
-    const status = tabBadges[job.status] || "";
+    const status = job.gate_heading ? "Gate failed" : (tabBadges[job.status] || "");
     const wrapper = document.createElement("div");
     wrapper.className = "review-tab";
     wrapper.setAttribute("role", "presentation");
@@ -496,7 +498,7 @@ function renderToolbar(surface) {
     $("rail-recipe").textContent = "";
   } else if (reading && runId) {
     const status = facts.status || job.status;
-    const stateLabel = status === "done" ? "Complete" : (statuses[status] || "");
+    const stateLabel = facts.gate_heading || (status === "done" ? "Complete" : (statuses[status] || ""));
     $("rail-title").textContent = target || ("Run " + runId);
     $("rail-status").textContent = ["Run " + runId, stateLabel, deliveryText(facts.delivery)]
       .filter(Boolean).join(" · ");
@@ -504,6 +506,7 @@ function renderToolbar(surface) {
     $("rail-recipe").textContent = [recipe ? "Recipe " + recipe : "", facts.counts?.headline || ""]
       .filter(Boolean).join(" · ");
     $("report-resume").hidden = !facts.resumable;
+    $("report-resume").classList.toggle("primary", !facts.gate_heading);
     $("report-follow-up").hidden = !facts.follow_up;
   } else {
     $("rail-title").textContent = target || "Review a pull request";
@@ -590,7 +593,7 @@ function renderActive() {
   $("start").classList.toggle("primary", !$("start").disabled);
   $("stop").hidden = !["running", "starting"].includes(job.status);
   $("stop").disabled = Boolean(request);
-  const label = statuses[job.status] || job.status;
+  const label = job.gate_heading || statuses[job.status] || job.status;
   if ($("job-status").textContent !== label) $("job-status").textContent = label;
   const progress = dirty && job.status === "ready"
     ? "Settings changed. Preview the new plan."
@@ -893,15 +896,16 @@ $("report-host").addEventListener("magoo-preview-finding", async event => {
 function runActions(run, resume = () => resumeRun(run.id)) {
   const completed = run.status === "done";
   const allowPost = completed && run.target.startsWith("pr:");
+  const gateFailed = Boolean(run.gate_heading);
   const buttons = [makeButton(completed ? "Read report" : "Inspect run",
-    () => readReport(run.id), completed && !allowPost)];
+    () => readReport(run.id), gateFailed || (completed && !allowPost))];
   if (allowPost) {
     buttons.push(makeButton("Post to GitHub", () => openComments(run.id), true));
     const followUpButton = makeButton("Follow-up review", () => followUp(run.id));
     followUpButton.title = "Review the PR's current head and check whether these findings still apply.";
     buttons.push(followUpButton);
   }
-  if (run.resumable) buttons.push(makeButton("Resume review", resume, true));
+  if (run.resumable) buttons.push(makeButton("Resume review", resume, !gateFailed));
   return buttons;
 }
 
@@ -921,7 +925,7 @@ function showRuns(runs) {
     heading.textContent = `Run ${run.id} · ${run.target || "Target unavailable"}`;
     const detail = document.createElement("p");
     detail.className = "muted";
-    const stateLabel = run.status === "done" ? "Complete" : (statuses[run.status] || run.status);
+    const stateLabel = run.gate_heading || (run.status === "done" ? "Complete" : (statuses[run.status] || run.status));
     detail.textContent = [run.recipe, stateLabel, deliveryText(run.delivery)].filter(Boolean).join(" · ");
     if (run.resume_command && !run.resumable) {
       const command = document.createElement("code");

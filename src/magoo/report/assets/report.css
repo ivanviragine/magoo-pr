@@ -123,6 +123,9 @@ main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.5rem; min-wi
 .gate { display: inline-block; border-radius: 4px; padding: .15rem .5rem; }
 .gate { background: var(--green-bg); color: var(--green); font-size: .84rem; font-weight: 650; }
 .incomplete { color: var(--red); }
+.blocking-findings { padding-inline-start: 1.25rem; }
+.blocking-findings li + li { margin-top: .65rem; }
+.blocking-findings p { margin-top: .15rem; overflow-wrap: anywhere; }
 #filters { margin: 1.1rem 0 .8rem; }
 .views, .item-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; }
 .item-actions { justify-content: space-between; }
