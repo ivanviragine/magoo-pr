@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.21.2](https://github.com/ivanviragine/magoo-pr/compare/v0.21.1...v0.21.2) (2026-12-16)
+
+
+### Bug Fixes
+
+* validate cross-repository review evidence ([#101](https://github.com/ivanviragine/magoo-pr/issues/101)) ([9a2346a](https://github.com/ivanviragine/magoo-pr/commit/9a2346aa28e4514cbe385f534808ce3e3d6aab60))
+
 ## [0.21.1](https://github.com/ivanviragine/magoo-pr/compare/v0.21.0...v0.21.1) (2026-12-16)
 
 
