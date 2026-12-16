@@ -182,7 +182,8 @@ function tabLabel(job) {
 
 function renderTabs() {
   const jobs = [...tabStates.values()].map(state => state.job);
-  const key = JSON.stringify([activeTab, jobs.map(job => [job.tab, tabLabel(job), job.status])]);
+  const key = JSON.stringify([activeTab, jobs.map(job => [job.tab, tabLabel(job), job.status,
+    job.gate_heading])]);
   if (key === tabKey) return;
   tabKey = key;
   const focused = document.activeElement?.id;
@@ -192,7 +193,7 @@ function renderTabs() {
   for (const job of jobs) {
     const selected = job.tab === activeTab;
     const label = tabLabel(job);
-    const status = tabBadges[job.status] || "";
+    const status = job.gate_heading ? "Gate failed" : (tabBadges[job.status] || "");
     const wrapper = document.createElement("div");
     wrapper.className = "review-tab";
     wrapper.setAttribute("role", "presentation");
@@ -249,7 +250,7 @@ function renderActive() {
   $("start").classList.toggle("primary", !$("start").disabled);
   $("stop").hidden = !["running", "starting"].includes(job.status);
   $("stop").disabled = Boolean(request);
-  const label = statuses[job.status] || job.status;
+  const label = job.gate_heading || statuses[job.status] || job.status;
   if ($("job-status").textContent !== label) $("job-status").textContent = label;
   const progress = dirty && job.status === "ready"
     ? "Settings changed. Preview the new plan."
@@ -258,7 +259,7 @@ function renderActive() {
   $("progress").hidden = !progress;
   $("plan").textContent = job.plan || "";
   $("plan-details").hidden = !job.plan || busyStatuses.has(job.status);
-  const key = JSON.stringify([activeTab, job.status, job.run, job.resumable]);
+  const key = JSON.stringify([activeTab, job.status, job.run, job.resumable, job.gate_heading]);
   if (key !== jobKey) {
     jobKey = key;
     $("plan-details").open = ["ready", "refused"].includes(job.status);
@@ -266,7 +267,7 @@ function renderActive() {
     $("job-actions").hidden = !(finished && job.run);
     $("job-actions").replaceChildren(...(finished && job.run
       ? runActions(
-        {id: job.run, status: job.status, target: "pr:", resumable: job.resumable},
+        {...job, id: job.run, target: "pr:"},
         () => tabAction("resume", {run: job.run}),
       )
       : []));
@@ -420,7 +421,7 @@ $("start").onclick = () => {
 
 $("stop").onclick = () => tabAction("stop");
 
-async function readReport(id) {
+async function readReport(id, gateFailed = false) {
   const request = ++navigation;
   const {url, resumable, follow_up: followUpAvailable} =
     await api("open-report", {run: id, embedded: true});
@@ -431,6 +432,7 @@ async function readReport(id) {
   $("report-post").hidden = true;
   $("report-post").classList.add("primary");
   $("report-resume").hidden = !resumable;
+  $("report-resume").classList.toggle("primary", !gateFailed);
   $("report-follow-up").hidden = !followUpAvailable;
   $("report-follow-up").classList.remove("primary");
   $("report-frame").src = url;
@@ -537,15 +539,16 @@ window.addEventListener("message", async event => {
 function runActions(run, resume = () => resumeRun(run.id)) {
   const completed = run.status === "done";
   const allowPost = completed && run.target.startsWith("pr:");
+  const gateFailed = Boolean(run.gate_heading);
   const buttons = [makeButton(completed ? "Read report" : "Inspect run",
-    () => readReport(run.id), completed && !allowPost)];
+    () => readReport(run.id, gateFailed), gateFailed || (completed && !allowPost))];
   if (allowPost) {
     buttons.push(makeButton("Post to GitHub", () => openComments(run.id), true));
     const followUpButton = makeButton("Follow-up review", () => followUp(run.id));
     followUpButton.title = "Review the PR's current head and check whether these findings still apply.";
     buttons.push(followUpButton);
   }
-  if (run.resumable) buttons.push(makeButton("Resume review", resume, true));
+  if (run.resumable) buttons.push(makeButton("Resume review", resume, !gateFailed));
   return buttons;
 }
 
@@ -564,7 +567,8 @@ function showRuns(runs) {
     heading.textContent = `Run ${run.id} · ${run.target || "Target unavailable"}`;
     const detail = document.createElement("p");
     detail.className = "muted";
-    detail.textContent = [run.recipe, run.status, run.ended].filter(Boolean).join(" · ");
+    detail.textContent = [run.recipe, run.gate_heading || run.status, run.ended]
+      .filter(Boolean).join(" · ");
     if (run.resume_command && !run.resumable) {
       const command = document.createElement("code");
       command.textContent = run.resume_command;

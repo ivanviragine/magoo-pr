@@ -16,6 +16,7 @@ from typing import Any
 from magoo import store
 from magoo.engine.plan import Plan
 from magoo.engine.receipts import (
+    UNRESOLVED_BLOCKERS_PREFIX,
     BaselineReceipt,
     ChallengerReceipt,
     FinalChallengeReceipt,
@@ -25,6 +26,7 @@ from magoo.engine.receipts import (
 )
 from magoo.findings.evidence import FindingError
 from magoo.findings.models import Finding, RunOutcome, TurnRef
+from magoo.findings.policy import EXIT_GATE_FAILED
 from magoo.method.schemas import FinalChallengeVerdict
 from magoo.report import post, walk
 from magoo.report.diff import DiffIndex
@@ -548,8 +550,37 @@ def _follow_up_summary(outcome: RunOutcome) -> str:
     )
 
 
+def review_gate_heading(state: dict[str, Any], receipts: RunReceipts | None = None) -> str:
+    if state.get("status") != "failed" or state.get("exit_code") != EXIT_GATE_FAILED:
+        return ""
+    final = receipts.final_challenge if receipts else None
+    if final is None or final.status != "failed":
+        return "Review gate failed"
+    older_blockers = final.review_complete is None and (final.error or "").startswith(
+        UNRESOLVED_BLOCKERS_PREFIX
+    )
+    if final.blockers or older_blockers:
+        if any(blocker.evidence_failed for blocker in final.blockers) or (
+            older_blockers
+            and any(
+                "[Evidence verification failed:" in verdict.evidence for verdict in final.verdicts
+            )
+        ):
+            return "Final challenge evidence could not be verified"
+        is_pr = str(state.get("target", "")).startswith("pr:")
+        if final.review_complete and receipts is not None and len(receipts.reasons) == 1:
+            return (
+                "Review finished · posting blocked" if is_pr else "Review finished · gate blocked"
+            )
+        return "Final challenge left blocking findings unconfirmed"
+    return "Review gate failed"
+
+
 def _incomplete_summary(
-    run: store.RunFolder, state: dict[str, Any], verification_error: str
+    run: store.RunFolder,
+    state: dict[str, Any],
+    receipts: RunReceipts | None,
+    verification_error: str,
 ) -> tuple[str, str]:
     status = str(state.get("status", "unknown"))
     heading, detail = _INCOMPLETE_STATUS.get(
@@ -558,7 +589,24 @@ def _incomplete_summary(
     )
     reason = state.get("reason") or detail
     style = "muted" if status in {"starting", "running"} else "incomplete"
-    summary = [f"<p class='{style}'>{_esc(reason)}</p>"]
+    gate_heading = review_gate_heading(state, receipts)
+    final = receipts.final_challenge if gate_heading and receipts else None
+    summary = []
+    if final and final.blockers:
+        summary.append("<ul class='blocking-findings'>")
+        for blocker in final.blockers:
+            label = "" if blocker.evidence_failed else " · Unconfirmed"
+            summary.append(
+                f"<li><strong>{_esc(blocker.id)} ({_esc(blocker.priority)}) · "
+                f"{_esc(blocker.title)}</strong>{label}<p>{_esc(blocker.evidence)}</p></li>"
+            )
+        summary.append("</ul>")
+    if not summary or (receipts is not None and len(receipts.reasons) != 1):
+        summary.append(f"<p class='{style}'>{_esc(reason)}</p>")
+    if final and final.status == "failed" and run.final_challenge_md.is_file():
+        summary.append(
+            "<p><a href='#artifact-final-challenge'>View final challenge evidence</a></p>"
+        )
     if stage := _last_review_stage(run):
         summary.append(f"<p class='muted'>Last recorded stage · {_esc(stage)}</p>")
     command = state.get("resume_command")
@@ -567,7 +615,7 @@ def _incomplete_summary(
             f"<p>Resume with <code>{_esc(command)}</code> "
             f"{_copy('Copy resume command', command)}</p>"
         )
-    return heading, "\n".join(summary)
+    return gate_heading or heading, "\n".join(summary)
 
 
 def render_html(
@@ -611,7 +659,9 @@ def render_html(
     count_labels = " · ".join(f"{n} open {priority}" for priority, n in counts.items() if n)
     diagnostics = ""
     if not trusted:
-        heading, diagnostics = _incomplete_summary(run, run_state or {}, incomplete_reason)
+        heading, diagnostics = _incomplete_summary(
+            run, run_state or {}, receipts, incomplete_reason
+        )
         badge = ""
     elif blocking:
         noun = "finding" if blocking == 1 else "findings"

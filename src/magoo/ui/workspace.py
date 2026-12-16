@@ -20,7 +20,7 @@ from magoo.findings.evidence import FindingError, load_completed_outcome
 from magoo.recipes import loader
 from magoo.recipes.models import ResolvedRunConfig
 from magoo.report import post, summary, walk
-from magoo.report.browser import pr_url, render_html
+from magoo.report.browser import pr_url, render_html, review_gate_heading
 from magoo.report.markdown import render_markdown
 from magoo.targets import pr
 from magoo.targets.base import PullRequestIdentity, ReviewTarget
@@ -177,12 +177,18 @@ class Workspace:
             with contextlib.suppress(store.StoreError, ValueError):
                 run = self._run(run_id)
                 state = store.listed_run_state(run)
+                gate_heading = review_gate_heading(state)
+                if gate_heading:
+                    with contextlib.suppress(store.StoreError, ValueError):
+                        receipts = RunReceipts.model_validate(store.read_json(run.receipts))
+                        gate_heading = review_gate_heading(state, receipts)
                 latest.append(
                     {
                         "id": run_id,
                         "target": state.get("target", ""),
                         "recipe": state.get("recipe", ""),
                         "status": state.get("status", "unknown"),
+                        "gate_heading": gate_heading,
                         "ended": state.get("ended"),
                         "resume_command": state.get("resume_command"),
                         "resumable": self._resume_plan(run, state) is not None,
@@ -503,6 +509,7 @@ class Workspace:
             self._update(
                 tab,
                 status="done" if result.trustworthy else state.get("status", "failed"),
+                gate_heading=review_gate_heading(state, result.receipts),
                 message=state.get("reason") or "",
                 exit_code=result.exit_code,
                 resumable=self.resumable(run.id),
