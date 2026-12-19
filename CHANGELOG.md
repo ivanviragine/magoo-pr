@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.22.0](https://github.com/ivanviragine/magoo-pr/compare/v0.21.3...v0.22.0) (2026-12-19)
+
+
+### Features
+
+* adopt Crossby 0.89.0 model catalogs ([#105](https://github.com/ivanviragine/magoo-pr/issues/105)) ([3c198de](https://github.com/ivanviragine/magoo-pr/commit/3c198de44903f46827b24b5ecc2b0f39aea78c5c))
+
 ## [0.21.3](https://github.com/ivanviragine/magoo-pr/compare/v0.21.2...v0.21.3) (2026-12-16)
 
 
