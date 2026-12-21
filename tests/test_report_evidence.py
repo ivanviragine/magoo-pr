@@ -15,6 +15,7 @@ from magoo.engine.receipts import (
     ReviewerReceipt,
     RunReceipts,
 )
+from magoo.findings.models import TurnRef
 from magoo.report import browser
 
 
@@ -179,3 +180,26 @@ def test_missing_receipts_say_so_without_the_stage_layout(run: store.RunFolder) 
 
     assert "Stage receipts have not been saved (<code>receipts.json</code>)." in html
     assert "Review pipeline" not in html and "class='facts'" not in html
+
+
+@pytest.mark.parametrize(
+    ("seat_id", "label"),
+    [
+        ("baseline", "Blind baseline"),
+        ("challenger", "Claim challenger"),
+        ("synthesizer", "Reconciler"),
+        ("final-challenge", "Final challenger"),
+        ("contracts-and-ops", "contracts-and-ops"),
+        ("<custom>", "&lt;custom&gt;"),
+    ],
+)
+def test_evidence_displays_role_names_without_changing_saved_turns(
+    seat_id: str, label: str
+) -> None:
+    current = TurnRef(run=2, turn="t4", participant=seat_id)
+    prior = TurnRef(run=1, turn="t4", participant=seat_id)
+    links = browser._turn_links([current, prior], 2, {"t4": ("turn-3", "answer")})
+    assert f"<summary>{label} · turn t4 · run 2</summary>" in links
+    assert f"{label} · turn t4 · run 1 · turn unavailable" in links
+    assert links.count("data-turn='turn-3'") == 1
+    assert current.participant == prior.participant == seat_id

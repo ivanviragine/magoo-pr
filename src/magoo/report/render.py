@@ -10,7 +10,7 @@ from magoo.engine import routes
 from magoo.engine.plan import Plan
 from magoo.engine.receipts import RunReceipts
 from magoo.findings.models import Finding, RunOutcome
-from magoo.recipes.models import ResolvedRunConfig
+from magoo.recipes.models import ResolvedRunConfig, role_label
 from magoo.targets.base import ReviewTarget
 from magoo.ui.console import console
 
@@ -144,7 +144,7 @@ def render_outcome(outcome: RunOutcome, *, run_id: int, run_dir: str) -> None:
         for item in outcome.disagreements:
             console.untrusted(f"  · {item.topic}")
             for pos in item.positions:
-                console.untrusted(f"      {pos.participant}: {pos.position}")
+                console.untrusted(f"      {role_label(pos.participant)}: {pos.position}")
 
     console.empty()
     console.kv("run", f"#{run_id}")
@@ -155,7 +155,7 @@ def render_outcome(outcome: RunOutcome, *, run_id: int, run_dir: str) -> None:
 def _render_finding(finding: Finding) -> None:
     style = _PRIORITY_STYLE.get(finding.priority, "p3")
     status_tag = "" if finding.status == "open" else f" [{finding.status.upper()}]"
-    who = ", ".join(finding.raised_by)
+    who = ", ".join(map(role_label, finding.raised_by))
     fams = ", ".join(routes.display(f) for f in finding.families)
     lenses = f"lens {', '.join(finding.lenses)}" if finding.lenses else ""
     prov = " · ".join(p for p in (who, fams, lenses) if p)

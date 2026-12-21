@@ -28,6 +28,7 @@ from magoo.findings.evidence import FindingError
 from magoo.findings.models import Finding, RunOutcome, TurnRef
 from magoo.findings.policy import EXIT_GATE_FAILED
 from magoo.method.schemas import FinalChallengeVerdict
+from magoo.recipes.models import role_label
 from magoo.report import post, walk
 from magoo.report.diff import DiffIndex
 from magoo.report.markdown import render_markdown
@@ -207,7 +208,7 @@ def _turn_links(refs: list[TurnRef], run_id: int, sources: dict[str, tuple[str, 
     parts = []
     for ref in refs:
         entry = sources.get(ref.turn) if ref.run == run_id else None
-        label = f"{ref.participant} · turn {ref.turn} · run {ref.run}"
+        label = f"{role_label(ref.participant)} · turn {ref.turn} · run {ref.run}"
         if entry:
             key, _ = entry
             parts.append(
@@ -287,7 +288,7 @@ def _finding(
     objections = []
     for objection in finding.objections:
         objections.append(
-            f"<p>{_esc(objection.participant)} · run {objection.run}</p>"
+            f"<p>{_esc(role_label(objection.participant))} · run {objection.run}</p>"
             f"{render_markdown(objection.text)}{_turn_links([objection.turn], run_id, sources)}"
         )
     refs = finding.turns + ([finding.resolved_evidence.turn] if finding.resolved_evidence else [])
@@ -306,6 +307,7 @@ def _finding(
             for ref in finding.ci_evidence
         ],
     )
+    raised_by = ", ".join(map(role_label, finding.raised_by))
     lens_row = ""
     if finding.lenses:
         chips = "".join(f"<li>{_chip(lens, '')}</li>" for lens in finding.lenses)
@@ -331,7 +333,7 @@ def _finding(
         f"{ci_prov}"
         f"<details><summary>Show evidence</summary>{earlier}{artifact_link}"
         f"<p class='muted'>Confidence {finding.confidence}% · {_esc(finding.introduced)}"
-        f"{' · Raised by ' + _esc(', '.join(finding.raised_by)) if finding.raised_by else ''}</p>"
+        f"{' · Raised by ' + _esc(raised_by) if raised_by else ''}</p>"
         f"{''.join(objections)}{_turn_links(refs, run_id, sources)}</details></div>{history_body}"
         "</div></details>"
         f"<div class='row-action'>{_copy('Copy finding', chr(10).join(copy_body), fid)}</div>"
@@ -536,7 +538,7 @@ def _review_evidence(
             rows = []
             for item in outcome.disagreements:
                 positions = "".join(
-                    f"<p><strong>{_esc(p.participant)}</strong> {_esc(p.position)}</p>"
+                    f"<p><strong>{_esc(role_label(p.participant))}</strong> {_esc(p.position)}</p>"
                     for p in item.positions
                 )
                 rows.append(

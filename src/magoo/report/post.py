@@ -21,6 +21,7 @@ from magoo.method.artifacts import (
 from magoo.method.artifacts import (
     render_comments_draft_md,
 )
+from magoo.recipes.models import role_label
 from magoo.report import summary as summary_mod
 from magoo.report import threads as threads_mod
 from magoo.report import walk as walk_mod
@@ -783,7 +784,7 @@ def execute_post(
         lens_line = f"Lenses: {', '.join(item.lenses)}\n" if item.lenses else ""
         return (
             f"{item.id} ({item.priority}, confidence {item.confidence})\n"
-            f"Raised by: {', '.join(item.raised_by)}\n"
+            f"Raised by: {', '.join(map(role_label, item.raised_by))}\n"
             f"{lens_line}"
             f"Evidence: {item.evidence}\n"
             f"Impact: {item.impact}\n"
