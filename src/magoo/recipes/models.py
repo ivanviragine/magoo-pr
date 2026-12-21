@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from magoo.method.lenses import LENSES
 from magoo.recipes.related import RelatedRepository
@@ -23,14 +23,35 @@ DEFAULT_TURN_TIMEOUT = 15 * 60.0
 
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 _DURATION_RE = re.compile(r"^(\d+(?:\.\d+)?)\s*(s|m|h)?$")
-_RESERVED_SEAT_IDS = frozenset({"baseline", "challenger", "synthesizer", "final-challenge"})
+# Run plans, approved routes and resume records use stable seat IDs.
+# Only recipe keys, command-line options and presentation use the role names.
+ROLE_BY_SEAT = {
+    "baseline": "baseline",
+    "challenger": "claim_challenger",
+    "synthesizer": "reconciler",
+    "final-challenge": "final_challenger",
+}
+SEAT_BY_ROLE = {
+    spelling: seat_id
+    for seat_id, role in ROLE_BY_SEAT.items()
+    for spelling in {role, role.replace("_", "-")}
+}
+_RESERVED_SEAT_IDS = frozenset(ROLE_BY_SEAT) | frozenset(SEAT_BY_ROLE)
+
+
+def role_label(seat_id: str) -> str:
+    if seat_id == "baseline":
+        return "Blind baseline"
+    if seat_id in ROLE_BY_SEAT:
+        return ROLE_BY_SEAT[seat_id].replace("_", " ").capitalize()
+    return seat_id
 
 
 class _Frozen(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
-class Seat(_Frozen):
+class AgentConfig(_Frozen):
     """Execution config for one model in the review pipeline."""
 
     tool: str | None = None
@@ -87,7 +108,7 @@ class CustomLens(_Frozen):
         if slug in LENSES:
             raise ValueError(
                 f"lens {slug!r} is built in. Choose another name, "
-                "or replace its checklist on a reviewer seat."
+                "or replace its checklist on a reviewer."
             )
         return slug
 
@@ -112,8 +133,8 @@ class CustomLens(_Frozen):
         return text
 
 
-class ReviewerSeat(Seat):
-    """One parallel reviewer seat with its assigned review lenses."""
+class Reviewer(AgentConfig):
+    """One parallel reviewer with its assigned review lenses."""
 
     id: str = "reviewer"
     lenses: tuple[str, ...] | Literal["all"] = "all"
@@ -156,7 +177,7 @@ class ReviewerSeat(Seat):
         return cleaned
 
     @model_validator(mode="after")
-    def _instructions_match_assignment(self) -> ReviewerSeat:
+    def _instructions_match_assignment(self) -> Reviewer:
         assigned = set(self.resolved_lenses())
         extra = [slug for slug in self.lens_instructions if slug not in assigned]
         if extra:
@@ -169,8 +190,8 @@ class ReviewerSeat(Seat):
         return LENSES if self.lenses == "all" else self.lenses
 
 
-class ChallengerSeat(Seat):
-    """Stage 2 fresh adversarial challenger."""
+class ClaimChallenger(AgentConfig):
+    """Stage 2 claim challenger."""
 
     rigor: Rigor = "standard"
 
@@ -195,14 +216,21 @@ class Recipe(_Frozen):
 
     name: str = "custom"
     description: str = ""
-    baseline: Seat | None = Field(default_factory=Seat)
-    reviewers: tuple[ReviewerSeat, ...] = Field(
-        default_factory=lambda: (ReviewerSeat(id="reviewer", lenses="all"),),
+    baseline: AgentConfig | None = Field(default_factory=AgentConfig)
+    reviewers: tuple[Reviewer, ...] = Field(
+        default_factory=lambda: (Reviewer(id="reviewer", lenses="all"),),
         min_length=1,
     )
-    challenger: ChallengerSeat = Field(default_factory=ChallengerSeat)
-    synthesizer: Seat | None = None
-    final_challenge: Seat | None = None
+    claim_challenger: ClaimChallenger = Field(
+        default_factory=ClaimChallenger,
+        validation_alias=AliasChoices("claim_challenger", "challenger"),
+    )
+    reconciler: AgentConfig | None = Field(
+        default=None, validation_alias=AliasChoices("reconciler", "synthesizer")
+    )
+    final_challenger: AgentConfig | None = Field(
+        default=None, validation_alias=AliasChoices("final_challenger", "final_challenge")
+    )
     combine_challenge_and_classify: bool = False
     providers: tuple[str, ...] | None = None
     require_baseline_isolation: bool = False
@@ -246,26 +274,26 @@ class Recipe(_Frozen):
             )
         return self
 
-    def effective_synthesizer(self) -> Seat:
+    def effective_reconciler(self) -> AgentConfig:
         """Who runs Stage 3 Reconcile & Classify when not combined with Stage 2."""
-        if self.synthesizer is not None:
-            return self.synthesizer
-        return Seat(
-            tool=self.challenger.tool,
-            model=self.challenger.model,
-            effort=self.challenger.effort,
-            search_commands=self.challenger.search_commands,
+        if self.reconciler is not None:
+            return self.reconciler
+        return AgentConfig(
+            tool=self.claim_challenger.tool,
+            model=self.claim_challenger.model,
+            effort=self.claim_challenger.effort,
+            search_commands=self.claim_challenger.search_commands,
         )
 
-    def effective_final_challenge(self) -> Seat:
-        """Resolve a dedicated Phase 9 seat or inherit draft-challenge settings."""
-        inherited = self.challenger.model_dump(exclude={"rigor"})
-        if self.final_challenge is not None:
-            overrides = self.final_challenge.model_dump(exclude_unset=True)
-            if overrides.get("tool") and overrides["tool"] != self.challenger.tool:
+    def effective_final_challenger(self) -> AgentConfig:
+        """Resolve a dedicated Phase 9 seat or inherit claim challenge settings."""
+        inherited = self.claim_challenger.model_dump(exclude={"rigor"})
+        if self.final_challenger is not None:
+            overrides = self.final_challenger.model_dump(exclude_unset=True)
+            if overrides.get("tool") and overrides["tool"] != self.claim_challenger.tool:
                 inherited["model"] = None
             inherited.update(overrides)
-        return Seat.model_validate(inherited)
+        return AgentConfig.model_validate(inherited)
 
 
 class LoadedRecipe(_Frozen):
@@ -285,7 +313,7 @@ class ResolutionAudit(BaseModel):
     trusted_source: str = ""
     project_config: str | None = None
     selected_recipe: str = DEFAULT_RECIPE
-    recipe_source: str = "built-in starter"
+    recipe_source: str = "built-in recipe"
     settings: dict[str, str] = Field(default_factory=dict)
     model_sources: dict[str, str] = Field(default_factory=dict)
     provider_overrides: dict[str, tuple[str, ...] | None] = Field(default_factory=dict)
@@ -300,7 +328,7 @@ class ResolvedRunConfig(BaseModel):
     recipe: Recipe
     library: tuple[CustomLens, ...] = ()
     recipe_name: str = DEFAULT_RECIPE
-    recipe_source: str = "built-in starter"
+    recipe_source: str = "built-in recipe"
     auto_turn_timeout: bool = False
     instruction: list[str] = Field(default_factory=list)
     weight: list[str] = Field(default_factory=list)
@@ -334,7 +362,7 @@ class ResolvedRunConfig(BaseModel):
         rows = [
             ("recipe", f"{self.recipe_name} · {self.recipe_source}"),
             (
-                "baseline",
+                "blind baseline",
                 (
                     f"{self.recipe.baseline.tool or 'auto'}"
                     + (f" ({self.recipe.baseline.model})" if self.recipe.baseline.model else "")
@@ -347,8 +375,9 @@ class ResolvedRunConfig(BaseModel):
                 ", ".join(f"{r.id}:{r.tool or 'auto'}" for r in self.recipe.reviewers),
             ),
             (
-                "challenger",
-                f"{self.recipe.challenger.tool or 'auto'} · rigor {self.recipe.challenger.rigor}",
+                "claim challenger",
+                f"{self.recipe.claim_challenger.tool or 'auto'} "
+                f"· rigor {self.recipe.claim_challenger.rigor}",
             ),
             ("report", f"≥{rep.min_priority} · confidence ≥{rep.confidence}"),
         ]

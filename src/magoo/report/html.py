@@ -9,6 +9,7 @@ from magoo.engine import routes
 from magoo.engine.plan import Plan
 from magoo.engine.receipts import RunReceipts
 from magoo.findings.models import RunOutcome
+from magoo.recipes.models import role_label
 from magoo.report.browser import render_html, token_usage_lines
 
 
@@ -84,7 +85,7 @@ def render_markdown(data: dict[str, Any]) -> str:
         lens_text = f" · Lenses: {', '.join(finding['lenses'])}" if finding.get("lenses") else ""
         lines.append(
             f"- Location: `{finding['location']}` · Confidence: {finding['confidence']} "
-            f"· Raised by: {', '.join(finding['raised_by'])}{lens_text}"
+            f"· Raised by: {', '.join(map(role_label, finding['raised_by']))}{lens_text}"
         )
         lines.append(f"- Evidence: {finding['evidence']}")
         lines.append(f"- Impact: {finding['impact']}")

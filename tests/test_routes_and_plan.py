@@ -143,9 +143,9 @@ def test_plan_keeps_cursor_and_grok_seats_on_distinct_routes(
         overrides={
             "tool": "cursor",
             "model": "composer-2.5",
-            "synthesizer_tool": "grok",
-            "synthesizer_model": "grok-4.7",
-            "synthesizer_effort": "high",
+            "reconciler_tool": "grok",
+            "reconciler_model": "grok-4.7",
+            "reconciler_effort": "high",
             "providers": ["cursor", "xai"],
         },
     )

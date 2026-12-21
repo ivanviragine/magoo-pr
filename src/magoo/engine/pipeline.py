@@ -57,7 +57,7 @@ from magoo.findings.policy import EXIT_GATE_FAILED, EXIT_HARNESS_ERROR, apply_po
 from magoo.method import artifacts as art
 from magoo.method import prompts
 from magoo.method.lenses import resolve_lens
-from magoo.method.prompts import ConfirmedDraft, IndexedDraft
+from magoo.method.prompts import ConfirmedClaim, IndexedClaim
 from magoo.method.schemas import (
     BaselineConcern,
     BaselineOutput,
@@ -70,7 +70,7 @@ from magoo.method.schemas import (
     FinalChallengeVerdict,
     PriorVerdictItem,
     QuickChallengeClassifyOutput,
-    ReconcileClassifyOutput,
+    ReconciliationResult,
     ReconciliationSection,
     ReviewerOutput,
     discard_malformed_challenge_evidence,
@@ -436,7 +436,7 @@ def execute_run(
         )
         worker_count = min(_MAX_PARALLEL_SEATS, len(reviewer_seats) + int(parallel_baseline))
         b_label = "blind baseline + " if parallel_baseline else ""
-        _progress(f"Stage 1: {b_label}{len(reviewer_seats)} reviewer seat(s) in parallel")
+        _progress(f"Stage 1: {b_label}{len(reviewer_seats)} reviewer(s) in parallel")
         with ThreadPoolExecutor(max_workers=max(1, worker_count)) as pool:
             baseline_future = pool.submit(_run_baseline) if parallel_baseline else None
             reviewer_futures = [pool.submit(_run_reviewer, seat) for seat in reviewer_seats]
@@ -553,14 +553,14 @@ def execute_run(
 
         first_turns = [receipts.baseline.turn_id, *(r.turn_id for r in receipts.reviewers)]
         if first_turns != saved_first_turns:
-            # A new draft can reuse the same ID. Downstream decisions belonged to the old text.
+            # A new claim can reuse the same ID. Downstream decisions belonged to the old text.
             kept_turns = {
                 key: value
                 for key, value in kept_turns.items()
                 if key[0] in {"baseline", "reviewer"}
             }
 
-        # Write Phases 2-4 artifacts and assign deterministic F1..Fn draft IDs.
+        # Write Phases 2-4 artifacts and assign deterministic F1..Fn claim IDs.
         run.comprehension_md.write_text(
             art.render_comprehension_md(reviewer_outputs), encoding="utf-8"
         )
@@ -569,15 +569,15 @@ def execute_run(
             art.render_deep_review_md(reviewer_outputs, headings=lens_headings),
             encoding="utf-8",
         )
-        drafts: list[IndexedDraft] = []
-        seat_draft_ids: dict[str, list[str]] = {s.id: [] for s in reviewer_seats}
+        claims: list[IndexedClaim] = []
+        seat_claim_ids: dict[str, list[str]] = {s.id: [] for s in reviewer_seats}
         for seat in reviewer_seats:
             rev_out = reviewer_outputs[seat.id]
             for cand in rev_out.findings:
-                fid = f"F{len(drafts) + 1}"
-                seat_draft_ids[seat.id].append(fid)
-                drafts.append(
-                    IndexedDraft(
+                fid = f"F{len(claims) + 1}"
+                seat_claim_ids[seat.id].append(fid)
+                claims.append(
+                    IndexedClaim(
                         id=fid,
                         seat_id=seat.id,
                         family=seat.family,
@@ -590,8 +590,8 @@ def execute_run(
                     )
                 )
         for rec_rev in receipts.reviewers:
-            rec_rev.draft_ids = seat_draft_ids.get(rec_rev.seat_id, [])
-        run.findings_draft_md.write_text(art.render_findings_draft_md(drafts), encoding="utf-8")
+            rec_rev.claim_ids = seat_claim_ids.get(rec_rev.seat_id, [])
+        run.findings_draft_md.write_text(art.render_claims_md(claims), encoding="utf-8")
         receipts.write(run)
 
         # Give the classifier the earlier findings and context for its proposed verdicts.
@@ -611,8 +611,8 @@ def execute_run(
         # ------------------------------------------------------------------
         # STAGE 2 & STAGE 3
         # ------------------------------------------------------------------
-        challenger_seat = plan.seat("challenger")
-        rigor = _challenger_rigor(config, plan)
+        claim_challenger_seat = plan.seat("challenger")
+        rigor = _claim_challenger_rigor(config, plan)
 
         if plan.combine_challenge_and_classify:
             outcome = _run_quick_stage2(
@@ -621,9 +621,9 @@ def execute_run(
                 inputs=inputs,
                 runner=runner,
                 kept_turns=kept_turns,
-                challenger_seat=challenger_seat,
+                claim_challenger_seat=claim_challenger_seat,
                 rigor=rigor,
-                drafts=drafts,
+                claims=claims,
                 target_summary=target_summary,
                 reporting=reporting,
                 related_pairs=related_pairs,
@@ -647,14 +647,14 @@ def execute_run(
                 inputs=inputs,
                 runner=runner,
                 kept_turns=kept_turns,
-                challenger_seat=challenger_seat,
-                synthesizer_seat=plan.seat("synthesizer"),
+                claim_challenger_seat=claim_challenger_seat,
+                reconciler_seat=plan.seat("synthesizer"),
                 rigor=rigor,
                 baseline_concerns=baseline_output.concerns if baseline_output else [],
                 baseline_enabled=baseline_seat is not None,
                 baseline_turn_id=baseline_turn_id,
                 baseline_family=baseline_seat.family if baseline_seat else None,
-                drafts=drafts,
+                claims=claims,
                 target_summary=target_summary,
                 reporting=reporting,
                 related_pairs=related_pairs,
@@ -770,9 +770,9 @@ def _run_quick_stage2(
     inputs: PlanInputs,
     runner: TurnRunner,
     kept_turns: dict[tuple[str, str], TurnOutcome],
-    challenger_seat: PlanSeat,
+    claim_challenger_seat: PlanSeat,
     rigor: str,
-    drafts: list[IndexedDraft],
+    claims: list[IndexedClaim],
     target_summary: str,
     reporting: ReportingPolicy,
     related_pairs: list[tuple[str, str]],
@@ -790,18 +790,18 @@ def _run_quick_stage2(
     ci_block: str = "",
 ) -> RunOutcome | None:
     """Combined Stage 2 for the fast ``quick`` recipe."""
-    if not drafts and not earlier_findings:
+    if not claims and not earlier_findings:
         run.challenge_md.write_text(art.render_challenge_md([]), encoding="utf-8")
         run.findings_final_md.write_text(art.render_findings_final_md([]), encoding="utf-8")
-        receipts.challenger = rc.ChallengerReceipt(status="confirmed")
+        receipts.challenger = rc.ClaimChallengerReceipt(status="confirmed")
         receipts.reconciler = rc.ReconcilerReceipt(status="skipped")
         return RunOutcome(run=run.id, prior=plan.prior, status="clean")
 
-    draft_ids = [d.id for d in drafts]
+    claim_ids = [d.id for d in claims]
 
     def validate_quick(out: QuickChallengeClassifyOutput) -> list[str]:
         return (
-            rc.validate_challenge_output(out, draft_ids)
+            rc.validate_challenge_output(out, claim_ids)
             + rc.validate_prior_verdicts(out.prior_verdicts, out.findings, earlier_findings)
             + _validate_challenge_ci(out.verdicts, ci_snapshot)
         )
@@ -809,7 +809,7 @@ def _run_quick_stage2(
     reused = _try_reuse(
         kept_turns,
         "quick_challenge",
-        challenger_seat.id,
+        claim_challenger_seat.id,
         QuickChallengeClassifyOutput,
         validate_quick,
     )
@@ -817,7 +817,7 @@ def _run_quick_stage2(
         turn_out = reused
     else:
         prompt_text = prompts.quick_challenge_classify_prompt(
-            drafts=drafts,
+            claims=claims,
             rigor=rigor,
             target_summary=target_summary,
             worktree_path=str(run.worktree),
@@ -829,12 +829,12 @@ def _run_quick_stage2(
             prior_block=prior_block,
             reviewed_diff=_reviewed_diff(diff_text, diff_path),
             related_snapshots=related_pairs,
-            search_commands=challenger_seat.search_commands,
-            files=files_for(challenger_seat),
+            search_commands=claim_challenger_seat.search_commands,
+            files=files_for(claim_challenger_seat),
             ci_block=ci_block,
         )
         turn_out = runner.run_project_turn(
-            seat=challenger_seat,
+            seat=claim_challenger_seat,
             phase="quick_challenge",
             prompt=prompt_text,
             worktree=run.worktree,
@@ -846,10 +846,10 @@ def _run_quick_stage2(
         )
 
     if turn_out.parsed is None or turn_out.turn_id is None:
-        receipts.challenger = rc.ChallengerReceipt(
+        receipts.challenger = rc.ClaimChallengerReceipt(
             status="failed",
-            input_ids=draft_ids,
-            missing_ids=draft_ids,
+            input_ids=claim_ids,
+            missing_ids=claim_ids,
             tool=turn_out.tool,
             model=turn_out.model,
             version=turn_out.version,
@@ -863,16 +863,16 @@ def _run_quick_stage2(
     parsed: QuickChallengeClassifyOutput = turn_out.parsed
     verdicts_by_id = {v.id: v for v in parsed.verdicts}
     confirmed = [
-        ConfirmedDraft(draft=d, verdict=verdicts_by_id[d.id])
-        for d in drafts
+        ConfirmedClaim(claim=d, verdict=verdicts_by_id[d.id])
+        for d in claims
         if d.id in verdicts_by_id and verdicts_by_id[d.id].verdict == "confirmed"
     ]
     run.challenge_md.write_text(art.render_challenge_md(parsed.verdicts), encoding="utf-8")
     run.findings_final_md.write_text(art.render_findings_final_md(confirmed), encoding="utf-8")
 
-    receipts.challenger = rc.ChallengerReceipt(
+    receipts.challenger = rc.ClaimChallengerReceipt(
         status="confirmed",
-        input_ids=draft_ids,
+        input_ids=claim_ids,
         verdicted_ids=[v.id for v in parsed.verdicts],
         confirmed_ids=[v.id for v in parsed.verdicts if v.verdict == "confirmed"],
         unconfirmed_ids=[v.id for v in parsed.verdicts if v.verdict == "unconfirmed"],
@@ -899,11 +899,11 @@ def _run_quick_stage2(
         earlier_findings=earlier_findings,
         prior_files=prior_files,
         current_files=current_files,
-        drafts_by_id={d.id: d for d in drafts},
+        claims_by_id={d.id: d for d in claims},
         reviewer_turns=reviewer_turns,
         baseline_turn_id="",
         baseline_family=None,
-        judge_seat=challenger_seat,
+        judge_seat=claim_challenger_seat,
         judge_turn_id=turn_out.turn_id,
         challenge_ci_by_id=_verified_challenge_ci(parsed.verdicts, ci_snapshot),
     )
@@ -916,14 +916,14 @@ def _run_full_stages2_and_3(
     inputs: PlanInputs,
     runner: TurnRunner,
     kept_turns: dict[tuple[str, str], TurnOutcome],
-    challenger_seat: PlanSeat,
-    synthesizer_seat: PlanSeat,
+    claim_challenger_seat: PlanSeat,
+    reconciler_seat: PlanSeat,
     rigor: str,
     baseline_concerns: list[BaselineConcern],
     baseline_enabled: bool,
     baseline_turn_id: str,
     baseline_family: str | None,
-    drafts: list[IndexedDraft],
+    claims: list[IndexedClaim],
     target_summary: str,
     reporting: ReportingPolicy,
     related_pairs: list[tuple[str, str]],
@@ -940,16 +940,16 @@ def _run_full_stages2_and_3(
     ci_snapshot: CISnapshot | None = None,
     ci_block: str = "",
 ) -> RunOutcome | None:
-    """Full Stage 2 (fresh Challenger) + Stage 3 (Reconciler & Classifier)."""
-    draft_ids = [d.id for d in drafts]
+    """Full Stage 2 (fresh Claim Challenger) + Stage 3 (Reconciler & Classifier)."""
+    claim_ids = [d.id for d in claims]
     baseline_ids = [c.id for c in baseline_concerns]
 
     # Version-2 plans were approved with empty-stage shortcuts.
-    skip_legacy_challenge = not plan.requires_full_phases and not drafts
+    skip_legacy_challenge = not plan.requires_full_phases and not claims
     if skip_legacy_challenge:
         run.challenge_md.write_text(art.render_challenge_md([]), encoding="utf-8")
         run.findings_final_md.write_text(art.render_findings_final_md([]), encoding="utf-8")
-        receipts.challenger = rc.ChallengerReceipt(status="confirmed")
+        receipts.challenger = rc.ClaimChallengerReceipt(status="confirmed")
         if not baseline_concerns and not earlier_findings:
             run.reconciliation_md.write_text(
                 art.render_reconciliation_md(
@@ -964,8 +964,8 @@ def _run_full_stages2_and_3(
             return RunOutcome(run=run.id, prior=plan.prior, status="clean")
 
     # --- Stage 2: Adversarial Challenge ---
-    confirmed: list[ConfirmedDraft] = []
-    dropped_in_challenge: list[tuple[IndexedDraft, ChallengeVerdict]] = []
+    confirmed: list[ConfirmedClaim] = []
+    dropped_in_challenge: list[tuple[IndexedClaim, ChallengeVerdict]] = []
     challenge_ci_by_id: dict[str, list[CIEvidenceRef]] = {}
     evidence_pending_ids: set[str] = set()
     snapshot_evidence_ids: set[str] = set()
@@ -973,12 +973,12 @@ def _run_full_stages2_and_3(
     challenge_reused = skip_legacy_challenge
     if not skip_legacy_challenge:
         runner.emit_progress(
-            f"Stage 2: fresh adversarial challenger ({challenger_seat.tool}, rigor={rigor}) "
-            f"on {len(drafts)} draft(s)"
+            f"Stage 2: claim challenger ({claim_challenger_seat.tool}, rigor={rigor}) "
+            f"on {len(claims)} claim(s)"
         )
 
         diff_index = DiffIndex.parse(diff_text)
-        outside_diff_ids = {d.id for d in drafts if _location_outside_diff(d.location, diff_index)}
+        outside_diff_ids = {d.id for d in claims if _location_outside_diff(d.location, diff_index)}
         related_roots = {snapshot_id: Path(path) for snapshot_id, path in related_pairs}
         registered_snapshots = {name.casefold() for name in related_roots} | {
             repo["name"].casefold() for repo in plan.related_repositories
@@ -1000,7 +1000,7 @@ def _run_full_stages2_and_3(
             return errors
 
         def validate_challenge(out: ChallengeOutput) -> list[str]:
-            errors = rc.validate_challenge_output(out, draft_ids) + _validate_challenge_ci(
+            errors = rc.validate_challenge_output(out, claim_ids) + _validate_challenge_ci(
                 out.verdicts, ci_snapshot
             )
             if errors or not plan.requires_full_phases:
@@ -1043,25 +1043,25 @@ def _run_full_stages2_and_3(
             return cleaned, notes
 
         reused_ch = _try_reuse(
-            kept_turns, "challenger", challenger_seat.id, ChallengeOutput, validate_challenge
+            kept_turns, "challenger", claim_challenger_seat.id, ChallengeOutput, validate_challenge
         )
         if reused_ch is not None:
             ch_out = reused_ch
         else:
-            prompt_text = prompts.challenger_prompt(
-                drafts=drafts,
+            prompt_text = prompts.claim_challenger_prompt(
+                claims=claims,
                 rigor=rigor,
                 target_summary=target_summary,
                 worktree_path=str(run.worktree),
                 related_snapshots=related_pairs,
                 instructions=inputs.user_instructions,
                 reviewed_diff=_reviewed_diff(diff_text, diff_path),
-                search_commands=challenger_seat.search_commands,
-                files=files_for(challenger_seat),
+                search_commands=claim_challenger_seat.search_commands,
+                files=files_for(claim_challenger_seat),
                 ci_block=ci_block,
             )
             ch_out = runner.run_project_turn(
-                seat=challenger_seat,
+                seat=claim_challenger_seat,
                 phase="challenger",
                 prompt=prompt_text,
                 worktree=run.worktree,
@@ -1072,31 +1072,31 @@ def _run_full_stages2_and_3(
                 salvage=salvage_challenge,
             )
         if ch_out.parsed is None or ch_out.turn_id is None:
-            receipts.challenger = rc.ChallengerReceipt(
+            receipts.challenger = rc.ClaimChallengerReceipt(
                 status="failed",
-                input_ids=draft_ids,
-                missing_ids=draft_ids,
+                input_ids=claim_ids,
+                missing_ids=claim_ids,
                 tool=ch_out.tool,
                 model=ch_out.model,
                 version=ch_out.version,
                 duration_s=round(ch_out.duration_s, 2),
                 tool_steps=ch_out.tool_steps,
-                error=ch_out.error or "challenger failed",
+                error=ch_out.error or "claim challenger failed",
             )
             receipts.reconciler = rc.ReconcilerReceipt(
                 status="failed",
                 baseline_seal_intact=rc.verify_baseline_seal(run, receipts.baseline.sha256),
-                error="blocked because Stage 2 challenger failed",
+                error="blocked because Stage 2 claim challenger failed",
             )
             return None
 
         ch_parsed: ChallengeOutput = ch_out.parsed
         challenge_ci_by_id = _verified_challenge_ci(ch_parsed.verdicts, ci_snapshot)
         verdicts_by_id = {v.id: v for v in ch_parsed.verdicts}
-        for d in drafts:
+        for d in claims:
             v = verdicts_by_id[d.id]
             if v.verdict == "confirmed":
-                confirmed.append(ConfirmedDraft(draft=d, verdict=v))
+                confirmed.append(ConfirmedClaim(claim=d, verdict=v))
                 if plan.requires_full_phases and (
                     v.depends_on_outside_diff
                     or d.id in outside_diff_ids
@@ -1126,11 +1126,11 @@ def _run_full_stages2_and_3(
         challenge_reused = ch_out.reused and evidence_pending_ids == set(
             receipts.challenger.evidence_pending_ids
         )
-        receipts.challenger = rc.ChallengerReceipt(
+        receipts.challenger = rc.ClaimChallengerReceipt(
             status="confirmed",
-            input_ids=draft_ids,
+            input_ids=claim_ids,
             verdicted_ids=[v.id for v in ch_parsed.verdicts],
-            confirmed_ids=[c.draft.id for c in confirmed],
+            confirmed_ids=[c.claim.id for c in confirmed],
             unconfirmed_ids=[v.id for v in ch_parsed.verdicts if v.verdict == "unconfirmed"],
             evidence_pending_ids=sorted(evidence_pending_ids),
             dropped_ids=[v.id for v in ch_parsed.verdicts if v.verdict == "dropped"],
@@ -1146,13 +1146,13 @@ def _run_full_stages2_and_3(
 
     # --- Stage 3: Verify baseline seal, Reconcile & Classify ---
     runner.emit_progress(
-        f"Stage 3: reconciler & classifier ({synthesizer_seat.tool}) "
+        f"Stage 3: reconciler ({reconciler_seat.tool}) "
         f"on {len(baseline_concerns)} baseline + {len(confirmed)} confirmed finding(s)"
     )
     seal_before = rc.verify_baseline_seal(run, receipts.baseline.sha256)
-    confirmed_ids = [c.draft.id for c in confirmed]
+    confirmed_ids = [c.claim.id for c in confirmed]
 
-    def validate_synthesis(out: ReconcileClassifyOutput) -> list[str]:
+    def validate_reconciliation(out: ReconciliationResult) -> list[str]:
         return rc.validate_reconcile_output(
             out,
             baseline_ids=baseline_ids,
@@ -1160,19 +1160,19 @@ def _run_full_stages2_and_3(
             evidence_pending_ids=evidence_pending_ids,
         ) + rc.validate_prior_verdicts(out.prior_verdicts, out.findings, earlier_findings)
 
-    reused_syn = (
+    reused_reconciliation = (
         _try_reuse(
             kept_turns,
             "synthesizer",
-            synthesizer_seat.id,
-            ReconcileClassifyOutput,
-            validate_synthesis,
+            reconciler_seat.id,
+            ReconciliationResult,
+            validate_reconciliation,
         )
         if challenge_reused
         else None
     )
-    if reused_syn is not None:
-        syn_out = reused_syn
+    if reused_reconciliation is not None:
+        reconciler_output = reused_reconciliation
     else:
         prompt_text = prompts.reconcile_classify_prompt(
             baseline_concerns=baseline_concerns,
@@ -1191,41 +1191,41 @@ def _run_full_stages2_and_3(
             prior_block=prior_block,
             reviewed_diff=_reviewed_diff(diff_text, diff_path),
             related_snapshots=related_pairs,
-            search_commands=synthesizer_seat.search_commands,
-            files=files_for(synthesizer_seat),
+            search_commands=reconciler_seat.search_commands,
+            files=files_for(reconciler_seat),
         )
-        syn_out = runner.run_project_turn(
-            seat=synthesizer_seat,
+        reconciler_output = runner.run_project_turn(
+            seat=reconciler_seat,
             phase="synthesizer",
             prompt=prompt_text,
             worktree=run.worktree,
             inputs=inputs,
-            model_cls=ReconcileClassifyOutput,
-            validate_extra=validate_synthesis,
+            model_cls=ReconciliationResult,
+            validate_extra=validate_reconciliation,
             readable_dirs=related_dirs,
         )
 
     seal_after = rc.verify_baseline_seal(run, receipts.baseline.sha256)
     seal_intact = seal_before and seal_after
 
-    if syn_out.parsed is None or syn_out.turn_id is None:
+    if reconciler_output.parsed is None or reconciler_output.turn_id is None:
         receipts.reconciler = rc.ReconcilerReceipt(
             status="failed",
             baseline_seal_intact=seal_intact,
             baseline_ids_expected=baseline_ids,
             confirmed_ids_expected=confirmed_ids,
             missing_ids=[*baseline_ids, *confirmed_ids],
-            tool=syn_out.tool,
-            model=syn_out.model,
-            version=syn_out.version,
-            duration_s=round(syn_out.duration_s, 2),
-            tool_steps=syn_out.tool_steps,
-            error=syn_out.error or "reconciler/classifier failed",
+            tool=reconciler_output.tool,
+            model=reconciler_output.model,
+            version=reconciler_output.version,
+            duration_s=round(reconciler_output.duration_s, 2),
+            tool_steps=reconciler_output.tool_steps,
+            error=reconciler_output.error or "reconciler failed",
         )
         return None
 
-    syn_parsed: ReconcileClassifyOutput = syn_out.parsed
-    rec = syn_parsed.reconciliation
+    reconciliation_result: ReconciliationResult = reconciler_output.parsed
+    rec = reconciliation_result.reconciliation
     accounted_b = sorted(
         {item.baseline_id for item in rec.in_both}
         | {item.baseline_id for item in rec.baseline_only}
@@ -1245,22 +1245,22 @@ def _run_full_stages2_and_3(
         confirmed_ids_expected=confirmed_ids,
         confirmed_ids_accounted=accounted_f,
         promoted_ids=promoted_b,
-        tool=syn_out.tool,
-        model=syn_out.model,
-        version=syn_out.version,
-        duration_s=round(syn_out.duration_s, 2),
-        tool_steps=syn_out.tool_steps,
-        turn_id=syn_out.turn_id,
+        tool=reconciler_output.tool,
+        model=reconciler_output.model,
+        version=reconciler_output.version,
+        duration_s=round(reconciler_output.duration_s, 2),
+        tool_steps=reconciler_output.tool_steps,
+        turn_id=reconciler_output.turn_id,
     )
 
-    synthesized_drops = {item.id for item in syn_parsed.dropped}
+    reconciled_drops = {item.id for item in reconciliation_result.dropped}
     dropped_lines = [
         *(
             f"{d.id} — {v.verdict} in Phase 5: {v.challenge}"
             for d, v in dropped_in_challenge
-            if d.id not in evidence_pending_ids and d.id not in synthesized_drops
+            if d.id not in evidence_pending_ids and d.id not in reconciled_drops
         ),
-        *(f"{d.id} — {d.reason}" for d in syn_parsed.dropped),
+        *(f"{d.id} — {d.reason}" for d in reconciliation_result.dropped),
     ]
     disagreements = [
         Disagreement(
@@ -1269,26 +1269,26 @@ def _run_full_stages2_and_3(
                 Position(participant=p.participant, position=p.position) for p in item.positions
             ],
         )
-        for item in syn_parsed.disagreements
+        for item in reconciliation_result.disagreements
     ]
     return _assemble_outcome(
         run_id=run.id,
         plan=plan,
         reporting=reporting,
-        classified=syn_parsed.findings,
-        release_checks=syn_parsed.release_checks,
+        classified=reconciliation_result.findings,
+        release_checks=reconciliation_result.release_checks,
         dropped=dropped_lines,
         disagreements=disagreements,
-        prior_verdicts=syn_parsed.prior_verdicts,
+        prior_verdicts=reconciliation_result.prior_verdicts,
         earlier_findings=earlier_findings,
         prior_files=prior_files,
         current_files=current_files,
-        drafts_by_id={d.id: d for d in drafts},
+        claims_by_id={d.id: d for d in claims},
         reviewer_turns=reviewer_turns,
         baseline_turn_id=baseline_turn_id,
         baseline_family=baseline_family,
-        judge_seat=synthesizer_seat,
-        judge_turn_id=syn_out.turn_id,
+        judge_seat=reconciler_seat,
+        judge_turn_id=reconciler_output.turn_id,
         challenge_ci_by_id=challenge_ci_by_id,
         snapshot_evidence_ids=snapshot_evidence_ids | evidence_pending_ids,
     )
@@ -1733,7 +1733,7 @@ def _assemble_outcome(
     earlier_findings: list[Finding],
     prior_files: dict[str, str | None],
     current_files: dict[str, str | None],
-    drafts_by_id: dict[str, IndexedDraft],
+    claims_by_id: dict[str, IndexedClaim],
     reviewer_turns: dict[str, str],
     baseline_turn_id: str,
     baseline_family: str | None,
@@ -1843,17 +1843,17 @@ def _assemble_outcome(
                 b_ref = TurnRef(run=run_id, turn=baseline_turn_id, participant="baseline")
                 if b_ref not in turns:
                     turns.append(b_ref)
-            elif src_id in drafts_by_id:
-                draft = drafts_by_id[src_id]
-                if draft.seat_id not in raised_by:
-                    raised_by.append(draft.seat_id)
-                if draft.family and draft.family not in families:
-                    families.append(draft.family)
-                if draft.lens and draft.lens not in lenses:
-                    lenses.append(draft.lens)
-                r_turn = reviewer_turns.get(draft.seat_id)
+            elif src_id in claims_by_id:
+                claim = claims_by_id[src_id]
+                if claim.seat_id not in raised_by:
+                    raised_by.append(claim.seat_id)
+                if claim.family and claim.family not in families:
+                    families.append(claim.family)
+                if claim.lens and claim.lens not in lenses:
+                    lenses.append(claim.lens)
+                r_turn = reviewer_turns.get(claim.seat_id)
                 if r_turn:
-                    r_ref = TurnRef(run=run_id, turn=r_turn, participant=draft.seat_id)
+                    r_ref = TurnRef(run=run_id, turn=r_turn, participant=claim.seat_id)
                     if r_ref not in turns:
                         turns.append(r_ref)
 
@@ -1965,7 +1965,7 @@ class RevisionGateError(RuntimeError):
 
 @dataclass(frozen=True, slots=True)
 class FindingDiscussion:
-    """One read-only challenger follow-up turn tied to a finding and pinned revision."""
+    """One read-only claim challenger follow-up turn tied to a finding and pinned revision."""
 
     discussion_id: str
     run_id: int
@@ -2098,7 +2098,7 @@ def run_discuss(
     current_draft: str | None = None,
     ask: AskFn = api.ask,
 ) -> FindingDiscussion:
-    """Run one focused read-only challenger turn on a finding and record its evidence."""
+    """Run one focused read-only claim challenger turn on a finding and record its evidence."""
     plan = Plan.model_validate(store.read_json(run.plan))
     meta = store.read_json(run.target_meta)
     outcome = ev.load_completed_outcome(run)
@@ -2645,12 +2645,12 @@ def _try_reuse(
     )
 
 
-def _challenger_rigor(config: ResolvedRunConfig | None, plan: Plan) -> str:
+def _claim_challenger_rigor(config: ResolvedRunConfig | None, plan: Plan) -> str:
     if plan.challenger_rigor is not None:
         return plan.challenger_rigor
     # Plans written before rigor was persisted use the original fallback.
     if config is not None:
-        return config.recipe.challenger.rigor
+        return config.recipe.claim_challenger.rigor
     if plan.recipe in {"deep", "paranoid", "ci"}:
         return "strict"
     return "standard"

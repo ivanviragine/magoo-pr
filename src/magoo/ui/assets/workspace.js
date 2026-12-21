@@ -333,7 +333,7 @@ function renderBrief(job) {
   $("seat-list").replaceChildren(...brief.seats.map(seat => {
     const item = document.createElement("li");
     const name = document.createElement("strong");
-    name.textContent = `${seat.id} · ${seat.lenses?.length ? seat.lenses.join(", ") : seat.stage}`;
+    name.textContent = seat.stage === "reviewer" ? `Reviewer ${seat.id} · ${seat.lenses.join(", ")}` : seat.label;
     const meta = document.createElement("div");
     meta.className = "seat-meta";
     meta.textContent = `${seat.tool} / ${seat.model} · ${seat.effort}`;
@@ -1027,7 +1027,7 @@ function applyRecipeLocks() {
   const baseline = $("baseline-on").checked;
   $("baseline-seat").hidden = !baseline;
   $("combine-challenge").disabled = !recipeEditable || baseline;
-  $("synth-seat").hidden = $("synth-same").checked;
+  $("reconciler-seat").hidden = $("reconciler-same").checked;
   $("final-seat").hidden = $("final-same").checked;
   $("provider-list").hidden = !$("provider-only").checked;
 }
@@ -1401,9 +1401,9 @@ function readRecipeForm() {
       : null,
     baseline: $("baseline-on").checked ? $("baseline-seat").firstElementChild.read() : null,
     reviewers: [...$("reviewer-seats").children].map(card => card.read()),
-    challenger: {...$("challenger-seat").firstElementChild.read(), rigor: $("challenger-rigor").value},
-    synthesizer: $("synth-same").checked ? null : $("synth-seat").firstElementChild.read(),
-    final_challenge: $("final-same").checked ? null : $("final-seat").firstElementChild.read(),
+    claim_challenger: {...$("claim-challenger-seat").firstElementChild.read(), rigor: $("claim-challenger-rigor").value},
+    reconciler: $("reconciler-same").checked ? null : $("reconciler-seat").firstElementChild.read(),
+    final_challenger: $("final-same").checked ? null : $("final-seat").firstElementChild.read(),
     combine_challenge_and_classify: $("combine-challenge").checked,
     require_baseline_isolation: $("baseline-isolation").checked,
     turn_timeout: timeoutValue(),
@@ -1426,12 +1426,12 @@ function writeRecipeForm(doc) {
     placeSeat($("baseline-seat"), doc.baseline);
     const reviewers = doc.reviewers?.length ? doc.reviewers : [{...blankSeat(), id: "reviewer", lenses: "all"}];
     $("reviewer-seats").replaceChildren(...reviewers.map(mountReviewer));
-    $("challenger-rigor").value = doc.challenger?.rigor || "standard";
-    placeSeat($("challenger-seat"), doc.challenger);
-    $("synth-same").checked = !doc.synthesizer;
-    placeSeat($("synth-seat"), doc.synthesizer);
-    $("final-same").checked = !doc.final_challenge;
-    placeSeat($("final-seat"), doc.final_challenge, true);
+    $("claim-challenger-rigor").value = doc.claim_challenger?.rigor || "standard";
+    placeSeat($("claim-challenger-seat"), doc.claim_challenger);
+    $("reconciler-same").checked = !doc.reconciler;
+    placeSeat($("reconciler-seat"), doc.reconciler);
+    $("final-same").checked = !doc.final_challenger;
+    placeSeat($("final-seat"), doc.final_challenger, true);
     $("baseline-isolation").checked = Boolean(doc.require_baseline_isolation);
     $("combine-challenge").checked = Boolean(doc.combine_challenge_and_classify);
     const limited = Array.isArray(doc.providers);
@@ -1537,7 +1537,7 @@ $("baseline-on").addEventListener("change", () => {
   if ($("baseline-on").checked) $("combine-challenge").checked = false;
   applyRecipeLocks();
 });
-for (const id of ["synth-same", "final-same", "provider-any", "provider-only"]) {
+for (const id of ["reconciler-same", "final-same", "provider-any", "provider-only"]) {
   $(id).addEventListener("change", applyRecipeLocks);
 }
 command($("recipe-mode-form"), () => setRecipeMode("form"));
@@ -1781,7 +1781,7 @@ async function openComments(id, {force = false, preserveEdits = false} = {}) {
     const discussPanel = document.createElement("details");
     discussPanel.className = "discuss-panel";
     const discussSummary = document.createElement("summary");
-    discussSummary.textContent = "Discuss with challenger";
+    discussSummary.textContent = "Discuss with claim challenger";
     const revNote = document.createElement("p");
     revNote.className = "muted";
     revNote.textContent =
@@ -1796,7 +1796,7 @@ async function openComments(id, {force = false, preserveEdits = false} = {}) {
     questionInput.setAttribute("aria-label", `Question for ${item.id}`);
     const askBtn = document.createElement("button");
     askBtn.type = "button";
-    askBtn.textContent = "Ask challenger";
+    askBtn.textContent = "Ask claim challenger";
     const discussResult = document.createElement("div");
     discussResult.className = "discuss-result";
     discussResult.hidden = true;
@@ -1843,7 +1843,7 @@ async function openComments(id, {force = false, preserveEdits = false} = {}) {
         commentError(error.message);
       } finally {
         askBtn.disabled = false;
-        askBtn.textContent = "Ask challenger";
+        askBtn.textContent = "Ask claim challenger";
       }
     };
     post.onclick = () => {
@@ -2331,7 +2331,7 @@ function openSelectedLens() {
     const lens = (config.lenses || []).find(item => item.id === id);
     setLensFields({
       title: lens.label,
-      source: "Built-in lens. Use it as a template to start your own, or replace its checklist on one reviewer seat.",
+      source: "Built-in lens. Use it as a template to start your own, or replace its checklist on one reviewer.",
       id,
       heading: lens.label,
       checklist: lens.instructions,

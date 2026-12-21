@@ -5,11 +5,11 @@ from __future__ import annotations
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationError
 
 from magoo.method.lenses import LENS_DEFINITIONS, LENSES
 from magoo.recipes.loader import RecipeError, parse_recipe
-from magoo.recipes.models import Recipe, Seat
+from magoo.recipes.models import AgentConfig, Recipe
 
 COMPANIES: tuple[tuple[str, str], ...] = (
     ("anthropic", "Anthropic"),
@@ -56,7 +56,7 @@ class _FormModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-class SeatForm(_FormModel):
+class AgentForm(_FormModel):
     """One seat as the form edits it. Blank strings mean "leave unset"."""
 
     tool: str = ""
@@ -68,13 +68,13 @@ class SeatForm(_FormModel):
     search_commands: bool = False
 
 
-class ReviewerForm(SeatForm):
+class ReviewerForm(AgentForm):
     id: str = "reviewer"
     lenses: Literal["all"] | list[str] = "all"
     lens_instructions: dict[str, str] = Field(default_factory=dict)
 
 
-class ChallengerForm(SeatForm):
+class ClaimChallengerForm(AgentForm):
     rigor: Literal["standard", "strict"] = "standard"
 
 
@@ -89,11 +89,18 @@ class ReportingForm(_FormModel):
 class RecipeForm(_FormModel):
     description: str = ""
     providers: list[str] | None = None
-    baseline: SeatForm | None = None
+    baseline: AgentForm | None = None
     reviewers: list[ReviewerForm] = Field(min_length=1)
-    challenger: ChallengerForm = Field(default_factory=ChallengerForm)
-    synthesizer: SeatForm | None = None
-    final_challenge: SeatForm | None = None
+    claim_challenger: ClaimChallengerForm = Field(
+        default_factory=ClaimChallengerForm,
+        validation_alias=AliasChoices("claim_challenger", "challenger"),
+    )
+    reconciler: AgentForm | None = Field(
+        default=None, validation_alias=AliasChoices("reconciler", "synthesizer")
+    )
+    final_challenger: AgentForm | None = Field(
+        default=None, validation_alias=AliasChoices("final_challenger", "final_challenge")
+    )
     combine_challenge_and_classify: bool = False
     require_baseline_isolation: bool = False
     turn_timeout: str = "15m"
@@ -119,12 +126,15 @@ def recipe_form(recipe: Recipe) -> dict[str, Any]:
         "providers": None if recipe.providers is None else list(recipe.providers),
         "baseline": None if recipe.baseline is None else _seat_form(recipe.baseline),
         "reviewers": [_reviewer_form(reviewer) for reviewer in recipe.reviewers],
-        "challenger": {**_seat_form(recipe.challenger), "rigor": recipe.challenger.rigor},
-        "synthesizer": None if recipe.synthesizer is None else _seat_form(recipe.synthesizer),
-        "final_challenge": (
+        "claim_challenger": {
+            **_seat_form(recipe.claim_challenger),
+            "rigor": recipe.claim_challenger.rigor,
+        },
+        "reconciler": None if recipe.reconciler is None else _seat_form(recipe.reconciler),
+        "final_challenger": (
             None
-            if recipe.final_challenge is None
-            else _seat_form(recipe.final_challenge, inherit=True)
+            if recipe.final_challenger is None
+            else _seat_form(recipe.final_challenger, inherit=True)
         ),
         "combine_challenge_and_classify": recipe.combine_challenge_and_classify,
         "require_baseline_isolation": recipe.require_baseline_isolation,
@@ -150,7 +160,7 @@ def dump_recipe_form(data: dict[str, Any], *, name: str) -> str:
     return text if text.endswith("\n") else f"{text}\n"
 
 
-def _seat_form(seat: Seat, *, inherit: bool = False) -> dict[str, Any]:
+def _seat_form(seat: AgentConfig, *, inherit: bool = False) -> dict[str, Any]:
     values = {
         "tool": seat.tool or "",
         "model": seat.model or "",
@@ -184,13 +194,13 @@ def _document(form: RecipeForm, *, name: str) -> dict[str, Any]:
         document["providers"] = providers
     document["baseline"] = None if form.baseline is None else _seat_document(form.baseline)
     document["reviewers"] = [_reviewer_document(reviewer) for reviewer in form.reviewers]
-    challenger = _seat_document(form.challenger)
-    challenger["rigor"] = form.challenger.rigor
-    document["challenger"] = challenger
-    if form.synthesizer is not None:
-        document["synthesizer"] = _seat_document(form.synthesizer)
-    if form.final_challenge is not None:
-        document["final_challenge"] = _seat_document(form.final_challenge, inherit=True)
+    claim_challenger = _seat_document(form.claim_challenger)
+    claim_challenger["rigor"] = form.claim_challenger.rigor
+    document["claim_challenger"] = claim_challenger
+    if form.reconciler is not None:
+        document["reconciler"] = _seat_document(form.reconciler)
+    if form.final_challenger is not None:
+        document["final_challenger"] = _seat_document(form.final_challenger, inherit=True)
     if form.combine_challenge_and_classify:
         document["combine_challenge_and_classify"] = True
     if form.require_baseline_isolation:
@@ -208,7 +218,7 @@ def _document(form: RecipeForm, *, name: str) -> dict[str, Any]:
     return document
 
 
-def _seat_document(seat: SeatForm, *, inherit: bool = False) -> dict[str, Any]:
+def _seat_document(seat: AgentForm, *, inherit: bool = False) -> dict[str, Any]:
     values = {
         "tool": seat.tool.strip() or None,
         "model": seat.model.strip() or None,

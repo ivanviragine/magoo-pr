@@ -60,7 +60,7 @@ def test_review_option_contract(
         (("-m", "model-name"), "model", "model-name"),
         (("-e", "high"), "effort", "high"),
         (("--no-baseline",), "no_baseline", True),
-        (("--reviewer", "security:claude"), "seat", ["security:claude"]),
+        (("--reviewer", "security:claude"), "reviewer", ["security:claude"]),
         (("--seat-options", "reviewer={}"), "seat_options", ["reviewer={}"]),
         (
             ("--providers", "openai", "--providers", "anthropic"),
@@ -85,7 +85,7 @@ def test_review_option_contract(
         (("--timeout", "45"), "timeout", 45),
         (("--keep-worktree",), "keep_worktree", True),
     ]
-    for stage in ("baseline", "challenge", "synthesizer", "final-challenge"):
+    for stage in ("baseline", "claim-challenger", "reconciler", "final-challenger"):
         for key, value in (("tool", "claude"), ("model", "staged-model"), ("effort", "medium")):
             options.append(((f"--{stage}-{key}", value), f"{stage.replace('-', '_')}_{key}", value))
 
@@ -95,6 +95,18 @@ def test_review_option_contract(
     assert captured[-1]["recipe_ref"] == "deep"
     assert captured[-1].get("include_launch_snapshot", False) is (entry == "check")
     assert captured[-1]["overrides"] == {key: value for _, key, value in options}
+
+    # Existing CLI spellings still resolve to exactly the same overrides.
+    legacy_flags = [
+        item.replace("--claim-challenger-", "--challenge-")
+        .replace("--reconciler-", "--synthesizer-")
+        .replace("--final-challenger-", "--final-challenge-")
+        .replace("--reviewer", "--seat")
+        for item in flags
+    ]
+    result = runner.invoke(app, [*args, "--preset", "deep", *legacy_flags])
+    assert result.exit_code == 0, result.output
+    assert captured[-1] == captured[-2]
 
     result = runner.invoke(app, args)
     assert result.exit_code == 0, result.output

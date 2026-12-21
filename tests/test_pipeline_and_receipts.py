@@ -325,8 +325,9 @@ def test_standard_pipeline_enforces_isolated_baseline_and_verifies_receipts(
 
     assert result.trustworthy
     assert any("Stage 1:" in line for line in progress_lines)
-    assert any("[baseline] baseline done" in line for line in progress_lines)
-    assert any("[challenger] challenger done" in line for line in progress_lines)
+    assert any("Blind baseline done" in line for line in progress_lines)
+    for role in ("Claim challenger", "Reconciler", "Final challenger"):
+        assert any(f"{role} done" in line for line in progress_lines)
     assert result.exit_code == EXIT_P1
     assert len(seen_baseline_workspace) == 1
     assert result.receipts.overall_passed is True
@@ -363,9 +364,9 @@ def test_quick_recipe_runs_every_phase_even_with_no_findings(
         recipe_ref="quick",
         overrides={
             "tool": "claude",
-            "final_challenge_tool": "codex",
-            "final_challenge_model": "gpt-6.2-sol",
-            "final_challenge_effort": "high",
+            "final_challenger_tool": "codex",
+            "final_challenger_model": "gpt-6.2-sol",
+            "final_challenger_effort": "high",
             "seat_options": ['final-challenge={"instructions":"Check release assumptions."}'],
         },
     )
@@ -742,7 +743,7 @@ def test_legacy_journal_renders_and_resumes(
     assert set(store.turns(run)) == {"t1", "t2"}
     report = render_html(run, plan, None, None, run_state={"status": "interrupted"})
     assert "<h1>Review interrupted</h1>" in report
-    assert "Last recorded stage · Draft challenge" in report
+    assert "Last recorded stage · Claim challenge" in report
 
     def ask(request: AskRequest, **_kwargs: object) -> AskResult:
         if "Phase 5 (Adversarial Challenge)" in request.prompt:
@@ -920,7 +921,7 @@ def test_prior_rerun_verifies_resolution_and_preserves_new_findings(
     t2 = local_target.resolve(repo)
     overrides = {"tool": "claude"}
     if cursor_retry:
-        overrides.update(synthesizer_tool="cursor", synthesizer_model="composer-2.5")
+        overrides.update(reconciler_tool="cursor", reconciler_model="composer-2.5")
     cfg2 = resolve_run_config(
         repo_root=repo,
         trusted_source=t2.trusted_source,
@@ -1406,7 +1407,7 @@ def test_require_baseline_isolation_rechecks_enforcement_on_execution_and_resume
 def test_phase9_zero_tool_steps_warning_distinguishes_zero_from_unavailable() -> None:
     from magoo.engine.receipts import (
         BaselineReceipt,
-        ChallengerReceipt,
+        ClaimChallengerReceipt,
         FinalChallengeReceipt,
         ReconcilerReceipt,
         ReviewerReceipt,
@@ -1420,7 +1421,7 @@ def test_phase9_zero_tool_steps_warning_distinguishes_zero_from_unavailable() ->
             reviewers=[
                 ReviewerReceipt(seat_id="rev", status="confirmed", tool_steps=2, turn_id="t1")
             ],
-            challenger=ChallengerReceipt(
+            challenger=ClaimChallengerReceipt(
                 status="confirmed", input_ids=["F1"], tool_steps=2, turn_id="t2"
             ),
             reconciler=ReconcilerReceipt(
@@ -2627,7 +2628,11 @@ def test_schemaless_challenger_recovers_from_malformed_evidence_without_hiding_f
         repo_root=repo_with_branch,
         trusted_source=target.trusted_source,
         recipe_ref="standard",
-        overrides={"tool": "claude", "challenge_tool": "cursor", "challenge_model": "composer-2.5"},
+        overrides={
+            "tool": "claude",
+            "claim_challenger_tool": "cursor",
+            "claim_challenger_model": "composer-2.5",
+        },
     )
     plan, inputs = build_plan(
         repo_root=repo_with_branch,
@@ -2650,7 +2655,7 @@ def test_schemaless_challenger_recovers_from_malformed_evidence_without_hiding_f
             "relevance": "Typecheck failed at app.py:6.",
         },
     ]
-    challenger_prompts: list[str] = []
+    claim_challenger_prompts: list[str] = []
     prompts_seen: dict[str, str] = {}
 
     def fake_ask(request: AskRequest, **_kwargs: object) -> AskResult:
@@ -2666,14 +2671,14 @@ def test_schemaless_challenger_recovers_from_malformed_evidence_without_hiding_f
         if "Phase 5 (Adversarial Challenge)" in p:
             assert request.backend.tool is api.AIToolID.CURSOR
             assert request.response_schema is None
-            challenger_prompts.append(p)
+            claim_challenger_prompts.append(p)
             challenge = _challenge_payload(["F1"])
             challenge["verdicts"][0].update(
                 verdict=verdict,
                 code_evidence=[
                     {"path": "app.py", "start_line": 6, "end_line": 5, "excerpt": "return a / b"}
                 ],
-                ci_evidence=[attempts_ci[len(challenger_prompts) - 1]],
+                ci_evidence=[attempts_ci[len(claim_challenger_prompts) - 1]],
             )
             return _ok_result(request, challenge, as_json_output=False)
         prompts_seen["reconciler"] = p
@@ -2681,8 +2686,8 @@ def test_schemaless_challenger_recovers_from_malformed_evidence_without_hiding_f
 
     result = pipeline.execute_run(run_folder, ask=fake_ask, target=target, config=config)
 
-    assert len(challenger_prompts) == ATTEMPTS_PER_TURN
-    first, retry = challenger_prompts
+    assert len(claim_challenger_prompts) == ATTEMPTS_PER_TURN
+    first, retry = claim_challenger_prompts
     example = first.split("## Output format (strict JSON)", 1)[1].split("```json\n", 1)[1]
     example_ci = json.loads(example.split("\n```", 1)[0])["verdicts"][0]["ci_evidence"]
     assert [set(entry) for entry in example_ci] == [
@@ -2733,3 +2738,11 @@ def test_schemaless_challenger_recovers_from_malformed_evidence_without_hiding_f
     assert stored["code_evidence"][0]["end_line"] == 6
     kept, _ = pipeline._restore_committed(run_folder)
     assert list(kept[("challenger", "challenger")].discarded) == challenger.discarded_evidence
+
+
+def test_receipt_reads_legacy_draft_ids_as_claims() -> None:
+    from magoo.engine.receipts import ReviewerReceipt
+
+    saved = ReviewerReceipt.model_validate({"seat_id": "security", "draft_ids": ["F1"]})
+    assert saved.claim_ids == ["F1"]
+    assert saved.model_dump()["claim_ids"] == ["F1"]

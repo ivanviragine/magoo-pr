@@ -544,7 +544,7 @@ def test_tools_report_open_setup_global_and_interactive_recipe_wizard(
     assert written.is_file()
     text = written.read_text(encoding="utf-8")
     assert "tool: codex" in text and "tool: claude" in text and "rigor: strict" in text
-    assert "final_challenge:\n  tool: codex" in text
+    assert "final_challenger:\n  tool: codex" in text
 
 
 def test_post_increased_cap_preserves_edits_and_adds_missing_inline_drafts(

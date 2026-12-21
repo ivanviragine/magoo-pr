@@ -23,8 +23,8 @@ start a new review instead.
 | `receipts.json` | Machine-verifiable stage receipts: context hash, baseline seal, lens coverage, reconciliation, and final challenge decisions |
 | `rejected-outputs/` | Raw output of each attempt Magoo rejected (unparseable JSON, schema errors, or failed receipt checks), with the errors, for diagnosing failed stages |
 | `baseline-review.md` | Blind first-impressions pass, present when the baseline completes |
-| `findings-draft.md` | All candidate findings from every reviewer seat |
-| `findings-final.md` | Candidates that passed the draft challenge, with its verdicts and refutation notes |
+| `findings-draft.md` | Claims raised by each reviewer |
+| `findings-final.md` | Claims that passed the claim challenge, with its verdicts and refutation notes |
 | `reconciliation.md` | Baseline vs. method witness-by-witness reconciliation |
 | `classification.md` | Human-readable defects, release checks, and dropped items |
 | `final-challenge.md` | Phase 9 evidence and verdicts for the proposed final report |
@@ -49,7 +49,7 @@ Every structured stage output is validated against strict Pydantic schemas (with
 native `response_schema` where supported by CROSSBY, or JSON-from-text with
 automatic repair retry). New plans require the full sequence.
 
-1. Every review that starts the pipeline runs the baseline, lens review, draft challenge, reconciliation,
+1. Every review that starts the pipeline runs the baseline, lens review, claim challenge, reconciliation,
    classification, and final challenge, even when a candidate list is empty.
 2. The final challenge tries to refute the proposed report, including baseline
    promotions. It gives one evidence-backed verdict per finding and checks the

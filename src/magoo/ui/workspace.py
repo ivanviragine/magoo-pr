@@ -69,8 +69,8 @@ _ACTION_LABELS = {
 _STAGES = (
     ("snapshot", "Snapshot"),
     ("reviewers", "Reviewers"),
-    ("challenge", "Challenge"),
-    ("reconcile", "Reconcile"),
+    ("challenge", "Claim challenge"),
+    ("reconcile", "Reconciliation"),
     ("final", "Final challenge"),
 )
 
@@ -125,6 +125,7 @@ def _plan_brief(plan: Plan) -> dict[str, Any]:
         {
             "id": seat.id,
             "stage": "final challenge" if seat.stage == "final-challenge" else seat.stage,
+            "label": seat.label,
             "tool": seat.tool,
             "model": seat.model or f"{seat.tool} default",
             "effort": seat.effort or "default",
@@ -145,8 +146,9 @@ def _plan_brief(plan: Plan) -> dict[str, Any]:
                 {
                     "id": "final challenge",
                     "stage": "final challenge",
+                    "label": "Final challenger",
                     "tool": final.tool,
-                    "model": final.model or "challenger seat",
+                    "model": final.model or "claim challenger",
                     "effort": final.effort or "default",
                     "lenses": [],
                 }

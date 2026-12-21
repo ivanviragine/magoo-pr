@@ -10,7 +10,7 @@ from magoo.engine import routes
 from magoo.engine.plan import Plan
 from magoo.engine.receipts import RunReceipts
 from magoo.findings.models import Finding, RunOutcome
-from magoo.recipes.models import ResolvedRunConfig
+from magoo.recipes.models import ResolvedRunConfig, role_label
 from magoo.targets.base import ReviewTarget
 from magoo.ui.console import console
 
@@ -26,10 +26,10 @@ def render_run_header(plan: Plan, target: ReviewTarget, config: ResolvedRunConfi
     console.kv("target", f"{target.kind} · base {target.base or '—'}")
     console.kv("files changed", str(len(target.files)))
     for key, value in config.summary_rows():
-        if key not in {"baseline", "reviewers", "challenger"}:
+        if key not in {"blind baseline", "reviewers", "claim challenger"}:
             console.kv(key, value)
     for seat in plan.seats:
-        console.kv(seat.id, f"{seat.tool} / {seat.model}")
+        console.kv(seat.label, f"{seat.tool} / {seat.model}")
     if plan.companies:
         console.kv("companies", ", ".join(routes.display(c) for c in plan.companies))
     if plan.prior is not None:
@@ -70,7 +70,7 @@ def render_receipt_summary(receipts: RunReceipts) -> None:
     status_label = "Receipts verified" if receipts.overall_passed else "Receipts FAILED"
     badge = (
         f"{status_label} · firewall={receipts.firewall_status} · "
-        f"reviewers={seats_done}/{total_seats} · challenger={receipts.challenger.status}"
+        f"reviewers={seats_done}/{total_seats} · claim challenger={receipts.challenger.status}"
     )
     if receipts.final_challenge is not None:
         badge += f" · final challenge={receipts.final_challenge.status}"
@@ -144,7 +144,7 @@ def render_outcome(outcome: RunOutcome, *, run_id: int, run_dir: str) -> None:
         for item in outcome.disagreements:
             console.untrusted(f"  · {item.topic}")
             for pos in item.positions:
-                console.untrusted(f"      {pos.participant}: {pos.position}")
+                console.untrusted(f"      {role_label(pos.participant)}: {pos.position}")
 
     console.empty()
     console.kv("run", f"#{run_id}")
@@ -155,7 +155,7 @@ def render_outcome(outcome: RunOutcome, *, run_id: int, run_dir: str) -> None:
 def _render_finding(finding: Finding) -> None:
     style = _PRIORITY_STYLE.get(finding.priority, "p3")
     status_tag = "" if finding.status == "open" else f" [{finding.status.upper()}]"
-    who = ", ".join(finding.raised_by)
+    who = ", ".join(map(role_label, finding.raised_by))
     fams = ", ".join(routes.display(f) for f in finding.families)
     lenses = f"lens {', '.join(finding.lenses)}" if finding.lenses else ""
     prov = " · ".join(p for p in (who, fams, lenses) if p)

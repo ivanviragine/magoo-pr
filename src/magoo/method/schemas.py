@@ -80,7 +80,7 @@ class LensNote(_StrictModel):
     notes: NonEmpty
 
 
-class DraftCandidate(_StrictModel):
+class Claim(_StrictModel):
     title: NonEmpty
     lens: NonEmpty
     location: NonEmpty
@@ -92,7 +92,7 @@ class DraftCandidate(_StrictModel):
 class ReviewerOutput(_StrictModel):
     comprehension: Comprehension
     lens_notes: list[LensNote]
-    findings: list[DraftCandidate]
+    findings: list[Claim]
 
 
 # --- Stage 2: Adversarial Challenge (Phases 5-6) ---------------------------
@@ -279,7 +279,7 @@ class PriorVerdictItem(_StrictModel):
     objection: str | None = None
 
 
-class ReconcileClassifyOutput(_StrictModel):
+class ReconciliationResult(_StrictModel):
     reconciliation: ReconciliationSection
     status: Literal["clean", "findings"]
     findings: list[ClassifiedFinding]
@@ -289,7 +289,7 @@ class ReconcileClassifyOutput(_StrictModel):
     prior_verdicts: list[PriorVerdictItem]
 
     @model_validator(mode="after")
-    def _status_matches(self) -> ReconcileClassifyOutput:
+    def _status_matches(self) -> ReconciliationResult:
         if self.status == "clean" and self.findings:
             raise ValueError("status 'clean' requires an empty findings list")
         if self.status == "findings" and not self.findings:

@@ -34,7 +34,7 @@ PullRequestRef = Annotated[
 ]
 
 
-# --- Recipe & Seat Overrides ----------------------------------------------
+# --- Recipe & role overrides ----------------------------------------------
 
 RecipeOpt = Annotated[
     str | None,
@@ -43,7 +43,7 @@ RecipeOpt = Annotated[
         "-r",
         "--preset",
         "-p",
-        help=f"Recipe name or YAML path. Built-in starters: {', '.join(starter_names())}.",
+        help=f"Recipe name or YAML path. Built-in recipes: {', '.join(starter_names())}.",
     ),
 ]
 
@@ -52,7 +52,7 @@ Tool = Annotated[
     typer.Option(
         "--tool",
         "-t",
-        help="Override tool for recipe seats. Set tools on ad-hoc reviewers with --seat.",
+        help="Override tool for recipe seats. Set tools on ad-hoc reviewers with --reviewer.",
     ),
 ]
 Model = Annotated[
@@ -60,7 +60,7 @@ Model = Annotated[
     typer.Option(
         "--model",
         "-m",
-        help="Override model for recipe seats. Set models on ad-hoc reviewers with --seat.",
+        help="Override model for recipe seats. Set models on ad-hoc reviewers with --reviewer.",
     ),
 ]
 Effort = Annotated[
@@ -85,46 +85,72 @@ NoBaseline = Annotated[
     typer.Option("--no-baseline", hidden=True),
 ]
 
-ChallengeTool = Annotated[
-    str | None,
-    typer.Option("--challenge-tool", help="Override AI tool for the fresh adversarial challenger."),
-]
-ChallengeModel = Annotated[
-    str | None,
-    typer.Option("--challenge-model", help="Override model for the adversarial challenger."),
-]
-ChallengeEffort = Annotated[
-    str | None,
-    typer.Option("--challenge-effort", help="Override effort for the adversarial challenger."),
-]
-SynthesizerTool = Annotated[
-    str | None,
-    typer.Option("--synthesizer-tool", help="Override AI tool for Stage 3 reconciler/synthesizer."),
-]
-SynthesizerModel = Annotated[
-    str | None,
-    typer.Option("--synthesizer-model", help="Override model for Stage 3 reconciler/synthesizer."),
-]
-SynthesizerEffort = Annotated[
+ClaimChallengerTool = Annotated[
     str | None,
     typer.Option(
-        "--synthesizer-effort", help="Override effort for Stage 3 reconciler/synthesizer."
+        "--claim-challenger-tool",
+        "--challenge-tool",
+        help="Override AI tool for the claim challenger.",
     ),
 ]
-FinalChallengeTool = Annotated[
+ClaimChallengerModel = Annotated[
     str | None,
     typer.Option(
-        "--final-challenge-tool", help="Override AI tool for the Phase 9 final challenge."
+        "--claim-challenger-model",
+        "--challenge-model",
+        help="Override model for the claim challenger.",
     ),
 ]
-FinalChallengeModel = Annotated[
-    str | None,
-    typer.Option("--final-challenge-model", help="Override model for the Phase 9 final challenge."),
-]
-FinalChallengeEffort = Annotated[
+ClaimChallengerEffort = Annotated[
     str | None,
     typer.Option(
-        "--final-challenge-effort", help="Override effort for the Phase 9 final challenge."
+        "--claim-challenger-effort",
+        "--challenge-effort",
+        help="Override effort for the claim challenger.",
+    ),
+]
+ReconcilerTool = Annotated[
+    str | None,
+    typer.Option(
+        "--reconciler-tool", "--synthesizer-tool", help="Override AI tool for Stage 3 reconciler."
+    ),
+]
+ReconcilerModel = Annotated[
+    str | None,
+    typer.Option(
+        "--reconciler-model", "--synthesizer-model", help="Override model for Stage 3 reconciler."
+    ),
+]
+ReconcilerEffort = Annotated[
+    str | None,
+    typer.Option(
+        "--reconciler-effort",
+        "--synthesizer-effort",
+        help="Override effort for Stage 3 reconciler.",
+    ),
+]
+FinalChallengerTool = Annotated[
+    str | None,
+    typer.Option(
+        "--final-challenger-tool",
+        "--final-challenge-tool",
+        help="Override AI tool for the Phase 9 final challenger.",
+    ),
+]
+FinalChallengerModel = Annotated[
+    str | None,
+    typer.Option(
+        "--final-challenger-model",
+        "--final-challenge-model",
+        help="Override model for the Phase 9 final challenger.",
+    ),
+]
+FinalChallengerEffort = Annotated[
+    str | None,
+    typer.Option(
+        "--final-challenger-effort",
+        "--final-challenge-effort",
+        help="Override effort for the Phase 9 final challenger.",
     ),
 ]
 SeatOptions = Annotated[
@@ -137,14 +163,13 @@ SeatOptions = Annotated[
         ),
     ),
 ]
-ReviewerSeatOpt = Annotated[
+ReviewerOpt = Annotated[
     list[str] | None,
     typer.Option(
-        "--seat",
         "--reviewer",
+        "--seat",
         help=(
-            "Ad-hoc reviewer seat LENSES:TOOL[:MODEL[:EFFORT]] "
-            "(replaces recipe reviewers). Repeatable."
+            "Ad-hoc reviewer LENSES:TOOL[:MODEL[:EFFORT]] (replaces recipe reviewers). Repeatable."
         ),
     ),
 ]
@@ -204,7 +229,7 @@ Instruction = Annotated[
     typer.Option(
         "--instruction",
         "-i",
-        help="Extra focus during review, both challenges, and synthesis. Repeatable.",
+        help="Extra focus during review, both challenges, and reconciliation. Repeatable.",
     ),
 ]
 Context = Annotated[
@@ -307,16 +332,16 @@ def _review_overrides(
     baseline_model: BaselineModel = None,
     baseline_effort: BaselineEffort = None,
     no_baseline: NoBaseline = None,
-    challenge_tool: ChallengeTool = None,
-    challenge_model: ChallengeModel = None,
-    challenge_effort: ChallengeEffort = None,
-    synthesizer_tool: SynthesizerTool = None,
-    synthesizer_model: SynthesizerModel = None,
-    synthesizer_effort: SynthesizerEffort = None,
-    final_challenge_tool: FinalChallengeTool = None,
-    final_challenge_model: FinalChallengeModel = None,
-    final_challenge_effort: FinalChallengeEffort = None,
-    seat: ReviewerSeatOpt = None,
+    claim_challenger_tool: ClaimChallengerTool = None,
+    claim_challenger_model: ClaimChallengerModel = None,
+    claim_challenger_effort: ClaimChallengerEffort = None,
+    reconciler_tool: ReconcilerTool = None,
+    reconciler_model: ReconcilerModel = None,
+    reconciler_effort: ReconcilerEffort = None,
+    final_challenger_tool: FinalChallengerTool = None,
+    final_challenger_model: FinalChallengerModel = None,
+    final_challenger_effort: FinalChallengerEffort = None,
+    reviewer: ReviewerOpt = None,
     capacity_candidate: Annotated[
         list[str] | None,
         typer.Option(

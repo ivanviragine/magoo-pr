@@ -34,7 +34,14 @@ from magoo.engine.workspaces import owned_seat_workspace, review_directory
 from magoo.findings.evidence import FindingError, load_completed_outcome
 from magoo.git.trusted import TrustedTree, TrustedTreeError, normalize_tree_path
 from magoo.project_lenses import LensError, assigned_library_lenses
-from magoo.recipes.models import PostMode, ResolvedRunConfig, ReviewerSeat, Rigor, Seat
+from magoo.recipes.models import (
+    AgentConfig,
+    PostMode,
+    ResolvedRunConfig,
+    Reviewer,
+    Rigor,
+    role_label,
+)
 from magoo.targets.base import ReviewTarget, TrustedSource
 from magoo.targets.ci import CIStatus
 
@@ -76,6 +83,10 @@ class PlanSeat(_Model):
     search_commands: bool = False
     skills: list[str] = Field(default_factory=list)
     mcp: list[str] = Field(default_factory=list)
+
+    @property
+    def label(self) -> str:
+        return self.id if self.stage == "reviewer" else role_label(self.stage)
 
     @model_serializer(mode="wrap")
     def _serialize(self, handler: Any) -> dict[str, Any]:
@@ -167,7 +178,7 @@ class Plan(_Model):
         for item in self.seats:
             if item.stage == "final-challenge":
                 return item
-        # Original version-3 plans ran Phase 9 with the draft-challenge seat.
+        # Original version-3 plans ran Phase 9 with the claim challenger.
         return self.seat("challenger")
 
     def dump(self) -> dict[str, Any]:
@@ -309,7 +320,7 @@ def restore_mcp_definitions(plan: Plan, inputs: PlanInputs, root: Path) -> None:
             definition = server.model_dump(mode="json") if server is not None else None
             if definition is None or _digest(definition) != plan.mcp_digests.get(name):
                 raise PlanError(
-                    f"{seat.id}: MCP server `{name}` changed or was not pinned. "
+                    f"{seat.label}: MCP server `{name}` changed or was not pinned. "
                     "Start a new review plan."
                 )
             inputs.mcp_defs.setdefault(seat.id, {})[name] = definition
@@ -322,11 +333,13 @@ def _read_seat_skills(
     for given in skill_paths:
         folder = (root / given).resolve()
         if not (folder / "SKILL.md").is_file():
-            raise PlanError(f"{seat_id}: skill `{given}` needs a SKILL.md.")
+            raise PlanError(f"{role_label(seat_id)}: skill `{given}` needs a SKILL.md.")
         files: dict[str, SkillResource | str] = {}
         for path in sorted(folder.rglob("*")):
             if path.is_symlink():
-                raise PlanError(f"{seat_id}: skill `{given}` contains a symlink: {path.name}")
+                raise PlanError(
+                    f"{role_label(seat_id)}: skill `{given}` contains a symlink: {path.name}"
+                )
             if path.is_file():
                 files[path.relative_to(folder).as_posix()] = SkillResource.from_bytes(
                     path.read_bytes(), path.stat().st_mode
@@ -373,9 +386,9 @@ def review_restrictions(
     return required
 
 
-def _lens_instructions(seat: Seat, lenses: list[str]) -> dict[str, str]:
-    """Checklists this reviewer seat replaces. Other stages have none."""
-    if not isinstance(seat, ReviewerSeat):
+def _lens_instructions(seat: AgentConfig, lenses: list[str]) -> dict[str, str]:
+    """Checklists this reviewer replaces. Other stages have none."""
+    if not isinstance(seat, Reviewer):
         return {}
     assigned = set(lenses)
     return {slug: text for slug, text in seat.lens_instructions.items() if slug in assigned}
@@ -385,7 +398,7 @@ def _preflight_seat(
     *,
     seat_id: str,
     stage: str,
-    seat: Seat,
+    seat: AgentConfig,
     model_source: str | None,
     lenses: list[str],
     root: Path,
@@ -398,12 +411,13 @@ def _preflight_seat(
     require_baseline_isolation: bool = False,
     capacity_check: Callable[[AskRequest], None] | None = None,
 ) -> PlanSeat:
+    label = role_label(seat_id)
     lens_instructions = _lens_instructions(seat, lenses)
     tool_str = seat.tool or "claude"
     try:
         tool_id = AIToolID(tool_str)
     except ValueError:
-        refusals.append(f"{seat_id}: unknown Crossby tool `{tool_str}`.")
+        refusals.append(f"{label}: unknown Crossby tool `{tool_str}`.")
         return PlanSeat(
             id=seat_id,
             stage=stage,
@@ -420,7 +434,7 @@ def _preflight_seat(
         try:
             effort_enum = EffortLevel(seat.effort)
         except ValueError:
-            refusals.append(f"{seat_id}: unknown effort level `{seat.effort}`.")
+            refusals.append(f"{label}: unknown effort level `{seat.effort}`.")
 
     family: str | None = None
     companies: list[str] = []
@@ -440,7 +454,7 @@ def _preflight_seat(
                     )
                     route_notice = f"Local project settings would route through {previous}."
     except routes.RouteError as exc:
-        refusals.append(f"{seat_id}: route cannot be determined: {exc}")
+        refusals.append(f"{label}: route cannot be determined: {exc}")
 
     version: str | None = None
     restrictions: dict[str, str] = {}
@@ -491,12 +505,12 @@ def _preflight_seat(
             detail = f": {item.mechanism}" if item.mechanism else ""
             if item.channel is RestrictionChannel.READS_OUTSIDE_WORKSPACE:
                 refusals.append(
-                    f"{seat_id}: {tool_id.value} cannot verify outside-workspace read isolation "
+                    f"{label}: {tool_id.value} cannot verify outside-workspace read isolation "
                     f"(`{item.channel.value}` not blocked){detail}."
                 )
             else:
                 refusals.append(
-                    f"{seat_id}: {tool_id.value} cannot run read-only "
+                    f"{label}: {tool_id.value} cannot run read-only "
                     f"(`{item.channel.value}` not blocked){detail}."
                 )
         if (
@@ -508,11 +522,11 @@ def _preflight_seat(
             )
         ):
             refusals.append(
-                f"{seat_id}: {tool_id.value} did not report verified outside-workspace read "
+                f"{label}: {tool_id.value} did not report verified outside-workspace read "
                 "isolation (required by baseline isolation policy)."
             )
     except (api.AskError, api.WorkspaceError, OSError, ValueError) as exc:
-        refusals.append(f"{seat_id}: {tool_id.value} cannot run this seat: {exc}")
+        refusals.append(f"{label}: {tool_id.value} cannot run this seat: {exc}")
 
     return PlanSeat(
         id=seat_id,
@@ -537,7 +551,7 @@ def _preflight_seat(
 
 def _reviewer_with_capacity(
     *,
-    site: tuple[str, str, Seat, list[str]],
+    site: tuple[str, str, AgentConfig, list[str]],
     candidates: tuple[str, ...],
     allowed: tuple[str, ...] | None,
     root: Path,
@@ -643,9 +657,11 @@ def build_plan(
     """Assemble and preflight the complete execution plan without invoking any model."""
     recipe = config.recipe
     if recipe.baseline is None or recipe.combine_challenge_and_classify:
-        raise PlanError("A review plan requires the baseline, challenger, and synthesizer.")
+        raise PlanError(
+            "A review plan requires the blind baseline, claim challenger, and reconciler."
+        )
     if config.capacity_candidates and len(recipe.reviewers) != 1:
-        raise PlanError("Capacity candidates require a recipe with one reviewer seat.")
+        raise PlanError("Capacity candidates require a recipe with one reviewer.")
     diff_bytes = target.diff.encode("utf-8")
     turn_timeout = recipe.turn_timeout
     if config.auto_turn_timeout:
@@ -679,15 +695,15 @@ def build_plan(
         else None
     )
 
-    seat_specs: list[tuple[str, str, Seat, list[str]]] = [
+    seat_specs: list[tuple[str, str, AgentConfig, list[str]]] = [
         ("baseline", "baseline", recipe.baseline, [])
     ]
     for rev in recipe.reviewers:
         seat_specs.append((rev.id, "reviewer", rev, list(rev.resolved_lenses())))
-    seat_specs.append(("challenger", "challenger", recipe.challenger, []))
-    seat_specs.append(("synthesizer", "synthesizer", recipe.effective_synthesizer(), []))
+    seat_specs.append(("challenger", "challenger", recipe.claim_challenger, []))
+    seat_specs.append(("synthesizer", "synthesizer", recipe.effective_reconciler(), []))
     seat_specs.append(
-        ("final-challenge", "final-challenge", recipe.effective_final_challenge(), [])
+        ("final-challenge", "final-challenge", recipe.effective_final_challenger(), [])
     )
 
     mcp_catalog = (
@@ -696,11 +712,12 @@ def build_plan(
     seats: list[PlanSeat] = []
     capacity_options: list[dict[str, Any]] = []
     for seat_id, stage, seat, lenses in seat_specs:
+        label = role_label(seat_id)
         if stage == "baseline" and (
             seat.instructions or seat.skills or seat.mcp or seat.search_commands
         ):
             refusals.append(
-                f"{seat_id}: the diff-only baseline cannot use instructions, skills, MCP, "
+                f"{label}: the diff-only baseline cannot use instructions, skills, MCP, "
                 "or search commands."
             )
         if seat.instructions:
@@ -717,7 +734,7 @@ def build_plan(
             for server_name in seat.mcp:
                 if server_name not in mcp_catalog:
                     refusals.append(
-                        f"{seat_id}: MCP server `{server_name}` is not defined in {MCP_FILE}."
+                        f"{label}: MCP server `{server_name}` is not defined in {MCP_FILE}."
                     )
                 else:
                     definition = mcp_catalog[server_name].model_dump(mode="json")
@@ -738,7 +755,7 @@ def build_plan(
             )
             if selected is None:
                 refusals.append(
-                    f"{seat_id}: No eligible capacity candidate. Choose a fixed reviewer."
+                    f"{label}: No eligible capacity candidate. Choose a fixed reviewer."
                 )
             else:
                 seats.append(selected)
@@ -772,7 +789,7 @@ def build_plan(
             names = ", ".join(routes.display(c) for c in outside)
             source = "configured" if ps.id in provider_overrides else "recipe"
             refusals.append(
-                f"{ps.id}: would send code to {names}, which {source} `providers` "
+                f"{ps.label}: would send code to {names}, which {source} `providers` "
                 f"({', '.join(allowed)}) does not allow."
             )
 
@@ -824,7 +841,7 @@ def build_plan(
         recipe_source=config.recipe_source,
         repo_workspace="owned",
         combine_challenge_and_classify=recipe.combine_challenge_and_classify,
-        challenger_rigor=recipe.challenger.rigor,
+        challenger_rigor=recipe.claim_challenger.rigor,
         target=target_summary,
         seats=seats,
         custom_lenses=[
@@ -865,7 +882,9 @@ def _read_trusted_skills(
             folder = normalize_tree_path(given)
             paths = tree.list_files(folder, recursive=True)
             if f"{folder}/SKILL.md" not in paths:
-                raise PlanError(f"{seat_id}: trusted skill `{given}` needs a regular SKILL.md.")
+                raise PlanError(
+                    f"{role_label(seat_id)}: trusted skill `{given}` needs a regular SKILL.md."
+                )
             files: dict[str, SkillResource | str] = {}
             for path in paths:
                 entry = tree.entry(path)
@@ -875,7 +894,7 @@ def _read_trusted_skills(
                 )
             found[Path(folder).name] = files
     except TrustedTreeError as exc:
-        raise PlanError(f"{seat_id}: {exc}") from exc
+        raise PlanError(f"{role_label(seat_id)}: {exc}") from exc
     return found
 
 
@@ -919,7 +938,7 @@ def render_plan(plan: Plan) -> str:
     if plan.scoped_lenses:
         lines.append(f"Scoped lenses: {', '.join(plan.scoped_lenses)}")
     if plan.challenger_rigor is not None:
-        lines.append(f"Challenger rigor: {plan.challenger_rigor}")
+        lines.append(f"Claim challenger rigor: {plan.challenger_rigor}")
     companies = ", ".join(routes.display(c) for c in plan.companies) or "none"
     lines.append(f"Companies on route: {companies}")
     if plan.repo_workspace == "owned":
@@ -945,8 +964,14 @@ def render_plan(plan: Plan) -> str:
         effort = f" ({seat.effort or 'model default effort'})"
         lens_info = f" · lenses: {', '.join(seat.lenses)}" if seat.lenses else ""
         ver = f" · v{seat.version}" if seat.version else ""
-        stage = "Phase 9" if seat.stage == "final-challenge" else seat.stage
-        lines.append(f"  - {seat.id} [{stage}]: {seat.tool} / {model}{effort}{ver}{lens_info}")
+        stage = {
+            "baseline": "Phase 0",
+            "reviewer": "reviewer",
+            "challenger": "Phases 5-6",
+            "synthesizer": "Phases 7-8",
+            "final-challenge": "Phase 9",
+        }.get(seat.stage, seat.stage)
+        lines.append(f"  - {seat.label} [{stage}]: {seat.tool} / {model}{effort}{ver}{lens_info}")
         details = [routes.display(company) for company in seat.companies]
         if seat.route_notice:
             details.append(seat.route_notice)
@@ -971,7 +996,7 @@ def render_plan(plan: Plan) -> str:
     if plan.requires_full_phases and not any(
         seat.stage == "final-challenge" for seat in plan.seats
     ):
-        lines.append("  - final challenge [Phase 9]: fresh session using the challenger seat")
+        lines.append("  - Final challenger [Phase 9]: fresh session using the claim challenger")
     if plan.capacity_options:
         lines.extend(("", "Reviewer capacity"))
         for choice in plan.capacity_options:

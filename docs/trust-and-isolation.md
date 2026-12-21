@@ -82,7 +82,7 @@ those companies. Provider routing and restrictions are recorded in `plan.json`.
 | 0 | A separate, diff-only baseline completes and its output is sealed with SHA-256. |
 | 1 | The review context is prepared and hashed. |
 | 2–4 | Every planned reviewer completes a separate turn and accounts for all assigned lenses. |
-| 5–6 | The draft challenge checks citations against approved snapshots. Unverifiable citations and named missing sources stay in scope for Phase 9. A valid citation with a speculative trigger belongs in the audit history or in release checks. |
+| 5–6 | The claim challenge checks citations against approved snapshots. Unverifiable citations and named missing sources stay in scope for Phase 9. A valid citation with a speculative trigger belongs in the audit history or in release checks. |
 | 7–8 | The reconciler accounts for both witnesses and classifies the proposed findings. The baseline seal is checked. |
 | 9 | A fresh turn checks the proposed report, including baseline promotions. Every open candidate gets a confirmed, refuted, or unconfirmed verdict. Blocking P0/P1 decisions that depend on code outside the diff require structured `code_evidence` verified against the pinned snapshot. Incomplete review or an unresolved P0/P1 blocks publication. |
 
@@ -100,7 +100,7 @@ and `magoo resume` recheck enforcement and fail the gate if verification drops.
 
 Receipts verify completion, schema, and evidence accounting. A completed review
 can still miss a regression or misjudge its evidence. Warnings such as zero
-recorded tool steps (for reviewers, draft challengers, or Phase 9 final
+recorded tool steps (for reviewers, claim challengers, or Phase 9 final
 challenge when candidates exist and telemetry reports zero) help you decide
 when to inspect a finding more closely.
 [Artifacts and exit codes](artifacts-and-exit-codes.md)

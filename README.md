@@ -35,12 +35,12 @@ through two lenses at different effort levels.
 
 ```bash
 magoo local --staged \
-  --seat correctness:codex::medium \
-  --seat security:claude::high
+  --reviewer correctness:codex::medium \
+  --reviewer security:claude::high
 ```
 
 This example uses each CLI’s default model. Use
-`--seat LENSES:TOOL:MODEL:EFFORT` to select a model for a reviewer. You can
+`--reviewer LENSES:TOOL:MODEL:EFFORT` to select a model for a reviewer. You can
 also set `--tool`, `--model`, and `--effort` across a run or save your choices
 in a recipe.
 [Configuration and recipes](https://github.com/ivanviragine/magoo-pr/blob/main/docs/configuration.md)
@@ -170,10 +170,13 @@ lists each tool with its own models and effort options. Crossby also supports
 GitHub Copilot CLI and OpenCode as Magoo review backends.
 [Crossby](https://github.com/ivanviragine/crossby)
 
-Every review starts with a blind, diff-only baseline and a lens-focused pass.
-A fresh challenger tries to refute draft findings, then a second challenge
-checks the proposed final report. Magoo reports findings only after receipts
-verify that the required stages completed and every candidate was accounted for.
+The **blind baseline** sees only the diff. **Reviewers** inspect the code through
+their assigned lenses and raise **claims** about possible defects. The **claim
+challenger** tries to refute each claim. The **reconciler** compares the surviving
+claims with the sealed baseline and proposes prioritized findings. A fresh
+**final challenger** checks the proposed report, including issues raised only by
+the baseline. Magoo verifies that every required stage ran and accounted for
+its inputs before returning the report.
 Findings include the location, trigger, impact, and suggested action.
 [Trust, isolation, and known limits](https://github.com/ivanviragine/magoo-pr/blob/main/docs/trust-and-isolation.md)
 

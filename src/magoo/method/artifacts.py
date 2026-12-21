@@ -6,7 +6,7 @@ from collections.abc import Collection, Mapping, Sequence
 from typing import TYPE_CHECKING
 
 from magoo.method.lenses import lens_label, resolve_lens
-from magoo.method.prompts import ConfirmedDraft, IndexedDraft
+from magoo.method.prompts import ConfirmedClaim, IndexedClaim
 from magoo.method.schemas import (
     BaselineOutput,
     ChallengeVerdict,
@@ -73,7 +73,7 @@ def render_comprehension_md(outputs: dict[str, ReviewerOutput]) -> str:
     for seat_id, out in outputs.items():
         comp = out.comprehension
         if len(outputs) > 1:
-            parts.append(f"## Seat: `{seat_id}`\n")
+            parts.append(f"## Reviewer: `{seat_id}`\n")
         parts.append(f"## Purpose\n{comp.purpose}\n")
         file_lines = "\n".join(f"- `{f.path}` — {f.role}" for f in comp.files) or "- (none listed)"
         parts.append(f"## Files\n{file_lines}\n")
@@ -104,12 +104,12 @@ def render_deep_review_md(
     return "\n".join(parts).rstrip() + "\n"
 
 
-def render_findings_draft_md(drafts: Sequence[IndexedDraft]) -> str:
-    """Phase 4 artifact — all drafted candidate findings with canonical IDs."""
-    if not drafts:
-        return "# Draft Findings\n\n## No candidates\nDeep review produced no candidate findings.\n"
-    parts = ["# Draft Findings", ""]
-    for item in drafts:
+def render_claims_md(claims: Sequence[IndexedClaim]) -> str:
+    """Phase 4 artifact — all reviewer claims with canonical IDs."""
+    if not claims:
+        return "# Claims\n\n## No claims\nDeep review produced no claims.\n"
+    parts = ["# Claims", ""]
+    for item in claims:
         parts.append(f"### {item.id} — {item.title}")
         parts.append(f"File: `{item.location}`")
         parts.append(f"Reviewer: `{item.seat_id}` (lens `{item.lens}`)")
@@ -122,9 +122,9 @@ def render_findings_draft_md(drafts: Sequence[IndexedDraft]) -> str:
 
 
 def render_challenge_md(verdicts: Sequence[ChallengeVerdict]) -> str:
-    """Phase 5 artifact — recorded adversarial challenge per drafted ID."""
+    """Phase 5 artifact — recorded adversarial challenge per claim ID."""
     if not verdicts:
-        return "# Adversarial Challenge\n\n## No candidates\nNo candidates to challenge.\n"
+        return "# Adversarial Challenge\n\n## No claims\nNo claims to challenge.\n"
     parts = ["# Adversarial Challenge", ""]
     for v in verdicts:
         parts.append(f"### {v.id}")
@@ -153,17 +153,17 @@ def render_challenge_md(verdicts: Sequence[ChallengeVerdict]) -> str:
     return "\n".join(parts).rstrip() + "\n"
 
 
-def render_findings_final_md(confirmed: Sequence[ConfirmedDraft]) -> str:
+def render_findings_final_md(confirmed: Sequence[ConfirmedClaim]) -> str:
     """Phase 6 artifact — confirmed survivors of adversarial challenge."""
     if not confirmed:
         return (
             "# Confirmed Findings\n\n## No confirmed findings\n"
-            "No candidate findings survived Phase 5 challenge.\n"
+            "No claims survived the Phase 5 challenge.\n"
         )
     parts = ["# Confirmed Findings", ""]
     for item in confirmed:
-        parts.append(f"### {item.draft.id} — {item.draft.title}")
-        parts.append(f"File: `{item.draft.location}`")
+        parts.append(f"### {item.claim.id} — {item.claim.title}")
+        parts.append(f"File: `{item.claim.location}`")
         parts.append(f"Evidence: {item.verdict.evidence}")
         parts.append(f"Challenge: {item.verdict.challenge}")
         parts.append("")

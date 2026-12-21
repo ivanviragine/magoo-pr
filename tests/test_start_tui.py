@@ -82,13 +82,13 @@ def test_start_tui_editable_defaults_previews_plan_and_delegates_all_options(
         state["stage_seats"] = start_cli.StageOverrides(
             baseline_tool="codex",
             baseline_model="gpt-6.2-sol",
-            seats=("security:claude:claude-opus-5.5:high",),
-            challenge_tool="claude",
+            reviewers=("security:claude:claude-opus-5.5:high",),
+            claim_challenger_tool="claude",
             rigor="strict",
-            synthesizer_tool="claude",
-            final_challenge_tool="codex",
-            final_challenge_model="gpt-6.2-sol",
-            final_challenge_effort="high",
+            reconciler_tool="claude",
+            final_challenger_tool="codex",
+            final_challenger_model="gpt-6.2-sol",
+            final_challenger_effort="high",
             seat_options=('final-challenge={"instructions":"Verify the call path."}',),
         )
         state["scope"] = start_cli.ScopeOptions(
@@ -132,11 +132,11 @@ def test_start_tui_editable_defaults_previews_plan_and_delegates_all_options(
     assert delegated["branch"] == "feature"
     assert delegated["recipe"] == "standard"
     assert delegated["baseline_tool"] == "codex"
-    assert delegated["seat"] == ["security:claude:claude-opus-5.5:high"]
-    assert delegated["synthesizer_tool"] == "claude"
-    assert delegated["final_challenge_tool"] == "codex"
-    assert delegated["final_challenge_model"] == "gpt-6.2-sol"
-    assert delegated["final_challenge_effort"] == "high"
+    assert delegated["reviewer"] == ["security:claude:claude-opus-5.5:high"]
+    assert delegated["reconciler_tool"] == "claude"
+    assert delegated["final_challenger_tool"] == "codex"
+    assert delegated["final_challenger_model"] == "gpt-6.2-sol"
+    assert delegated["final_challenger_effort"] == "high"
     assert delegated["seat_options"] == ['final-challenge={"instructions":"Verify the call path."}']
     assert delegated["no_auto_context"] is True
     assert delegated["providers"] == ["openai", "anthropic"]

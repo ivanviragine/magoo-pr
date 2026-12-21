@@ -42,8 +42,8 @@ MAX_INLINE_DIFF_BYTES = 120_000
 
 
 @dataclass(frozen=True, slots=True)
-class IndexedDraft:
-    """One candidate finding indexed deterministically by Magoo between Stages 1 and 2."""
+class IndexedClaim:
+    """One reviewer claim indexed deterministically by Magoo between Stages 1 and 2."""
 
     id: str
     seat_id: str
@@ -57,10 +57,10 @@ class IndexedDraft:
 
 
 @dataclass(frozen=True, slots=True)
-class ConfirmedDraft:
-    """One candidate that survived Stage 2 Adversarial Challenge."""
+class ConfirmedClaim:
+    """One claim that survived Stage 2 Adversarial Challenge."""
 
-    draft: IndexedDraft
+    claim: IndexedClaim
     verdict: ChallengeVerdict
 
 
@@ -200,7 +200,7 @@ def reviewer_prompt(
     files: tuple[Sequence[str], int] | None = None,
     ci_block: str = "",
 ) -> str:
-    """Phases 2-4 — comprehension pass, deep review through assigned lenses, draft candidates."""
+    """Phases 2-4 — comprehension pass, deep review through assigned lenses, raise claims."""
     location_note = (
         f"Open files in the pinned checkout at `{worktree_path}` using absolute paths. "
         "Read whole functions, callers, and callees to review the change in context."
@@ -277,7 +277,7 @@ def reviewer_prompt(
 
     extras_text = ("\n\n" + "\n\n".join(extra_sections)) if extra_sections else ""
     return f"""\
-You are reviewer `{seat_id}` executing **Phases 2-4 (Comprehension, Deep Review & Draft Findings)**.
+You are reviewer `{seat_id}` executing **Phases 2-4 (Comprehension, Deep Review & Claims)**.
 
 {_UNTRUSTED_NOTICE}
 {_tools_guidance(search_commands)}
@@ -302,7 +302,7 @@ Do NOT skip any assigned lens.
 - **The diff hides context.** Read whole functions, callers, and callees.
 - **Follow the change wherever it goes.** Trace shared functions, schemas, configs,
   and sibling repos.
-- **Include uncertain candidates in `findings`.** Phase 5 exists to test them against the code.
+- **Include uncertain claims in `findings`.** Phase 5 exists to test them against the code.
   Do NOT assign priority yet.
 
 {diff_block}
@@ -310,11 +310,11 @@ Do NOT skip any assigned lens.
 {_json_contract(example)}"""
 
 
-def _format_drafts(drafts: Sequence[IndexedDraft]) -> str:
-    if not drafts:
-        return "(No candidate findings were drafted.)"
+def _format_claims(claims: Sequence[IndexedClaim]) -> str:
+    if not claims:
+        return "(No claims were raised.)"
     blocks: list[str] = []
-    for item in drafts:
+    for item in claims:
         quote_line = f"\nQuote: `{item.quote}`" if item.quote else ""
         blocks.append(
             f"### {item.id} — {item.title}\n"
@@ -326,9 +326,9 @@ def _format_drafts(drafts: Sequence[IndexedDraft]) -> str:
     return "\n\n".join(blocks)
 
 
-def challenger_prompt(
+def claim_challenger_prompt(
     *,
-    drafts: Sequence[IndexedDraft],
+    claims: Sequence[IndexedClaim],
     rigor: str,
     target_summary: str,
     worktree_path: str,
@@ -339,7 +339,7 @@ def challenger_prompt(
     files: tuple[Sequence[str], int] | None = None,
     ci_block: str = "",
 ) -> str:
-    """Phases 5-6 — fresh adversarial challenge of every drafted finding."""
+    """Phases 5-6 — fresh adversarial challenge of every reviewer claim."""
     strict_block = (
         "\n**STRICT REFUTATION MODE:** Every `confirmed` verdict MUST cite a concrete "
         "triggering input, state, or call sequence traced to real lines in the codebase. "
@@ -351,14 +351,14 @@ def challenger_prompt(
     if instructions:
         instr_note = "\n## User-requested focus\n" + "\n".join(f"- {i}" for i in instructions)
 
-    ids = ", ".join(d.id for d in drafts)
+    ids = ", ".join(d.id for d in claims)
     example = {
         "verdicts": [
             {
-                "id": drafts[0].id if drafts else "F1",
+                "id": claims[0].id if claims else "F1",
                 "verdict": "confirmed",
                 "challenge": (
-                    "How you attempted to refute this candidate and why it survived or failed."
+                    "How you attempted to refute this claim and why it survived or failed."
                 ),
                 "plausibility": "What real callers/paths actually produce.",
                 "dominance": "Whether a more fundamental failure already dominates this.",
@@ -379,14 +379,14 @@ def challenger_prompt(
         ]
     }
     return f"""\
-You are the **fresh Adversarial Challenger** executing **Phase 5 (Adversarial Challenge)**.
-Treat each candidate finding as a claim to test against the reviewed code.
+You are the **fresh Claim Challenger** executing **Phase 5 (Adversarial Challenge)**.
+Test each reviewer claim against the reviewed code.
 
 {_UNTRUSTED_NOTICE}
 {_tools_guidance(search_commands)}
 
 - **Target:** {target_summary}
-- **Checkout:** `{worktree_path}` (open real files and verify every candidate against actual code)
+- **Checkout:** `{worktree_path}` (open real files and verify every claim against actual code)
 {reviewed_diff}
 {_related_snapshot_block(related_snapshots)}{instr_note}{_file_list_block(files)}
 {ci_block}
@@ -394,7 +394,7 @@ Treat each candidate finding as a claim to test against the reviewed code.
 {strict_block}
 {GOTCHAS_TEXT}
 
-Set `depends_on_outside_diff` when settling a candidate requires code outside the displayed
+Set `depends_on_outside_diff` when settling a claim requires code outside the displayed
 diff, including when you return `unconfirmed` because that code is unavailable.
 For a `confirmed` or `dropped` verdict that relies on such code, cite the lines verbatim
 in `code_evidence`. Cite any context already inspected for an `unconfirmed` verdict the
@@ -403,9 +403,9 @@ When a specific unregistered repository is needed to test the claim, use `unconf
 and name the repository in `missing_snapshot`. Use null when the available sources leave
 the triggering condition speculative.
 
-## Candidate findings to challenge (MANDATORY: emit ONE verdict for EVERY ID: {ids or "(none)"})
+## Claims to challenge (MANDATORY: emit ONE verdict for EVERY ID: {ids or "(none)"})
 
-{_format_drafts(drafts)}
+{_format_claims(claims)}
 
 {_json_contract(example)}"""
 
@@ -452,7 +452,7 @@ Author's notes are claims, NEVER proof.
 _PRIOR_VERDICT_RULES = """\
 ## Output rules for earlier findings
 
-In `prior_verdicts`, use IDs from the earlier review. A current draft can share the same
+In `prior_verdicts`, use IDs from the earlier review. A current claim can share the same
 ID, but its Phase 5 disposition does not decide the status of the earlier finding.
 For each open earlier finding, return one item with these fields:
 - `id`: the earlier finding ID.
@@ -475,8 +475,8 @@ def reconcile_classify_prompt(
     *,
     baseline_concerns: Sequence[BaselineConcern],
     baseline_enabled: bool,
-    confirmed: Sequence[ConfirmedDraft],
-    dropped_in_challenge: Sequence[tuple[IndexedDraft, ChallengeVerdict]],
+    confirmed: Sequence[ConfirmedClaim],
+    dropped_in_challenge: Sequence[tuple[IndexedClaim, ChallengeVerdict]],
     target_summary: str,
     worktree_path: str,
     release_context: str | None,
@@ -492,7 +492,7 @@ def reconcile_classify_prompt(
     files: tuple[Sequence[str], int] | None = None,
     evidence_pending_ids: Collection[str] = (),
 ) -> str:
-    """Phases 7-8 — reconcile sealed baseline vs confirmed findings, classify P0-P3, draft fixes."""
+    """Phases 7-8 — reconcile the baseline with confirmed claims, classify P0-P3, propose fixes."""
     baseline_text = (
         "\n".join(
             f"- **{c.id}** (`{c.location or 'general'}`): {c.summary} — {c.details}"
@@ -505,11 +505,11 @@ def reconcile_classify_prompt(
     )
     confirmed_text = (
         "\n\n".join(
-            f"### {c.draft.id} — {c.draft.title}\n"
-            f"- Raised by: `{c.draft.seat_id}` (family: {c.draft.family or 'unknown'}, "
-            f"lens: `{c.draft.lens}`)\n"
-            f"- Location: `{c.draft.location}`\n"
-            f"- Quote: `{c.draft.quote}`\n"
+            f"### {c.claim.id} — {c.claim.title}\n"
+            f"- Raised by: `{c.claim.seat_id}` (family: {c.claim.family or 'unknown'}, "
+            f"lens: `{c.claim.lens}`)\n"
+            f"- Location: `{c.claim.location}`\n"
+            f"- Quote: `{c.claim.quote}`\n"
             f"- Verified evidence: {c.verdict.evidence}\n"
             f"- Challenge: {c.verdict.challenge}\n"
             f"- Plausibility: {c.verdict.plausibility} | Dominance: {c.verdict.dominance} | "
@@ -517,7 +517,7 @@ def reconcile_classify_prompt(
             for c in confirmed
         )
         if confirmed
-        else "(No method candidates survived Phase 5 challenge.)"
+        else "(No claims survived Phase 5 challenge.)"
     )
     killed_text = (
         "\n".join(
@@ -544,7 +544,7 @@ def reconcile_classify_prompt(
         else ""
     )
     b_ids = ", ".join(c.id for c in baseline_concerns) or "(none)"
-    f_ids = ", ".join(c.draft.id for c in confirmed) or "(none)"
+    f_ids = ", ".join(c.claim.id for c in confirmed) or "(none)"
 
     policy_note = (
         f"Reporting policy (applied in Python AFTER validation — include EVERY genuine survivor "
@@ -603,7 +603,7 @@ def reconcile_classify_prompt(
         "prior_verdicts": prior_block.example_verdicts() if prior_block else [],
     }
     return f"""\
-You are the **Reconciler & Classifier** executing **Phases 7-8 (Reconciliation & Classification)**.
+You are the **Reconciler** executing **Phases 7-8 (Reconciliation & Classification)**.
 
 {_UNTRUSTED_NOTICE}
 {_tools_guidance(search_commands)}
@@ -627,7 +627,7 @@ You are the **Reconciler & Classifier** executing **Phases 7-8 (Reconciliation &
 ## Confirmed method findings (Phase 6) — MUST account for EVERY ID: {f_ids}
 {confirmed_text}
 
-## Current drafts dropped or unconfirmed in Phase 5 (context only)
+## Current claims dropped or unconfirmed in Phase 5 (context only)
 {killed_text}
 When citations verify the surrounding code and the triggering condition remains speculative,
 record the uncertainty in `dropped`, or in `release_checks` if it warrants a concrete check.
@@ -656,7 +656,7 @@ record the uncertainty in `dropped`, or in `release_checks` if it warrants a con
 
 def quick_challenge_classify_prompt(
     *,
-    drafts: Sequence[IndexedDraft],
+    claims: Sequence[IndexedClaim],
     rigor: str,
     target_summary: str,
     worktree_path: str,
@@ -673,9 +673,9 @@ def quick_challenge_classify_prompt(
     ci_block: str = "",
 ) -> str:
     """Combined Stage 2 for the fast ``quick`` recipe (Adversarial Challenge + Classification)."""
-    ids = ", ".join(d.id for d in drafts) or "(none)"
+    ids = ", ".join(d.id for d in claims) or "(none)"
     strict_block = (
-        "\n**STRICT REFUTATION MODE:** Confirm only candidates with a concrete code trigger.\n"
+        "\n**STRICT REFUTATION MODE:** Confirm only claims with a concrete code trigger.\n"
         if rigor == "strict"
         else ""
     )
@@ -686,7 +686,7 @@ def quick_challenge_classify_prompt(
     example = {
         "verdicts": [
             {
-                "id": drafts[0].id if drafts else "F1",
+                "id": claims[0].id if claims else "F1",
                 "verdict": "confirmed",
                 "challenge": "Tried to refute by checking callers; unguarded.",
                 "plausibility": "Reachable on expired sessions.",
@@ -721,8 +721,8 @@ def quick_challenge_classify_prompt(
         "prior_verdicts": prior_block.example_verdicts() if prior_block else [],
     }
     return f"""\
-You are the **fresh Adversarial Challenger & Classifier** executing a fast 2-stage review.
-Treat each candidate finding as a claim, look for evidence in the reviewed code that
+You are the **fresh Claim Challenger & Classifier** executing a fast 2-stage review.
+For each reviewer claim, look for evidence in the reviewed code that
 supports or refutes it, then classify ONLY the `confirmed` survivors.
 
 {_UNTRUSTED_NOTICE}
@@ -741,15 +741,15 @@ supports or refutes it, then classify ONLY the `confirmed` survivors.
 {CLASSIFICATION_RUBRIC}
 {GOTCHAS_TEXT}
 
-## Candidate findings to challenge & classify (MANDATORY: emit ONE verdict for EVERY ID: {ids})
-{_format_drafts(drafts)}
+## Claims to challenge & classify (MANDATORY: emit ONE verdict for EVERY ID: {ids})
+{_format_claims(claims)}
 
 {prior_block.context if prior_block else ""}
 
 ## Rules
 - Every ID ({ids}) MUST appear in `verdicts`.
 - Every `confirmed` ID MUST appear in `findings[*].source_ids` or `dropped` with a reason.
-- Never report an `unconfirmed` or `dropped` candidate in `findings`.
+- Never report an `unconfirmed` or `dropped` claim in `findings`.
 - If nothing is confirmed, set `"status": "clean"` and `"findings": []`.
 
 {_PRIOR_VERDICT_RULES if prior_block else ""}
@@ -802,7 +802,8 @@ def final_challenge_prompt(
     }
     instruction_text = "\n".join(instructions)
     return f"""\
-You are the independent **Final Challenge (Phase 9)**. The report is provisional.
+You are the independent **Final Challenger** conducting the **Final Challenge (Phase 9)**.
+The report is provisional.
 
 {_UNTRUSTED_NOTICE}
 {_tools_guidance(search_commands)}

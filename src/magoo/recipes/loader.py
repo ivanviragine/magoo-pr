@@ -22,25 +22,28 @@ from magoo.project_lenses import read_project_lenses
 from magoo.recipes import model_defaults, starter_defaults
 from magoo.recipes.models import (
     DEFAULT_RECIPE,
-    ChallengerSeat,
+    ROLE_BY_SEAT,
+    SEAT_BY_ROLE,
+    AgentConfig,
+    ClaimChallenger,
     LoadedRecipe,
     Recipe,
     ReportingPolicy,
     ResolutionAudit,
     ResolvedRunConfig,
-    ReviewerSeat,
-    Seat,
+    Reviewer,
+    role_label,
 )
 from magoo.recipes.related import RelatedRepositoryError, resolve_related_repositories
 from magoo.targets.base import TrustedSource
 
 log = structlog.get_logger(__name__)
-SeatType = TypeVar("SeatType", bound=Seat)
+SeatType = TypeVar("SeatType", bound=AgentConfig)
 
 CONFIG_NAMES: tuple[str, ...] = (".magoo.yml", ".magoo.yaml")
 CONTEXT_FILES: tuple[str, ...] = ("REVIEW.md", ".review.md", ".magoo/REVIEW.md")
 PROJECT_RECIPES_DIR = ".magoo/recipes"
-BUILTIN_SOURCE = "built-in starter"
+BUILTIN_SOURCE = "built-in recipe"
 
 _RECIPE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 _SENSITIVE_PROJECT_FIELDS = frozenset({"post", "max_comments", "tool", "model", "extra_repos"})
@@ -63,10 +66,10 @@ reviewers:
   - id: reviewer
     effort: high
     lenses: all
-challenger:
+claim_challenger:
   effort: high
   rigor: standard
-synthesizer:
+reconciler:
   effort: high
 turn_timeout: 15m
 reporting:
@@ -104,7 +107,7 @@ def trusted_tree_for_head(repo_root: Path) -> TrustedTree | None:
 
 
 def starters() -> dict[str, str]:
-    """Every built-in starter recipe shipped with Magoo, keyed by name."""
+    """Every built-in recipe shipped with Magoo, keyed by name."""
     found: dict[str, str] = {}
     root = resources.files("magoo.recipes").joinpath("starters")
     for entry in root.iterdir():
@@ -114,7 +117,7 @@ def starters() -> dict[str, str]:
 
 
 def starter_names() -> list[str]:
-    """Ordered names of built-in starter recipes."""
+    """Ordered names of built-in recipes."""
     order = ("quick", "standard", "deep", "paranoid", "ci")
     available = starters()
     ordered = [name for name in order if name in available]
@@ -165,7 +168,7 @@ def load_recipe(
     trusted_tree: TrustedTree | None = None,
     user_home: Path | None = None,
 ) -> LoadedRecipe:
-    """Load a recipe from explicit path, trusted repo tree, user home, or built-in starters."""
+    """Load a recipe from explicit path, trusted repo tree, user home, or built-in recipes."""
     home_dir = user_home or magoo_home()
     ref_path = Path(reference).expanduser()
 
@@ -209,7 +212,7 @@ def load_recipe(
                 recipe=parse_recipe(text, name=reference),
             )
 
-    # 4. Built-in starters.
+    # 4. Built-in recipes.
     shipped = starters()
     if reference in shipped:
         text = shipped[reference]
@@ -233,7 +236,7 @@ def load_recipe(
 
     known = ", ".join(starter_names())
     raise RecipeError(
-        f"Unknown recipe `{reference}`. Built-in starters: {known}. "
+        f"Unknown recipe `{reference}`. Built-in recipes: {known}. "
         f"Custom recipes live in `{PROJECT_RECIPES_DIR}/` or `{home_dir / 'recipes'}/`."
     )
 
@@ -309,7 +312,7 @@ def new_recipe(
     *,
     starter: str | None = None,
 ) -> Path:
-    """Create ``<target_dir>/<name>.yml`` from scratch or a starter; never overwrites."""
+    """Create ``<target_dir>/<name>.yml`` from scratch or a built-in recipe; never overwrites."""
     if not _RECIPE_NAME_RE.fullmatch(name):
         raise RecipeError("Recipe name must match [a-z0-9][a-z0-9_-]{0,31}.")
     if starter is None:
@@ -317,7 +320,9 @@ def new_recipe(
     else:
         shipped = starters()
         if starter not in shipped:
-            raise RecipeError(f"Unknown starter `{starter}`. Choose from: {', '.join(shipped)}.")
+            raise RecipeError(
+                f"Unknown built-in recipe `{starter}`. Choose from: {', '.join(shipped)}."
+            )
         text = shipped[starter]
     target = target_dir / f"{name}.yml"
     if target.exists():
@@ -425,7 +430,9 @@ def resolve_run_config(
     capacity_candidates = tuple(dict.fromkeys(explicit.get("capacity_candidate") or ()))
     if len(capacity_candidates) > 6:
         raise ConfigError("Choose at most six capacity candidates.")
-    if capacity_candidates and any(key in explicit for key in ("tool", "model", "effort", "seat")):
+    if capacity_candidates and any(
+        key in explicit for key in ("tool", "model", "effort", "reviewer")
+    ):
         raise ConfigError(
             "Capacity candidates cannot be combined with explicit reviewer overrides."
         )
@@ -487,12 +494,12 @@ def resolve_run_config(
 
     # A project-selected recipe cannot opt in to the reviewer's MCP servers.
     if project_selected or loaded.source.startswith("trusted repo"):
-        all_seats: list[Seat] = [
+        all_seats: list[AgentConfig] = [
             *recipe.reviewers,
-            recipe.challenger,
+            recipe.claim_challenger,
             *([recipe.baseline] if recipe.baseline else []),
-            *([recipe.synthesizer] if recipe.synthesizer else []),
-            recipe.effective_final_challenge(),
+            *([recipe.reconciler] if recipe.reconciler else []),
+            recipe.effective_final_challenger(),
         ]
         if any(seat.mcp for seat in all_seats):
             raise ConfigError(
@@ -638,12 +645,12 @@ def resolve_run_config(
         raise ConfigError(_format_validation_error(exc)) from exc
 
 
-def parse_seat_spec(spec: str, index: int = 1) -> ReviewerSeat:
-    """Parse ``LENSES:TOOL[:MODEL[:EFFORT]]`` into a validated ``ReviewerSeat``."""
+def parse_reviewer_spec(spec: str, index: int = 1) -> Reviewer:
+    """Parse ``LENSES:TOOL[:MODEL[:EFFORT]]`` into a validated ``Reviewer``."""
     parts = [part.strip() for part in spec.split(":")]
     if len(parts) < 2 or len(parts) > 4:
         raise ConfigError(
-            f"Invalid --seat spec `{spec}`. Expected LENSES:TOOL[:MODEL[:EFFORT]], "
+            f"Invalid --reviewer spec `{spec}`. Expected LENSES:TOOL[:MODEL[:EFFORT]], "
             "e.g. `security:claude:claude-opus-5.5:high` or `all:codex`."
         )
     lenses_raw, tool_raw = parts[0], parts[1]
@@ -651,7 +658,7 @@ def parse_seat_spec(spec: str, index: int = 1) -> ReviewerSeat:
     effort_raw = parts[3] if len(parts) == 4 else ""
     if not lenses_raw or not tool_raw:
         raise ConfigError(
-            f"Invalid --seat spec `{spec}`: both LENSES and TOOL are required "
+            f"Invalid --reviewer spec `{spec}`: both LENSES and TOOL are required "
             "(e.g. `security,concurrency:claude:claude-opus-5.5:high`)."
         )
 
@@ -662,12 +669,12 @@ def parse_seat_spec(spec: str, index: int = 1) -> ReviewerSeat:
     else:
         raw_slugs = [slug.strip() for slug in lenses_raw.split(",") if slug.strip()]
         if not raw_slugs:
-            raise ConfigError(f"Invalid --seat spec `{spec}`: at least one lens is required.")
+            raise ConfigError(f"Invalid --reviewer spec `{spec}`: at least one lens is required.")
         normalized_list: list[str] = []
         for slug in raw_slugs:
             norm = normalize_lens(slug)
             if norm is None:
-                raise ConfigError(f"Invalid --seat spec `{spec}`: unknown lens `{slug}`.")
+                raise ConfigError(f"Invalid --reviewer spec `{spec}`: unknown lens `{slug}`.")
             if norm not in normalized_list:
                 normalized_list.append(norm)
         normalized = tuple(normalized_list)
@@ -675,7 +682,7 @@ def parse_seat_spec(spec: str, index: int = 1) -> ReviewerSeat:
         seat_id = normalized[0] if len(normalized) == 1 else f"seat-{index}"
 
     try:
-        return ReviewerSeat(
+        return Reviewer(
             id=seat_id,
             tool=tool_raw,
             model=model_raw or None,
@@ -683,7 +690,9 @@ def parse_seat_spec(spec: str, index: int = 1) -> ReviewerSeat:
             lenses=lenses,
         )
     except ValidationError as exc:
-        raise ConfigError(f"Invalid --seat spec `{spec}`: {_format_validation_error(exc)}") from exc
+        raise ConfigError(
+            f"Invalid --reviewer spec `{spec}`: {_format_validation_error(exc)}"
+        ) from exc
 
 
 def _intersect_provider_limits(*limits: Iterable[str] | None) -> tuple[str, ...] | None:
@@ -704,22 +713,16 @@ def _provider_overrides(
     if saved is None or "providers" in explicit:
         return {}
 
-    stage_overrides = {
-        "baseline": "baseline",
-        "challenger": "challenge",
-        "synthesizer": "synthesizer",
-        "final-challenge": "final_challenge",
-    }
     global_override = bool(explicit.get("tool") or explicit.get("model"))
     overrides = {}
     for seat_id, seat in starter_defaults.seats_for(recipe).items():
-        stage = stage_overrides.get(seat_id)
+        stage = ROLE_BY_SEAT.get(seat_id)
         if stage:
             requested = (
                 global_override or explicit.get(f"{stage}_tool") or explicit.get(f"{stage}_model")
             )
         else:
-            requested = global_override or explicit.get("seat")
+            requested = global_override or explicit.get("reviewer")
         if not requested:
             continue
         prior = saved.seats.get(seat_id)
@@ -769,14 +772,14 @@ def _apply_seat_overrides(
         effort: str | None,
         *,
         explicit_effort: bool,
-        effort_source: Seat | None = None,
+        effort_source: AgentConfig | None = None,
     ) -> dict[str, Any]:
         defaulted_model = not model
         if not model:
             model = model_defaults.default_model(profile, tool)
             if model is None:
                 raise ConfigError(
-                    f"{seat_id}: Magoo has no default review model for {tool!r} in "
+                    f"{role_label(seat_id)}: Magoo has no default review model for {tool!r} in "
                     f"recipe {profile!r}. Choose an explicit model for this seat or another tool."
                 )
             source = "Magoo profile default"
@@ -806,7 +809,7 @@ def _apply_seat_overrides(
 
     def _update_seat(
         seat_id: str,
-        seat: Seat,
+        seat: AgentConfig,
         *,
         inherited_source: str | None = None,
         seat_tool: str | None = None,
@@ -846,17 +849,17 @@ def _apply_seat_overrides(
     if explicit.get("no_baseline"):
         raise ConfigError("Every review requires a blind baseline. Remove --no-baseline.")
 
-    # Reviewers (replaced by --seat specs if given, optionally scoped by --lens).
+    # Reviewers (replaced by --reviewer specs if given, optionally scoped by --lens).
     scoped_lenses: list[str] = list(explicit.get("lens") or [])
-    raw_seat_specs: list[str] = list(explicit.get("seat") or [])
-    new_reviewers: list[ReviewerSeat] = []
+    raw_reviewer_specs: list[str] = list(explicit.get("reviewer") or [])
+    new_reviewers: list[Reviewer] = []
 
-    if raw_seat_specs:
+    if raw_reviewer_specs:
         used_ids: set[str] = set()
-        parsed_seats: list[ReviewerSeat] = []
+        parsed_seats: list[Reviewer] = []
         seats_with_effort: set[str] = set()
-        for idx, spec in enumerate(raw_seat_specs, start=1):
-            parsed = parse_seat_spec(spec, index=idx)
+        for idx, spec in enumerate(raw_reviewer_specs, start=1):
+            parsed = parse_reviewer_spec(spec, index=idx)
             base_id = parsed.id
             unique_id = base_id
             suffix = 2
@@ -932,23 +935,25 @@ def _apply_seat_overrides(
             }
             new_reviewers[index] = reviewer.model_copy(update={"lens_instructions": instructions})
 
-    # Challenger seat.
-    challenger_updates = _update_seat(
+    # Claim challenger.
+    claim_challenger_updates = _update_seat(
         "challenger",
-        recipe.challenger,
-        seat_tool=explicit.get("challenge_tool"),
-        seat_model=explicit.get("challenge_model"),
-        seat_effort=explicit.get("challenge_effort"),
+        recipe.claim_challenger,
+        seat_tool=explicit.get("claim_challenger_tool"),
+        seat_model=explicit.get("claim_challenger_model"),
+        seat_effort=explicit.get("claim_challenger_effort"),
     )
     if "rigor" in explicit:
-        challenger_updates["rigor"] = explicit["rigor"]
-    new_challenger = ChallengerSeat.model_validate(
-        {**recipe.challenger.model_dump(), **challenger_updates}
+        claim_challenger_updates["rigor"] = explicit["rigor"]
+    new_claim_challenger = ClaimChallenger.model_validate(
+        {**recipe.claim_challenger.model_dump(), **claim_challenger_updates}
     )
 
-    # Existing single-witness recipe files inherit a baseline from their challenger.
-    base_baseline = recipe.baseline or Seat(
-        tool=new_challenger.tool, model=new_challenger.model, effort=new_challenger.effort
+    # Existing single-witness recipe files inherit a baseline from their claim challenger.
+    base_baseline = recipe.baseline or AgentConfig(
+        tool=new_claim_challenger.tool,
+        model=new_claim_challenger.model,
+        effort=new_claim_challenger.effort,
     )
     new_baseline = base_baseline.model_copy(
         update=_update_seat(
@@ -970,54 +975,60 @@ def _apply_seat_overrides(
             *(r.id for r in new_reviewers),
         },
     )
-    new_challenger = _with_seat_options(new_challenger, seat_options.get("challenger", {}))
-
-    base_synth = recipe.synthesizer or Seat(
-        tool=new_challenger.tool,
-        model=new_challenger.model,
-        effort=new_challenger.effort,
-        search_commands=new_challenger.search_commands,
+    new_claim_challenger = _with_seat_options(
+        new_claim_challenger, seat_options.get("challenger", {})
     )
-    new_synth = base_synth.model_copy(
+
+    base_reconciler = recipe.reconciler or AgentConfig(
+        tool=new_claim_challenger.tool,
+        model=new_claim_challenger.model,
+        effort=new_claim_challenger.effort,
+        search_commands=new_claim_challenger.search_commands,
+    )
+    new_reconciler = base_reconciler.model_copy(
         update=_update_seat(
             "synthesizer",
-            base_synth,
-            inherited_source=model_sources["challenger"] if recipe.synthesizer is None else None,
-            seat_tool=explicit.get("synthesizer_tool"),
-            seat_model=explicit.get("synthesizer_model"),
-            seat_effort=explicit.get("synthesizer_effort"),
+            base_reconciler,
+            inherited_source=model_sources["challenger"] if recipe.reconciler is None else None,
+            seat_tool=explicit.get("reconciler_tool"),
+            seat_model=explicit.get("reconciler_model"),
+            seat_effort=explicit.get("reconciler_effort"),
         )
     )
 
-    # Resolve inherited fields from the effective draft challenger. A model declared
+    # Resolve inherited fields from the effective claim challenger. A model declared
     # in the final-challenge recipe belongs to that recipe's original effective tool.
-    final_spec = recipe.final_challenge or Seat()
+    final_spec = recipe.final_challenger or AgentConfig()
     final_fields = final_spec.model_fields_set
-    recipe_tool = (global_tool or final_spec.tool) if final_spec.tool else new_challenger.tool
-    final_tool = explicit.get("final_challenge_tool") or recipe_tool or _resolve_default_tool()
+    recipe_tool = (global_tool or final_spec.tool) if final_spec.tool else new_claim_challenger.tool
+    final_tool = explicit.get("final_challenger_tool") or recipe_tool or _resolve_default_tool()
     final_source = recipe_model_source
-    if "final_challenge_model" in explicit:
-        final_model = explicit["final_challenge_model"] or None
+    if "final_challenger_model" in explicit:
+        final_model = explicit["final_challenger_model"] or None
         final_source = "per-run override"
     elif global_model is not None and (final_spec.tool or "model" in final_fields):
         final_model = global_model or None
         final_source = "per-run override"
     elif "model" in final_fields:
-        original_tool = final_spec.tool or recipe.challenger.tool or user_tool
+        original_tool = final_spec.tool or recipe.claim_challenger.tool or user_tool
         final_model = final_spec.model if original_tool in {None, final_tool} else None
     else:
-        final_model = new_challenger.model if final_tool == new_challenger.tool else None
+        final_model = (
+            new_claim_challenger.model if final_tool == new_claim_challenger.tool else None
+        )
         final_source = model_sources["challenger"]
     final_effort = (
-        global_effort or final_spec.effort if "effort" in final_fields else new_challenger.effort
+        global_effort or final_spec.effort
+        if "effort" in final_fields
+        else new_claim_challenger.effort
     )
     final_effort_source = (
-        recipe.effective_final_challenge() if "effort" in final_fields else new_challenger
+        recipe.effective_final_challenger() if "effort" in final_fields else new_claim_challenger
     )
     base_final = recipe.model_copy(
-        update={"challenger": new_challenger}
-    ).effective_final_challenge()
-    final_override_effort = explicit.get("final_challenge_effort")
+        update={"claim_challenger": new_claim_challenger}
+    ).effective_final_challenger()
+    final_override_effort = explicit.get("final_challenger_effort")
     new_final = base_final.model_copy(
         update=_pin_backend(
             "final-challenge",
@@ -1041,9 +1052,9 @@ def _apply_seat_overrides(
             "reviewers": tuple(
                 _with_seat_options(r, seat_options.get(r.id, {})) for r in new_reviewers
             ),
-            "challenger": new_challenger,
-            "synthesizer": _with_seat_options(new_synth, seat_options.get("synthesizer", {})),
-            "final_challenge": _with_seat_options(
+            "claim_challenger": new_claim_challenger,
+            "reconciler": _with_seat_options(new_reconciler, seat_options.get("synthesizer", {})),
+            "final_challenger": _with_seat_options(
                 new_final, seat_options.get("final-challenge", {})
             ),
             "combine_challenge_and_classify": False,
@@ -1060,10 +1071,11 @@ def _parse_seat_options(values: list[str], seat_ids: set[str]) -> dict[str, dict
         seat_id, separator, encoded = value.partition("=")
         if not separator:
             raise ConfigError("--seat-options expects SEAT=JSON.")
+        seat_id = SEAT_BY_ROLE.get(seat_id, seat_id)
         if seat_id not in seat_ids:
             raise ConfigError(
                 f"Unknown --seat-options seat {seat_id!r}. "
-                f"Choose from: {', '.join(sorted(seat_ids))}."
+                f"Choose from: {', '.join(sorted(ROLE_BY_SEAT.get(key, key) for key in seat_ids))}."
             )
         try:
             overrides = json.loads(encoded)

@@ -9,12 +9,13 @@ import pytest
 from magoo import store
 from magoo.engine.receipts import (
     BaselineReceipt,
-    ChallengerReceipt,
+    ClaimChallengerReceipt,
     FinalChallengeReceipt,
     ReconcilerReceipt,
     ReviewerReceipt,
     RunReceipts,
 )
+from magoo.findings.models import TurnRef
 from magoo.report import browser
 
 
@@ -38,7 +39,7 @@ def _receipts(**changes: object) -> RunReceipts:
         "ci_counts": {"passing": 3, "failing": 0, "stale": 1},
         "baseline": BaselineReceipt.model_validate(_stage(duration_s=1.25, isolated=True)),
         "reviewers": [_reviewer(["correctness", "security"], ["correctness", "security"])],
-        "challenger": ChallengerReceipt.model_validate(_stage()),
+        "challenger": ClaimChallengerReceipt.model_validate(_stage()),
         "reconciler": ReconcilerReceipt.model_validate(_stage()),
         "final_challenge": FinalChallengeReceipt.model_validate(
             _stage(summary="All verdicts recorded.")
@@ -107,7 +108,7 @@ def test_stage_rows_show_status_tool_model_and_time_before_expanding(
 ) -> None:
     html = browser._review_evidence(run, _receipts(), None)
 
-    baseline = html[html.index("<summary class='row-line'><span class='row-name'>Baseline") :]
+    baseline = html[html.index("<summary class='row-line'><span class='row-name'>Blind baseline") :]
     summary = baseline[: baseline.index("</summary>")]
     assert "<span class='chip ok'>confirmed</span>" in summary
     assert "claude / claude-sonnet-5-5" in summary
@@ -117,14 +118,14 @@ def test_stage_rows_show_status_tool_model_and_time_before_expanding(
 
 def test_a_stage_that_did_not_finish_opens_with_its_error(run: store.RunFolder) -> None:
     receipts = _receipts(
-        challenger=ChallengerReceipt.model_validate(
+        challenger=ClaimChallengerReceipt.model_validate(
             _stage(status="failed", error="Tool timed out.")
         )
     )
     html = browser._review_evidence(run, receipts, None)
 
     opened = html[html.index("<details class='stage' open>") :]
-    assert "Draft challenge" in opened[: opened.index("</summary>")]
+    assert "Claim challenge" in opened[: opened.index("</summary>")]
     assert "<span class='chip bad'>failed</span>" in opened
     assert "<p class='stage-error'>Tool timed out.</p>" in opened
 
@@ -169,7 +170,7 @@ def test_phase_artifacts_are_labelled_rows_and_the_group_appears_only_with_artif
         "<span class='row-name'>Blind baseline</span>"
         "<code class='file'>baseline-review.md</code></summary>"
     ) in html
-    assert "<span class='row-name'>Draft challenge</span><code class='file'>challenge.md" in html
+    assert "<span class='row-name'>Claim challenge</span><code class='file'>challenge.md" in html
     # The stage's "View" link still lands on the artifact row.
     assert "href='#artifact-baseline-review'" in html
 
@@ -179,3 +180,26 @@ def test_missing_receipts_say_so_without_the_stage_layout(run: store.RunFolder) 
 
     assert "Stage receipts have not been saved (<code>receipts.json</code>)." in html
     assert "Review pipeline" not in html and "class='facts'" not in html
+
+
+@pytest.mark.parametrize(
+    ("seat_id", "label"),
+    [
+        ("baseline", "Blind baseline"),
+        ("challenger", "Claim challenger"),
+        ("synthesizer", "Reconciler"),
+        ("final-challenge", "Final challenger"),
+        ("contracts-and-ops", "contracts-and-ops"),
+        ("<custom>", "&lt;custom&gt;"),
+    ],
+)
+def test_evidence_displays_role_names_without_changing_saved_turns(
+    seat_id: str, label: str
+) -> None:
+    current = TurnRef(run=2, turn="t4", participant=seat_id)
+    prior = TurnRef(run=1, turn="t4", participant=seat_id)
+    links = browser._turn_links([current, prior], 2, {"t4": ("turn-3", "answer")})
+    assert f"<summary>{label} · turn t4 · run 2</summary>" in links
+    assert f"{label} · turn t4 · run 1 · turn unavailable" in links
+    assert links.count("data-turn='turn-3'") == 1
+    assert current.participant == prior.participant == seat_id
