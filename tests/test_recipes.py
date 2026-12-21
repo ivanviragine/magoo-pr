@@ -1,4 +1,4 @@
-"""Tests for unified recipes, built-in starters, trusted base-tree config, and CLI overrides."""
+"""Tests for unified recipes, built-in recipes, trusted base-tree config, and CLI overrides."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from magoo.recipes.loader import (
     load_recipe,
     new_recipe,
     parse_recipe,
-    parse_seat_spec,
+    parse_reviewer_spec,
     resolve_run_config,
     starter_names,
     starters,
@@ -33,14 +33,14 @@ def test_all_five_builtin_starters_validate_cleanly(repo: Path) -> None:
     for name in names:
         loaded = load_recipe(repo, name)
         assert loaded.name == name
-        assert loaded.source == "built-in starter"
+        assert loaded.source == "built-in recipe"
         recipe = loaded.recipe
         seats = (
             recipe.baseline,
             *recipe.reviewers,
-            recipe.challenger,
-            recipe.effective_synthesizer(),
-            recipe.effective_final_challenge(),
+            recipe.claim_challenger,
+            recipe.effective_reconciler(),
+            recipe.effective_final_challenger(),
         )
         for seat in seats:
             if seat is not None and seat.model is not None:
@@ -73,8 +73,8 @@ def test_cli_overrides_replace_tools_clear_mismatched_models_and_scope_lenses(re
     assert cfg.recipe.reviewers[0].id == "security"
     assert cfg.recipe.reviewers[0].tool == "claude"
     assert cfg.recipe.reviewers[0].resolved_lenses() == ("security",)
-    assert cfg.recipe.challenger.tool == "claude"
-    assert cfg.recipe.challenger.effort == "medium"
+    assert cfg.recipe.claim_challenger.tool == "claude"
+    assert cfg.recipe.claim_challenger.effort == "medium"
     assert cfg.recipe.providers == ("openai", "anthropic", "google")
 
 
@@ -119,11 +119,11 @@ def test_tool_override_keeps_provider_policy_and_drops_other_tools_user_model(
     assert defaults.audit.model_sources["reviewer"] == "user configuration"
 
     cfg = resolve_run_config(repo_root=repo, recipe_ref="standard", overrides={"tool": "codex"})
-    seats = [cfg.recipe.baseline, *cfg.recipe.reviewers, cfg.recipe.challenger]
+    seats = [cfg.recipe.baseline, *cfg.recipe.reviewers, cfg.recipe.claim_challenger]
     assert all(
         seat is not None and seat.tool == "codex" and seat.model == "gpt-6.2-sol" for seat in seats
     )
-    assert cfg.recipe.effective_synthesizer().model == "gpt-6.2-sol"
+    assert cfg.recipe.effective_reconciler().model == "gpt-6.2-sol"
     assert set(cfg.audit.model_sources.values()) == {"Magoo profile default"}
     assert cfg.recipe.providers == ("anthropic",)
 
@@ -144,19 +144,22 @@ def test_composer_seat_overrides_preserve_explicit_effort_only(
         repo_root=repo,
         recipe_ref=str(recipe),
         overrides={
-            "seat": ["correctness:cursor:composer-2.5-fast", "security:cursor:composer-2.5:low"],
-            "synthesizer_tool": "cursor",
-            "synthesizer_model": "composer-2.5-fast",
-            "synthesizer_effort": "medium",
-            "final_challenge_tool": "cursor",
-            "final_challenge_model": "composer-2.5-fast",
+            "reviewer": [
+                "correctness:cursor:composer-2.5-fast",
+                "security:cursor:composer-2.5:low",
+            ],
+            "reconciler_tool": "cursor",
+            "reconciler_model": "composer-2.5-fast",
+            "reconciler_effort": "medium",
+            "final_challenger_tool": "cursor",
+            "final_challenger_model": "composer-2.5-fast",
         },
     )
     assert cfg.recipe.baseline is not None and cfg.recipe.baseline.effort == "medium"
     assert [seat.effort for seat in cfg.recipe.reviewers] == [None, "low"]
-    assert cfg.recipe.challenger.effort == "high"
-    assert cfg.recipe.effective_synthesizer().effort == "medium"
-    assert cfg.recipe.effective_final_challenge().effort is None
+    assert cfg.recipe.claim_challenger.effort == "high"
+    assert cfg.recipe.effective_reconciler().effort == "medium"
+    assert cfg.recipe.effective_final_challenger().effort is None
 
 
 def test_trusted_project_config_read_only_from_pinned_tree(repo: Path) -> None:
@@ -219,19 +222,19 @@ def test_project_recipe_path_uses_pinned_copy_and_rejects_automatic_mcp(repo: Pa
     )
     pinned = resolve_run_config(repo_root=repo, default_tool_fn=lambda: "claude")
     assert pinned.recipe.description == "Pinned recipe"
-    assert not pinned.recipe.effective_final_challenge().mcp
+    assert not pinned.recipe.effective_final_challenger().mcp
     authorized = resolve_run_config(
         repo_root=repo,
         overrides={"seat_options": ['final-challenge={"mcp":["docs"]}']},
         default_tool_fn=lambda: "claude",
     )
-    assert authorized.recipe.effective_final_challenge().mcp == ("docs",)
+    assert authorized.recipe.effective_final_challenger().mcp == ("docs",)
     assert pinned.recipe_source.startswith("trusted repo")
 
     explicit = resolve_run_config(
         repo_root=repo, recipe_ref=recipe_ref, default_tool_fn=lambda: "claude"
     )
-    assert explicit.recipe.effective_final_challenge().mcp == ("docs",)
+    assert explicit.recipe.effective_final_challenger().mcp == ("docs",)
 
     git("add", "-A", cwd=repo)
     git("commit", "-qm", "commit updated recipe", cwd=repo)
@@ -284,8 +287,8 @@ def test_custom_recipes_from_user_home_and_uncommitted_repo_warning(
     assert load_recipe(repo, updated["drafts"][0]).recipe.description == "Local edits"
 
 
-def test_parse_seat_spec_and_cli_seat_synthesizer_and_provider_overrides(repo: Path) -> None:
-    s1 = parse_seat_spec("security:claude:claude-opus-5.5:high", index=1)
+def test_parse_reviewer_spec_and_cli_reviewer_reconciler_and_provider_overrides(repo: Path) -> None:
+    s1 = parse_reviewer_spec("security:claude:claude-opus-5.5:high", index=1)
     assert s1.id == "security"
     assert s1.tool == "claude"
     assert s1.model == "claude-opus-5.5"
@@ -293,21 +296,21 @@ def test_parse_seat_spec_and_cli_seat_synthesizer_and_provider_overrides(repo: P
     assert s1.resolved_lenses() == ("security",)
 
     # An empty model slot is resolved after the seat is parsed.
-    s2 = parse_seat_spec("correctness,concurrency:codex::xhigh", index=2)
+    s2 = parse_reviewer_spec("correctness,concurrency:codex::xhigh", index=2)
     assert s2.id == "seat-2"
     assert s2.tool == "codex"
     assert s2.model is None
     assert s2.effort == "xhigh"
     assert s2.resolved_lenses() == ("correctness", "concurrency")
 
-    s_all = parse_seat_spec("all:claude", index=1)
+    s_all = parse_reviewer_spec("all:claude", index=1)
     assert s_all.id == "reviewer"
     assert s_all.lenses == "all"
 
-    with pytest.raises(ConfigError, match="Invalid --seat spec"):
-        parse_seat_spec("security", index=1)
-    with pytest.raises(ConfigError, match="Invalid --seat spec"):
-        parse_seat_spec("nonexistent:claude", index=1)
+    with pytest.raises(ConfigError, match="Invalid --reviewer spec"):
+        parse_reviewer_spec("security", index=1)
+    with pytest.raises(ConfigError, match="Invalid --reviewer spec"):
+        parse_reviewer_spec("nonexistent:claude", index=1)
 
     cfg = resolve_run_config(
         repo_root=repo,
@@ -317,15 +320,15 @@ def test_parse_seat_spec_and_cli_seat_synthesizer_and_provider_overrides(repo: P
             "baseline_tool": "codex",
             "baseline_model": "gpt-6.2-sol",
             "baseline_effort": "xhigh",
-            "seat": [
+            "reviewer": [
                 "security:claude:claude-opus-5.5:high",
                 "correctness,error-handling:codex::high",
             ],
-            "challenge_tool": "claude",
-            "challenge_model": "claude-opus-5.5",
-            "synthesizer_tool": "codex",
-            "synthesizer_model": "gpt-6.2-sol",
-            "synthesizer_effort": "medium",
+            "claim_challenger_tool": "claude",
+            "claim_challenger_model": "claude-opus-5.5",
+            "reconciler_tool": "codex",
+            "reconciler_model": "gpt-6.2-sol",
+            "reconciler_effort": "medium",
             "providers": ["openai,anthropic"],
         },
         default_tool_fn=lambda: "claude",
@@ -336,10 +339,10 @@ def test_parse_seat_spec_and_cli_seat_synthesizer_and_provider_overrides(repo: P
     assert cfg.recipe.reviewers[1].model == "gpt-6.2-sol"
     assert cfg.audit.model_sources["security"] == "per-run override"
     assert cfg.audit.model_sources["seat-2"] == "Magoo profile default"
-    assert cfg.recipe.synthesizer is not None
-    assert cfg.recipe.synthesizer.tool == "codex"
-    assert cfg.recipe.synthesizer.model == "gpt-6.2-sol"
-    assert cfg.recipe.synthesizer.effort == "medium"
+    assert cfg.recipe.reconciler is not None
+    assert cfg.recipe.reconciler.tool == "codex"
+    assert cfg.recipe.reconciler.model == "gpt-6.2-sol"
+    assert cfg.recipe.reconciler.effort == "medium"
     assert cfg.recipe.providers == ("openai", "anthropic")
 
     # `--providers any` explicitly clears recipe provider restrictions.
@@ -365,7 +368,7 @@ def test_legacy_quick_recipe_inherits_baseline_and_runs_separate_stages(
     assert cfg.recipe.baseline is not None
     assert cfg.recipe.baseline.tool == "codex"
     assert cfg.recipe.baseline.model == "gpt-6.2-sol"
-    assert cfg.recipe.synthesizer is not None
+    assert cfg.recipe.reconciler is not None
     assert not cfg.recipe.combine_challenge_and_classify
 
     with pytest.raises(ConfigError, match="Every review requires a blind baseline"):
@@ -377,8 +380,8 @@ def test_final_challenger_inherits_draft_overrides_and_allows_resource_replaceme
 ) -> None:
     overrides = {
         "tool": "claude",
-        "challenge_model": "claude-opus-5.5",
-        "challenge_effort": "high",
+        "claim_challenger_model": "claude-opus-5.5",
+        "claim_challenger_effort": "high",
         "effort": "medium",
         "seat_options": [
             'challenger={"instructions":"Draft evidence.","skills":["shared"],'
@@ -388,17 +391,17 @@ def test_final_challenger_inherits_draft_overrides_and_allows_resource_replaceme
         ],
     }
     inherited = resolve_run_config(repo_root=repo, overrides=overrides)
-    final = inherited.recipe.effective_final_challenge()
+    final = inherited.recipe.effective_final_challenger()
     assert (final.tool, final.model, final.effort) == ("claude", "claude-opus-5.5", "high")
     assert final.instructions == "Check release conditions."
     assert final.skills == ()
     assert not final.search_commands
-    assert inherited.recipe.challenger.skills == ("shared",)
-    assert inherited.recipe.challenger.search_commands
+    assert inherited.recipe.claim_challenger.skills == ("shared",)
+    assert inherited.recipe.claim_challenger.search_commands
 
     different_backend = resolve_run_config(
-        repo_root=repo, overrides={**overrides, "final_challenge_tool": "codex"}
-    ).recipe.effective_final_challenge()
+        repo_root=repo, overrides={**overrides, "final_challenger_tool": "codex"}
+    ).recipe.effective_final_challenger()
     assert different_backend.tool == "codex"
     assert different_backend.model == "gpt-6.2-sol"
 
@@ -426,11 +429,11 @@ def test_invalid_seat_options_raise_config_error(repo: Path, option: str, messag
     [
         ({}, "codex", "gpt-6.2-sol"),
         ({"tool": "claude"}, "claude", "claude-sonnet-5.5"),
-        ({"challenge_tool": "claude"}, "claude", "claude-sonnet-5.5"),
-        ({"tool": "claude", "final_challenge_tool": "codex"}, "codex", "gpt-6.2-sol"),
+        ({"claim_challenger_tool": "claude"}, "claude", "claude-sonnet-5.5"),
+        ({"tool": "claude", "final_challenger_tool": "codex"}, "codex", "gpt-6.2-sol"),
         ({"tool": "claude", "model": "claude-opus-5.5"}, "claude", "claude-opus-5.5"),
         (
-            {"tool": "claude", "final_challenge_model": "claude-sonnet-5.5"},
+            {"tool": "claude", "final_challenger_model": "claude-sonnet-5.5"},
             "claude",
             "claude-sonnet-5.5",
         ),
@@ -444,7 +447,7 @@ def test_final_recipe_model_follows_its_inherited_tool(
     config = resolve_run_config(
         repo_root=repo, recipe_ref=str(path), overrides=overrides, default_tool_fn=lambda: "codex"
     )
-    final = config.recipe.effective_final_challenge()
+    final = config.recipe.effective_final_challenger()
     assert (final.tool, final.model) == (expected_tool, expected_model)
 
 
@@ -489,9 +492,9 @@ def test_recipe_form_preserves_explicit_final_challenge_overrides() -> None:
     form["description"] = "Updated description"
     edited = parse_recipe(dump_recipe_form(form, name="custom"), name="custom")
 
-    assert edited.final_challenge is not None
-    assert edited.final_challenge.model_fields_set == {"model", "skills", "mcp", "search_commands"}
-    final = edited.effective_final_challenge()
+    assert edited.final_challenger is not None
+    assert edited.final_challenger.model_fields_set == {"model", "skills", "mcp", "search_commands"}
+    final = edited.effective_final_challenger()
     assert (final.tool, final.effort, final.instructions) == ("claude", "high", "Draft")
     assert (final.model, final.skills, final.mcp, final.search_commands) == (None, (), (), False)
 
@@ -537,3 +540,38 @@ reviewers:
     assert again.reviewers[0].lens_instructions == {"billing": "- Seat specific."}
     broad = parse_recipe(text.replace("lenses: [security, billing]", "lenses: all"), name="custom")
     assert "billing" not in broad.reviewers[0].resolved_lenses()
+
+
+@pytest.mark.parametrize(
+    ("role", "legacy"),
+    [
+        ("claim_challenger", "challenger"),
+        ("reconciler", "synthesizer"),
+        ("final_challenger", "final_challenge"),
+    ],
+)
+def test_role_aliases_are_input_only_and_never_silently_override(
+    role: str, legacy: str, repo: Path
+) -> None:
+    from magoo.recipes.form import dump_recipe_form, recipe_form
+
+    original = f"{legacy}: {{tool: codex, effort: high}}\n"
+    canonical = original.replace(legacy, role)
+    recipe = parse_recipe(original, name="custom")
+    assert recipe == parse_recipe(canonical, name="custom")
+    with pytest.raises(RecipeError):
+        parse_recipe(original + canonical, name="custom")
+
+    form = recipe_form(recipe)
+    assert role in form and legacy not in form
+    form[legacy] = form.pop(role)
+    saved = dump_recipe_form(form, name="custom")
+    assert f"\n{role}:" in saved and f"\n{legacy}:" not in saved
+    assert getattr(parse_recipe(saved, name="custom"), role) == getattr(recipe, role)
+
+    def with_options(key: str) -> str:
+        settings = key + '={"instructions":"Check this path."}'
+        cfg = resolve_run_config(repo_root=repo, overrides={"seat_options": [settings]})
+        return getattr(cfg.recipe, role).instructions
+
+    assert with_options(role) == with_options(legacy.replace("_", "-")) == "Check this path."

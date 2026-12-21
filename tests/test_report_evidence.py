@@ -9,7 +9,7 @@ import pytest
 from magoo import store
 from magoo.engine.receipts import (
     BaselineReceipt,
-    ChallengerReceipt,
+    ClaimChallengerReceipt,
     FinalChallengeReceipt,
     ReconcilerReceipt,
     ReviewerReceipt,
@@ -38,7 +38,7 @@ def _receipts(**changes: object) -> RunReceipts:
         "ci_counts": {"passing": 3, "failing": 0, "stale": 1},
         "baseline": BaselineReceipt.model_validate(_stage(duration_s=1.25, isolated=True)),
         "reviewers": [_reviewer(["correctness", "security"], ["correctness", "security"])],
-        "challenger": ChallengerReceipt.model_validate(_stage()),
+        "challenger": ClaimChallengerReceipt.model_validate(_stage()),
         "reconciler": ReconcilerReceipt.model_validate(_stage()),
         "final_challenge": FinalChallengeReceipt.model_validate(
             _stage(summary="All verdicts recorded.")
@@ -107,7 +107,7 @@ def test_stage_rows_show_status_tool_model_and_time_before_expanding(
 ) -> None:
     html = browser._review_evidence(run, _receipts(), None)
 
-    baseline = html[html.index("<summary class='row-line'><span class='row-name'>Baseline") :]
+    baseline = html[html.index("<summary class='row-line'><span class='row-name'>Blind baseline") :]
     summary = baseline[: baseline.index("</summary>")]
     assert "<span class='chip ok'>confirmed</span>" in summary
     assert "claude / claude-sonnet-5-5" in summary
@@ -117,14 +117,14 @@ def test_stage_rows_show_status_tool_model_and_time_before_expanding(
 
 def test_a_stage_that_did_not_finish_opens_with_its_error(run: store.RunFolder) -> None:
     receipts = _receipts(
-        challenger=ChallengerReceipt.model_validate(
+        challenger=ClaimChallengerReceipt.model_validate(
             _stage(status="failed", error="Tool timed out.")
         )
     )
     html = browser._review_evidence(run, receipts, None)
 
     opened = html[html.index("<details class='stage' open>") :]
-    assert "Draft challenge" in opened[: opened.index("</summary>")]
+    assert "Claim challenge" in opened[: opened.index("</summary>")]
     assert "<span class='chip bad'>failed</span>" in opened
     assert "<p class='stage-error'>Tool timed out.</p>" in opened
 
@@ -169,7 +169,7 @@ def test_phase_artifacts_are_labelled_rows_and_the_group_appears_only_with_artif
         "<span class='row-name'>Blind baseline</span>"
         "<code class='file'>baseline-review.md</code></summary>"
     ) in html
-    assert "<span class='row-name'>Draft challenge</span><code class='file'>challenge.md" in html
+    assert "<span class='row-name'>Claim challenge</span><code class='file'>challenge.md" in html
     # The stage's "View" link still lands on the artifact row.
     assert "href='#artifact-baseline-review'" in html
 

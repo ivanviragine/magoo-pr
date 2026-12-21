@@ -20,7 +20,7 @@ def explain(
             "--stage",
             help=(
                 "Print the rendered prompt for one stage: "
-                "baseline, reviewer, challenger, reconciler, final-challenge."
+                "baseline, reviewer, claim-challenger, reconciler, final-challenger."
             ),
         ),
     ] = None,
@@ -51,7 +51,7 @@ def explain(
         raise typer.Exit(3) from exc
 
     if stage is not None:
-        key = stage.strip().lower()
+        key = stage.strip().lower().replace("_", "-")
         rep = config.recipe.reporting
         if key == "baseline":
             console.raw(
@@ -90,21 +90,21 @@ def explain(
                 )
             )
             raise typer.Exit(0)
-        if key == "challenger":
+        if key in {"claim-challenger", "challenger"}:
             console.raw(
-                prompts.challenger_prompt(
-                    drafts=[],
-                    rigor=config.recipe.challenger.rigor,
+                prompts.claim_challenger_prompt(
+                    claims=[],
+                    rigor=config.recipe.claim_challenger.rigor,
                     target_summary="<target>",
                     worktree_path="<worktree>",
                     reviewed_diff="<pinned diff>",
                     related_snapshots=[],
                     instructions=config.instruction,
-                    search_commands=config.recipe.challenger.search_commands,
+                    search_commands=config.recipe.claim_challenger.search_commands,
                 )
             )
             raise typer.Exit(0)
-        if key == "reconciler":
+        if key in {"reconciler", "synthesizer"}:
             console.raw(
                 prompts.reconcile_classify_prompt(
                     baseline_concerns=[],
@@ -120,11 +120,11 @@ def explain(
                     verbosity=rep.verbosity,
                     instructions=config.instruction,
                     reviewed_diff="<pinned diff>",
-                    search_commands=config.recipe.effective_synthesizer().search_commands,
+                    search_commands=config.recipe.effective_reconciler().search_commands,
                 )
             )
             raise typer.Exit(0)
-        if key == "final-challenge":
+        if key in {"final-challenger", "final-challenge"}:
             console.raw(
                 prompts.final_challenge_prompt(
                     target_summary="<target>",
@@ -134,14 +134,14 @@ def explain(
                     witnesses="<baseline and method artifacts>",
                     related_snapshots=[],
                     instructions=config.instruction,
-                    search_commands=config.recipe.effective_final_challenge().search_commands,
+                    search_commands=config.recipe.effective_final_challenger().search_commands,
                     files=None,
                 )
             )
             raise typer.Exit(0)
         console.error(
-            f"Unknown stage `{stage}`. Choose from: baseline, reviewer, challenger, reconciler, "
-            "final-challenge."
+            f"Unknown stage `{stage}`. Choose from: baseline, reviewer, "
+            "claim-challenger, reconciler, final-challenger."
         )
         raise typer.Exit(3)
 
@@ -170,7 +170,7 @@ def explain(
     if config.extra_repos:
         console.kv("extra repos", ", ".join(r.display() for r in config.extra_repos))
     console.empty()
-    console.rule("Stage seats")
+    console.rule("Review roles")
 
     def model_description(seat_id: str, model: str | None) -> str:
         source = config.audit.model_sources.get(seat_id)
@@ -179,23 +179,23 @@ def explain(
     if config.recipe.baseline is not None:
         b = config.recipe.baseline
         model = model_description("baseline", b.model)
-        console.detail(f"baseline    : {b.tool} / {model} ({b.effort or 'default'})")
+        console.detail(f"blind baseline: {b.tool} / {model} ({b.effort or 'default'})")
     for rev in config.recipe.reviewers:
         model = model_description(rev.id, rev.model)
         console.detail(
             f"{rev.id:<12}: {rev.tool} / {model} ({rev.effort or 'default'}) "
             f"· lenses={','.join(rev.resolved_lenses())}"
         )
-    ch = config.recipe.challenger
+    ch = config.recipe.claim_challenger
     model = model_description("challenger", ch.model)
     console.detail(
-        f"challenger  : {ch.tool} / {model} ({ch.effort or 'default'}) · rigor={ch.rigor}"
+        f"claim challenger: {ch.tool} / {model} ({ch.effort or 'default'}) · rigor={ch.rigor}"
     )
-    syn = config.recipe.effective_synthesizer()
-    model = model_description("synthesizer", syn.model)
-    console.detail(f"synthesizer : {syn.tool} / {model} ({syn.effort or 'default'})")
-    final = config.recipe.effective_final_challenge()
+    reconciler = config.recipe.effective_reconciler()
+    model = model_description("synthesizer", reconciler.model)
+    console.detail(f"reconciler: {reconciler.tool} / {model} ({reconciler.effort or 'default'})")
+    final = config.recipe.effective_final_challenger()
     model = model_description("final-challenge", final.model)
-    console.detail(f"final-challenge: {final.tool} / {model} ({final.effort or 'default'})")
+    console.detail(f"final challenger: {final.tool} / {model} ({final.effort or 'default'})")
     console.empty()
     console.hint("Inspect a rendered stage prompt with: magoo explain --stage reviewer")

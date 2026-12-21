@@ -1,15 +1,15 @@
 name: standard
-description: Full review with a blind baseline, nine lenses, draft challenge, and final report challenge
+description: Full review with a blind baseline, nine lenses, claim challenge, and final report challenge
 baseline:
   effort: high
 reviewers:
   - id: reviewer
     effort: high
     lenses: all
-challenger:
+claim_challenger:
   effort: high
   rigor: standard
-synthesizer:
+reconciler:
   effort: high
 turn_timeout: 15m
 reporting:

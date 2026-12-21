@@ -521,7 +521,7 @@ def _walk_one(
         if choice == "d" and finding_id and (discuss_fn is not None or dig_fn is not None):
             if discuss_fn is not None:
                 question = _ask_line(
-                    "  Focused question for challenger (Enter for general re-check): "
+                    "  Focused question for claim challenger (Enter for general re-check): "
                 )
                 console.step(f"Discussing {finding_id} against the reviewed snapshot…")
                 try:

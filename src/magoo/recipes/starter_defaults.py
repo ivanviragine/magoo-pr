@@ -6,12 +6,12 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 from crossby.api import AIToolID, EffortLevel
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from magoo import store
-from magoo.recipes.models import Recipe, Seat
+from magoo.recipes.models import SEAT_BY_ROLE, AgentConfig, Recipe
 
-SeatType = TypeVar("SeatType", bound=Seat)
+SeatType = TypeVar("SeatType", bound=AgentConfig)
 
 
 class BackendChoice(BaseModel):
@@ -32,6 +32,25 @@ class StarterDefaults(BaseModel):
     seats: dict[str, BackendChoice]
     providers: tuple[str, ...] = Field(min_length=1)
 
+    @field_validator("seats")
+    @classmethod
+    def _stable_ids(cls, seats: dict[str, BackendChoice]) -> dict[str, BackendChoice]:
+        return stable_seat_ids(seats)
+
+
+Choice = TypeVar("Choice")
+
+
+def stable_seat_ids(seats: dict[str, Choice]) -> dict[str, Choice]:
+    """Accept recipe roles and legacy names without changing persisted setup IDs."""
+    normalized: dict[str, Choice] = {}
+    for name, choice in seats.items():
+        seat_id = SEAT_BY_ROLE.get(name, name)
+        if seat_id in normalized:
+            raise ValueError(f"Duplicate settings for {name!r}")
+        normalized[seat_id] = choice
+    return normalized
+
 
 def path(home: Path) -> Path:
     return home / "starter-defaults.json"
@@ -47,13 +66,13 @@ def read(home: Path) -> dict[str, Any]:
     return data
 
 
-def seats_for(recipe: Recipe) -> dict[str, Seat]:
+def seats_for(recipe: Recipe) -> dict[str, AgentConfig]:
     return {
-        "baseline": recipe.baseline or Seat(),
+        "baseline": recipe.baseline or AgentConfig(),
         **{reviewer.id: reviewer for reviewer in recipe.reviewers},
-        "challenger": recipe.challenger,
-        "synthesizer": recipe.effective_synthesizer(),
-        "final-challenge": recipe.effective_final_challenge(),
+        "challenger": recipe.claim_challenger,
+        "synthesizer": recipe.effective_reconciler(),
+        "final-challenge": recipe.effective_final_challenger(),
     }
 
 
@@ -69,11 +88,11 @@ def apply(recipe: Recipe, defaults: StarterDefaults) -> Recipe:
 
     return recipe.model_copy(
         update={
-            "baseline": configured("baseline", recipe.baseline or Seat()),
+            "baseline": configured("baseline", recipe.baseline or AgentConfig()),
             "reviewers": tuple(configured(seat.id, seat) for seat in recipe.reviewers),
-            "challenger": configured("challenger", recipe.challenger),
-            "synthesizer": configured("synthesizer", recipe.effective_synthesizer()),
-            "final_challenge": configured("final-challenge", recipe.effective_final_challenge()),
+            "claim_challenger": configured("challenger", recipe.claim_challenger),
+            "reconciler": configured("synthesizer", recipe.effective_reconciler()),
+            "final_challenger": configured("final-challenge", recipe.effective_final_challenger()),
             "providers": defaults.providers,
         }
     )

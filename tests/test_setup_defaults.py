@@ -152,12 +152,12 @@ def test_setup_saves_all_built_in_recipes_from_detected_models(
         repo_root=repo_with_branch, trusted_source=target.trusted_source, recipe_ref="deep"
     )
     built, _ = plan.build_plan(repo_root=repo_with_branch, target=target, config=config)
-    assert built.recipe_source == "built-in starter with personal defaults"
+    assert built.recipe_source == "built-in recipe with personal defaults"
     assert not built.refusals
     assert built.companies == ["cursor"]
     assert all(seat.model == "composer-2.5" and seat.effort is None for seat in built.seats)
     assert len(config.recipe.reviewers) == 4
-    assert config.recipe.challenger.rigor == "strict"
+    assert config.recipe.claim_challenger.rigor == "strict"
     assert cursor_only
 
 
@@ -253,9 +253,9 @@ def test_reconfigure_edits_one_seat_and_preserves_existing_project_policy(
             return options.index("Edit a recipe seat")
         if title == "Recipe to edit":
             return options.index("paranoid")
-        if title == "Seat to edit":
-            return options.index("final-challenge")
-        if title == "Model for paranoid / final-challenge":
+        if title == "Role to edit":
+            return options.index("Final challenger")
+        if title == "Model for paranoid / Final challenger":
             changed.append(title)
             return options.index("composer-2.5-fast")
         return default
@@ -288,7 +288,7 @@ def test_reconfigure_edits_one_seat_and_preserves_existing_project_policy(
     explicit = repo / "paranoid.yml"
     explicit.write_text("challenger: {tool: claude, effort: high}\n", encoding="utf-8")
     custom = loader.resolve_run_config(repo_root=repo, recipe_ref=str(explicit))
-    assert custom.recipe.challenger.tool == "claude"
+    assert custom.recipe.claim_challenger.tool == "claude"
 
 
 def test_per_seat_override_keeps_other_saved_routes_and_configured_limits(
@@ -346,7 +346,8 @@ def test_per_seat_override_keeps_other_saved_routes_and_configured_limits(
     restricted = preview()
     assert restricted.provider_overrides == {"baseline": ["cursor"]}
     assert restricted.refusals == [
-        "baseline: would send code to OpenAI, which configured `providers` (cursor) does not allow."
+        "Blind baseline: would send code to OpenAI, which configured `providers` "
+        "(cursor) does not allow."
     ]
 
 
@@ -421,6 +422,9 @@ def test_agent_can_preview_edit_and_save_defaults_without_an_interactive_termina
     assert proposed.exit_code == 0, proposed.output
     data = json.loads(proposed.stdout)
     assert data["configured_recipes"] == []
+    assert {"claim_challenger", "reconciler", "final_challenger"} <= data["defaults"]["quick"][
+        "seats"
+    ].keys()
     assert data["errors"] == {}
     assert data["tools"][0]["model_ids"] == ["composer-2.5", "composer-2.5-fast"]
     assert not starter_defaults.path(magoo_home).exists()

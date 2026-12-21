@@ -276,7 +276,7 @@ def _classify_filename(filename: str) -> tuple[str | None, str | None]:
         return (
             None,
             f"Lens `{slug}` is built in. Choose another name, "
-            "or replace its checklist on a reviewer seat.",
+            "or replace its checklist on a reviewer.",
         )
     try:
         return CustomLens(id=path.stem, heading="Lens", instructions="- Check.").id, None

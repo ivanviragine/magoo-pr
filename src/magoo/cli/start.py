@@ -87,17 +87,17 @@ class StageOverrides:
     baseline_tool: str | None = None
     baseline_model: str | None = None
     baseline_effort: str | None = None
-    seats: tuple[str, ...] = ()
-    challenge_tool: str | None = None
-    challenge_model: str | None = None
-    challenge_effort: str | None = None
+    reviewers: tuple[str, ...] = ()
+    claim_challenger_tool: str | None = None
+    claim_challenger_model: str | None = None
+    claim_challenger_effort: str | None = None
     rigor: str | None = None
-    synthesizer_tool: str | None = None
-    synthesizer_model: str | None = None
-    synthesizer_effort: str | None = None
-    final_challenge_tool: str | None = None
-    final_challenge_model: str | None = None
-    final_challenge_effort: str | None = None
+    reconciler_tool: str | None = None
+    reconciler_model: str | None = None
+    reconciler_effort: str | None = None
+    final_challenger_tool: str | None = None
+    final_challenger_model: str | None = None
+    final_challenger_effort: str | None = None
     seat_options: tuple[str, ...] = ()
 
     def display(self) -> str:
@@ -108,17 +108,26 @@ class StageOverrides:
                 + (f":{self.baseline_model}" if self.baseline_model else "")
                 + (f"({self.baseline_effort})" if self.baseline_effort else "")
             )
-        if self.seats:
-            bits.append(f"{len(self.seats)} custom seat(s)")
-        if self.challenge_tool or self.challenge_model or self.challenge_effort or self.rigor:
+        if self.reviewers:
+            bits.append(f"{len(self.reviewers)} custom reviewer(s)")
+        if (
+            self.claim_challenger_tool
+            or self.claim_challenger_model
+            or self.claim_challenger_effort
+            or self.rigor
+        ):
             bits.append(
-                f"challenger={self.challenge_tool or 'recipe'}"
+                f"claim challenger={self.claim_challenger_tool or 'recipe'}"
                 + (f"[{self.rigor}]" if self.rigor else "")
             )
-        if self.synthesizer_tool or self.synthesizer_model or self.synthesizer_effort:
-            bits.append(f"synthesizer={self.synthesizer_tool or 'recipe'}")
-        if self.final_challenge_tool or self.final_challenge_model or self.final_challenge_effort:
-            bits.append(f"final challenge={self.final_challenge_tool or 'recipe'}")
+        if self.reconciler_tool or self.reconciler_model or self.reconciler_effort:
+            bits.append(f"reconciler={self.reconciler_tool or 'recipe'}")
+        if (
+            self.final_challenger_tool
+            or self.final_challenger_model
+            or self.final_challenger_effort
+        ):
+            bits.append(f"final challenger={self.final_challenger_tool or 'recipe'}")
         if self.seat_options:
             bits.append(f"{len(self.seat_options)} resource override(s)")
         return ", ".join(bits) if bits else "Inherit recipe seats"
@@ -508,11 +517,11 @@ def _prompt_stage_overrides(
             [
                 "Done",
                 "Blind baseline (inherit / custom tool)",
-                "Add custom per-lens reviewer seat (--seat)",
-                f"Clear custom reviewer seats ({len(state.seats)} configured)",
-                "Adversarial challenger (tool / model / effort / rigor)",
-                "Stage 3 synthesizer (tool / model / effort)",
-                "Final challenge (tool / model / effort)",
+                "Add custom per-lens reviewer (--reviewer)",
+                f"Clear custom reviewers ({len(state.reviewers)} configured)",
+                "Claim challenger (tool / model / effort / rigor)",
+                "Stage 3 reconciler (tool / model / effort)",
+                "Final challenger (tool / model / effort)",
                 "Add seat resource override (--seat-options)",
                 f"Clear seat resource overrides ({len(state.seat_options)} configured)",
                 "Reset all stage overrides",
@@ -535,7 +544,7 @@ def _prompt_stage_overrides(
                     baseline_effort=None,
                 )
             else:
-                bt, bm, be = _pick_tool_model_effort("Baseline", installed, allow_unset=False)
+                bt, bm, be = _pick_tool_model_effort("Blind baseline", installed, allow_unset=False)
                 state = replace(
                     state,
                     baseline_tool=bt,
@@ -550,12 +559,12 @@ def _prompt_stage_overrides(
                 lenses_str = "all"
             else:
                 lens_list = list(LENSES)
-                idxs = prompts.multi_select("Select lenses for this seat", lens_list)
+                idxs = prompts.multi_select("Select lenses for this reviewer", lens_list)
                 if not idxs:
                     continue
                 lenses_str = ",".join(lens_list[i] for i in idxs)
             st, sm, se = _pick_tool_model_effort(
-                f"Seat ({lenses_str})", installed, allow_unset=False
+                f"Reviewer ({lenses_str})", installed, allow_unset=False
             )
             assert st is not None
             spec = f"{lenses_str}:{st}"
@@ -563,36 +572,36 @@ def _prompt_stage_overrides(
                 spec += f":{sm or ''}"
                 if se:
                     spec += f":{se}"
-            state = replace(state, seats=(*state.seats, spec))
+            state = replace(state, reviewers=(*state.reviewers, spec))
         elif choice == 3:
-            state = replace(state, seats=())
+            state = replace(state, reviewers=())
         elif choice == 4:
-            ct, cm, ce = _pick_tool_model_effort("Challenger", installed, allow_unset=True)
+            ct, cm, ce = _pick_tool_model_effort("Claim challenger", installed, allow_unset=True)
             rigor_opts = ["Inherit rigor", "standard", "strict"]
-            r_idx = prompts.select("Challenger rigor", rigor_opts, default=0)
+            r_idx = prompts.select("Claim challenger rigor", rigor_opts, default=0)
             rigor = None if r_idx == 0 else rigor_opts[r_idx]
             state = replace(
                 state,
-                challenge_tool=ct,
-                challenge_model=cm,
-                challenge_effort=ce,
+                claim_challenger_tool=ct,
+                claim_challenger_model=cm,
+                claim_challenger_effort=ce,
                 rigor=rigor,
             )
         elif choice == 5:
-            st, sm, se = _pick_tool_model_effort("Synthesizer", installed, allow_unset=True)
+            st, sm, se = _pick_tool_model_effort("Reconciler", installed, allow_unset=True)
             state = replace(
                 state,
-                synthesizer_tool=st,
-                synthesizer_model=sm,
-                synthesizer_effort=se,
+                reconciler_tool=st,
+                reconciler_model=sm,
+                reconciler_effort=se,
             )
         elif choice == 6:
-            ft, fm, fe = _pick_tool_model_effort("Final challenge", installed, allow_unset=True)
+            ft, fm, fe = _pick_tool_model_effort("Final challenger", installed, allow_unset=True)
             state = replace(
                 state,
-                final_challenge_tool=ft,
-                final_challenge_model=fm,
-                final_challenge_effort=fe,
+                final_challenger_tool=ft,
+                final_challenger_model=fm,
+                final_challenger_effort=fe,
             )
         elif choice == 7:
             value = prompts.input_prompt("Seat options (SEAT=JSON)", allow_empty=True).strip()
@@ -794,16 +803,16 @@ def _collect_overrides(
         baseline_tool=stages.baseline_tool,
         baseline_model=stages.baseline_model,
         baseline_effort=stages.baseline_effort,
-        challenge_tool=stages.challenge_tool,
-        challenge_model=stages.challenge_model,
-        challenge_effort=stages.challenge_effort,
-        synthesizer_tool=stages.synthesizer_tool,
-        synthesizer_model=stages.synthesizer_model,
-        synthesizer_effort=stages.synthesizer_effort,
-        final_challenge_tool=stages.final_challenge_tool,
-        final_challenge_model=stages.final_challenge_model,
-        final_challenge_effort=stages.final_challenge_effort,
-        seat=list(stages.seats) or None,
+        claim_challenger_tool=stages.claim_challenger_tool,
+        claim_challenger_model=stages.claim_challenger_model,
+        claim_challenger_effort=stages.claim_challenger_effort,
+        reconciler_tool=stages.reconciler_tool,
+        reconciler_model=stages.reconciler_model,
+        reconciler_effort=stages.reconciler_effort,
+        final_challenger_tool=stages.final_challenger_tool,
+        final_challenger_model=stages.final_challenger_model,
+        final_challenger_effort=stages.final_challenger_effort,
+        reviewer=list(stages.reviewers) or None,
         seat_options=list(stages.seat_options) or None,
         providers=list(providers) if providers else None,
         rigor=stages.rigor,

@@ -195,6 +195,7 @@ def test_browser_recipe_review_and_exact_post_workflow(
     status, starter = _request(server, "/api/recipe?ref=standard")
     assert status == 200
     assert starter["form"]["reviewers"][0]["lenses"] == "all"
+    assert {"claim_challenger", "reconciler", "final_challenger"} <= starter["form"].keys()
     status, rendered = _request(
         server, "/api/recipe-yaml", {"name": "standard", "form": starter["form"]}
     )
@@ -244,6 +245,12 @@ def test_browser_recipe_review_and_exact_post_workflow(
     assert job["status"] == "ready", job
     assert "GitHub delivery: draft" in job["plan"]
     assert any(seat["stage"] == "reviewer" for seat in job["brief"]["seats"])
+    assert [seat["label"] for seat in job["brief"]["seats"] if seat["stage"] != "reviewer"] == [
+        "Blind baseline",
+        "Claim challenger",
+        "Reconciler",
+        "Final challenger",
+    ]
     assert any(line.startswith("Companies on route:") for line in job["brief"]["access"])
     assert server.workspace.runs() == []
     assert _request(server, "/api/start", {"tab": 1, "preview": "outdated"})[0] == 400

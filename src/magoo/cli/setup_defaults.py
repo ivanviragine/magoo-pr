@@ -20,7 +20,7 @@ from magoo import store
 from magoo.engine import catalog, routes
 from magoo.engine.plan import review_restrictions
 from magoo.recipes import loader, model_defaults, starter_defaults
-from magoo.recipes.models import Recipe, Seat
+from magoo.recipes.models import ROLE_BY_SEAT, AgentConfig, Recipe, role_label
 from magoo.recipes.starter_defaults import BackendChoice, StarterDefaults
 from magoo.ui.console import console
 
@@ -164,7 +164,13 @@ class _Setup:
         return proposed
 
     def _recommend_tool(
-        self, name: str, original: Seat, tool: str, preferred_model: str | None, *, baseline: bool
+        self,
+        name: str,
+        original: AgentConfig,
+        tool: str,
+        preferred_model: str | None,
+        *,
+        baseline: bool,
     ) -> BackendChoice | None:
         info = self.tools[tool]
         if not info["takes_model"]:
@@ -202,7 +208,7 @@ class _Setup:
     ) -> BackendChoice | None:
         tools = list(self.tools)
         selected = current.tool.value if current else ""
-        label = f"{name} / {seat}"
+        label = f"{name} / {role_label(seat)}"
         index = prompts.select(
             f"AI tool for {label}",
             [self.tools[tool]["name"] for tool in tools],
@@ -255,7 +261,7 @@ class _Setup:
             resolved = choices.copy()
             for seat, choice in choices.items():
                 if choice is None:
-                    errors[f"{name}/{seat}"] = (
+                    errors[f"{name}/{ROLE_BY_SEAT.get(seat, seat)}"] = (
                         "Choose a compatible tool and model, or install a supported AI CLI."
                     )
                     continue
@@ -273,7 +279,7 @@ class _Setup:
                         resolved[seat] = choice
                 route, error = self.check(choice, seat == "baseline")
                 if route is None:
-                    errors[f"{name}/{seat}"] = error
+                    errors[f"{name}/{ROLE_BY_SEAT.get(seat, seat)}"] = error
                     continue
                 companies.update(route.companies)
             proposed[name] = RecipeProposal(seats=resolved, providers=tuple(sorted(companies)))
@@ -287,10 +293,10 @@ def _render_proposal(proposals: dict[str, RecipeProposal], errors: dict[str, str
         console.info(f"{name} · providers {providers or 'unresolved'}")
         labels: dict[str, list[str]] = {}
         for seat, choice in proposal.seats.items():
-            if error := errors.get(f"{name}/{seat}"):
-                console.warn(f"{seat} · {error}")
+            if error := errors.get(f"{name}/{ROLE_BY_SEAT.get(seat, seat)}"):
+                console.warn(f"{role_label(seat)} · {error}")
             elif choice is not None:
-                labels.setdefault(choice.label(), []).append(seat)
+                labels.setdefault(choice.label(), []).append(role_label(seat))
         for label, group in labels.items():
             console.detail(f"{', '.join(group)} · {label}")
 
@@ -301,6 +307,7 @@ def _read_proposal(path: Path, recipes: dict[str, Recipe]) -> dict[str, RecipePr
         names = ", ".join(recipes)
         raise ValueError(f"Include all bundled recipes in the defaults file ({names}).")
     for name, recipe in recipes.items():
+        provided[name].seats = starter_defaults.stable_seat_ids(provided[name].seats)
         if provided[name].seats.keys() != starter_defaults.seats_for(recipe).keys():
             raise ValueError(f"Seats in `{name}` must match the built-in recipe.")
     return provided
@@ -398,7 +405,7 @@ def configure(
                     selected[name] = dict.fromkeys(seats, choice)
                 continue
             seat_ids = list(seats)
-            seat = seat_ids[prompts.select("Seat to edit", seat_ids)]
+            seat = seat_ids[prompts.select("Role to edit", [role_label(sid) for sid in seat_ids])]
             choice = setup.edit(name, seat, seats[seat], baseline=seat == "baseline")
             if choice is not None:
                 seats[seat] = choice
@@ -417,7 +424,14 @@ def _print_json(
             for tool in tools
         ],
         "defaults": {
-            name: proposal.model_dump(mode="json") for name, proposal in proposals.items()
+            name: {
+                "seats": {
+                    ROLE_BY_SEAT.get(seat, seat): choice.model_dump(mode="json") if choice else None
+                    for seat, choice in proposal.seats.items()
+                },
+                "providers": proposal.providers,
+            }
+            for name, proposal in proposals.items()
         },
         "errors": errors,
     }

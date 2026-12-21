@@ -4,7 +4,7 @@ license: MIT
 description: >
   Run a repeatable, multi-tool code review with independent challenges to proposed findings using Magoo on local changes,
   a branch, a pull request, or a stash. Magoo itself orchestrates blind baseline,
-  parallel lens reviewers, draft challenge, reconciliation, P0–P3 classification,
+  parallel lens reviewers, claim challenge, reconciliation, P0–P3 classification,
   and a final challenge of the report. It checks phase receipts before returning findings. Use when
   the user asks to set up Magoo, review changes, run a deep/multi-model review, re-check
   fixes against an earlier review, or post verified PR review comments.
@@ -16,6 +16,10 @@ description: >
 verifies completed turns, the baseline seal, lens coverage, and candidate
 accounting through Phase 9. The final challenge checks the proposed report,
 including baseline promotions, and can suppress findings or block the report.
+Reviewers raise claims. The claim challenger tests each one against the code.
+The reconciler compares surviving claims with the sealed baseline and proposes
+findings. The final challenger checks those findings in a fresh session.
+Use “draft” for unpublished comments or local recipe edits.
 The live working tree, index, branch, and stash stay in place.
 If the host cannot find `magoo`, tell the user to install it with
 `uv tool install magoo-pr`, put the executable on the host's PATH, and reload
@@ -28,7 +32,7 @@ terminal. The editor can assign one backend to all seats in a recipe or edit
 individual stages and reviewers. For agent-assisted setup, run
 `magoo setup --preview` to see installed tools, available model IDs, proposed
 seats, and provider routes. Check the selected
-recipe's source with `magoo explain`. When it says `built-in starter`, start by
+recipe's source with `magoo explain`. When it says `built-in recipe`, start by
 helping the user choose personal defaults for future reviews.
 
 Ask what matters for the recommendation, such as which providers may receive code
@@ -44,7 +48,7 @@ with `-r` to select a local project draft.
 
 - `quick` — Full review sequence with medium effort and concise reporting.
 - `standard` *(default)* — Full review-skill method: blind baseline ‖ 9-lens reviewer →
-  draft challenge → reconciliation/classification → final challenge.
+  claim challenge → reconciliation/classification → final challenge.
 - `deep` — Blind baseline ‖ 4 parallel lens specialists (`correctness`,
   `security`, `design`, `operations`), followed by both challenges and reconciliation.
 - `paranoid` — Maximum-depth `deep` with strict refutation and P3s included.
@@ -63,9 +67,9 @@ with `-r` to select a local project draft.
    - Stash: `stash [stash@{0}]`
    - Ad-hoc overrides work on any recipe without writing YAML: `--tool`, `--model`,
      `--effort`, `--baseline-tool/model/effort`,
-     `--seat LENSES:TOOL[:MODEL[:EFFORT]]` (repeatable per-lens tool/model binding),
-     `--challenge-tool/model/effort`, `--synthesizer-tool/model/effort`,
-     `--final-challenge-tool/model/effort`, `--rigor`, `--providers`, `--lens`,
+     `--reviewer LENSES:TOOL[:MODEL[:EFFORT]]` (repeatable per-lens tool/model binding),
+     `--claim-challenger-tool/model/effort`, `--reconciler-tool/model/effort`,
+     `--final-challenger-tool/model/effort`, `--rigor`, `--providers`, `--lens`,
      `--weight`, `--instruction`, `--context`, and `--no-auto-context`.
      Use `--seat-options 'SEAT=JSON'` to set instructions, skills, MCP, or search access.
      Run `magoo <target> --help` for the full option list.

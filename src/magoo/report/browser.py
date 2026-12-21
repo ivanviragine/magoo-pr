@@ -18,7 +18,7 @@ from magoo.engine.plan import Plan
 from magoo.engine.receipts import (
     UNRESOLVED_BLOCKERS_PREFIX,
     BaselineReceipt,
-    ChallengerReceipt,
+    ClaimChallengerReceipt,
     FinalChallengeReceipt,
     ReconcilerReceipt,
     ReviewerReceipt,
@@ -35,7 +35,7 @@ from magoo.report.summary import earlier_findings
 from magoo.review_events import EventType
 from magoo.targets.base import PullRequestIdentity
 
-StageReceipt = BaselineReceipt | ReviewerReceipt | ChallengerReceipt | ReconcilerReceipt
+StageReceipt = BaselineReceipt | ReviewerReceipt | ClaimChallengerReceipt | ReconcilerReceipt
 
 
 def token_usage_lines(usage: dict[str, Any]) -> list[str]:
@@ -113,8 +113,8 @@ _ARTIFACT_LABELS = {
     "context": "Review context",
     "comprehension": "Comprehension",
     "deep-review": "Deep review",
-    "findings-draft": "Draft findings",
-    "challenge": "Draft challenge",
+    "findings-draft": "Claims",
+    "challenge": "Claim challenge",
     "findings-final": "Final findings",
     "reconciliation": "Reconciliation",
     "classification": "Classification",
@@ -228,7 +228,7 @@ def _finding(
     revision: str,
     index: DiffIndex,
     sources: dict[str, tuple[str, str]],
-    has_draft_challenge: bool,
+    has_claim_challenge: bool,
     opened: bool = False,
 ) -> str:
     fid = finding.id
@@ -292,8 +292,8 @@ def _finding(
         )
     refs = finding.turns + ([finding.resolved_evidence.turn] if finding.resolved_evidence else [])
     artifact_link = (
-        "<p><a href='#artifact-challenge'>Run-level draft challenge</a></p>"
-        if has_draft_challenge
+        "<p><a href='#artifact-challenge'>Run-level claim challenge</a></p>"
+        if has_claim_challenge
         else ""
     )
     earlier = f"<h4>Earlier challenge notes</h4>{render_markdown(evidence)}" if evidence else ""
@@ -479,7 +479,7 @@ def _review_evidence(
         reconciler = receipts.reconciler
         rows = [
             _stage_row(
-                "Baseline",
+                "Blind baseline",
                 baseline,
                 run.baseline_md,
                 _plural(len(baseline.concern_ids), "concern")
@@ -496,11 +496,11 @@ def _review_evidence(
                 for reviewer in receipts.reviewers
             ],
             _stage_row(
-                "Draft challenge",
+                "Claim challenge",
                 challenger,
                 run.challenge_md,
                 f"{len(challenger.verdicted_ids)} of "
-                f"{_plural(len(challenger.input_ids), 'candidate')} received a verdict",
+                f"{_plural(len(challenger.input_ids), 'claim')} received a verdict",
             ),
             _stage_row(
                 "Reconciliation and classification",
@@ -689,8 +689,8 @@ _INCOMPLETE_STATUS = {
 _REVIEW_STAGES = {
     "baseline": "Baseline",
     "reviewer": "Reviewer",
-    "quick_challenge": "Draft challenge and classification",
-    "challenger": "Draft challenge",
+    "quick_challenge": "Claim challenge and classification",
+    "challenger": "Claim challenge",
     "synthesizer": "Reconciliation and classification",
     "final-challenge": "Final challenge",
 }
@@ -952,7 +952,7 @@ def render_html(
                         revision=revision if plan.target.kind in ("pr", "branch") else "",
                         index=index,
                         sources=sources,
-                        has_draft_challenge=run.challenge_md.is_file(),
+                        has_claim_challenge=run.challenge_md.is_file(),
                         opened=items is open_findings and i == 0 and finding.rank <= 1,
                     )
                 )

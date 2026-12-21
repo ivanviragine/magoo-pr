@@ -10,9 +10,9 @@ from pydantic import ValidationError
 
 from magoo.method.lenses import LENS_DEFINITIONS, LENSES, normalize_lens, render_lenses
 from magoo.method.prompts import (
-    IndexedDraft,
+    IndexedClaim,
     baseline_prompt,
-    challenger_prompt,
+    claim_challenger_prompt,
     quick_challenge_classify_prompt,
     repair_prompt,
     reviewer_prompt,
@@ -26,8 +26,8 @@ from magoo.method.schemas import (
     FinalChallengeOutput,
     JsonParseError,
     QuickChallengeClassifyOutput,
-    ReconcileClassifyOutput,
     ReconcileOverlap,
+    ReconciliationResult,
     ReviewerOutput,
     ThreadOverlapOutput,
     discard_malformed_challenge_evidence,
@@ -80,7 +80,7 @@ def test_all_nine_review_skill_lenses_present_and_normalizable() -> None:
         BaselineOutput,
         ReviewerOutput,
         ChallengeOutput,
-        ReconcileClassifyOutput,
+        ReconciliationResult,
         QuickChallengeClassifyOutput,
         FinalChallengeOutput,
         DigOutput,
@@ -212,7 +212,7 @@ def test_challenge_prompts_show_the_full_ci_evidence_shape_when_ci_is_present() 
     assert "`ci_evidence`" not in reviewer_block
     assert "name the check and its status in the finding's evidence" in reviewer_block
 
-    draft = IndexedDraft(
+    claim = IndexedClaim(
         id="F1",
         seat_id="security",
         family="anthropic",
@@ -224,7 +224,7 @@ def test_challenge_prompts_show_the_full_ci_evidence_shape_when_ci_is_present() 
         why="risky",
     )
     common: dict[str, Any] = {
-        "drafts": [draft],
+        "claims": [claim],
         "rigor": "standard",
         "target_summary": "pr #1",
         "worktree_path": "/tmp/wt",
@@ -238,7 +238,7 @@ def test_challenge_prompts_show_the_full_ci_evidence_shape_when_ci_is_present() 
     }
     ci_keys = set(CIEvidenceRef.model_fields)
     for build in (
-        lambda block: challenger_prompt(
+        lambda block: claim_challenger_prompt(
             **common, related_snapshots=[], instructions=[], ci_block=block
         ),
         lambda block: quick_challenge_classify_prompt(**common, **quick_args, ci_block=block),
@@ -258,7 +258,7 @@ def test_strict_json_schema_preserves_title_field_inside_properties() -> None:
     assert "title" in r_item["properties"]
     assert "title" in r_item["required"]
 
-    for cls in (ReconcileClassifyOutput, QuickChallengeClassifyOutput):
+    for cls in (ReconciliationResult, QuickChallengeClassifyOutput):
         f_item = strict_json_schema(cls)["properties"]["findings"]["items"]
         assert "title" in f_item["properties"]
         assert "title" in f_item["required"]
@@ -308,9 +308,9 @@ def test_prompts_include_untrusted_boundary_and_strict_instructions() -> None:
     assert "app.py" in r
     assert "hotfix" in r
 
-    c = challenger_prompt(
-        drafts=[
-            IndexedDraft(
+    c = claim_challenger_prompt(
+        claims=[
+            IndexedClaim(
                 id="F1",
                 seat_id="security",
                 family="anthropic",
@@ -330,7 +330,7 @@ def test_prompts_include_untrusted_boundary_and_strict_instructions() -> None:
     )
     assert "STRICT REFUTATION MODE" in c
     assert "F1" in c
-    assert "Treat each candidate finding as a claim" in c
+    assert "Test each reviewer claim against the reviewed code" in c
     assert "supports or refutes" in c
     assert "assess its behavior on the merits" in r
     assert "understand intended behavior; verify actual behavior in the code" in r

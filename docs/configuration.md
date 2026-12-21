@@ -47,26 +47,26 @@ Resume uses the model settings saved in the original plan.
 | --- | --- | --- |
 | `quick` | One all-lens reviewer and medium-effort model turns | P1 and above, confidence 80, up to 5 findings, concise |
 | `standard` (default) | One all-lens reviewer and high-effort model turns | P2 and above, confidence 70, standard |
-| `deep` | Blind baseline, four parallel lens specialists, strict draft challenge | P2 and above, confidence 70, standard |
-| `paranoid` | Blind baseline, four parallel lens specialists, more effort for security and challenge when supported, strict draft challenge | P3 and above, confidence 50, detailed |
-| `ci` | One all-lens reviewer, high effort, strict draft challenge | P1 and above, confidence 85, up to 8 findings, concise |
+| `deep` | Blind baseline, four parallel lens specialists, strict claim challenge | P2 and above, confidence 70, standard |
+| `paranoid` | Blind baseline, four parallel lens specialists, more effort for security and challenge when supported, strict claim challenge | P3 and above, confidence 50, detailed |
+| `ci` | One all-lens reviewer, high effort, strict claim challenge | P1 and above, confidence 85, up to 8 findings, concise |
 
 Every new review plan runs Phases 0–9, including model turns with empty
-candidate lists. Phase 9 runs in a fresh session and inherits the draft
+candidate lists. Phase 9 runs in a fresh session and inherits the claim
 challenger's configuration unless you customize it. Older recipe files with
-`baseline: null` inherit the challenger's tool, model, and effort for the
+`baseline: null` inherit the claim challenger's tool, model, and effort for the
 diff-only baseline. Saved runs retain their original plan on resume.
 
-If you copied an earlier `deep` or `paranoid` starter with `model: gpt-6.2`,
+If you copied an earlier `deep` or `paranoid` built-in recipe with `model: gpt-6.2`,
 update the baseline and correctness reviewer to `gpt-6.2-sol` or
 `gpt-6.2-astra` in your copy. `magoo tools` lists the exact model IDs.
 
-The `paranoid` starter's baseline and correctness reviewer use GPT-6.3 Astra
+The `paranoid` recipe's baseline and correctness reviewer use GPT-6.3 Astra
 (`gpt-6.3-astra`). OpenAI is still rolling it out by plan: if Codex rejects it
 for your account, set those two seats to `gpt-6.2-astra` in your copy.
 
 Google shuts down Gemini 4 Argon on December 15, 2026 and routes its requests
-to Gemini 4 Carbon. The `deep` and `paranoid` starters and the Antigravity CLI
+to Gemini 4 Carbon. The `deep` and `paranoid` built-in recipes and the Antigravity CLI
 default now use `gemini-4-carbon`. If a copied recipe or saved setup choice
 names `gemini-4-argon`, change it to `gemini-4-carbon`, or to `gemini-4-neon`
 for faster responses.
@@ -88,6 +88,27 @@ When the backend cannot use an inherited effort from the recipe or user defaults
 Magoo uses model-default effort and shows it in the plan. For an unsupported
 effort set explicitly for a model, `magoo check` explains how to use native
 effort and lists the available levels the adapter can verify.
+
+### Who does what
+
+| Recipe key | Role | Responsibility |
+| --- | --- | --- |
+| `baseline` | Blind baseline | Inspect the diff independently and seal concerns for reconciliation. |
+| `reviewers` | Reviewers | Apply assigned lenses and raise claims. A claim describes a possible defect with evidence. |
+| `claim_challenger` | Claim challenger | Try to refute each claim and record a verdict for every claim ID. |
+| `reconciler` | Reconciler | Compare the surviving claims with the baseline, account for prior findings and propose prioritized findings. |
+| `final_challenger` | Final challenger | Check the proposed report in a fresh session, including findings promoted from the baseline alone. |
+
+The `reporting` block controls what to show. A draft is an unpublished comment
+or a local recipe edit. A reviewer’s claim can be refuted before it becomes a finding.
+
+Older recipes can still use `challenger`, `synthesizer` and `final_challenge`.
+Use one spelling per role. The wizard and form editor write the new keys.
+The CLI still accepts `--challenge-*`, `--synthesizer-*` and `--final-challenge-*`.
+Saved plans keep their original IDs so reviews can resume. When assigning
+reviewer IDs, avoid `baseline`, `claim_challenger`, `reconciler`, `final_challenger`,
+their hyphenated equivalents and the reserved IDs `challenger`, `synthesizer`
+and `final-challenge`.
 
 ### Review timeouts
 
@@ -113,14 +134,13 @@ material, provider preflight, and the reproducible review command.
 | --- | --- |
 | Target | `-C` / `--repo-path`, `--staged` on `local`, `--base` on `branch` or `pr` |
 | Recipe and default seat settings | `-r` / `--recipe` (alias `--preset`), `-t` / `--tool`, `-m` / `--model`, `-e` / `--effort` |
-| Stage settings | `--baseline-tool`, `--baseline-model`, `--baseline-effort`. The same suffixes work with `--challenge-`, `--synthesizer-`, and `--final-challenge-`. Set draft challenge rigor with `--rigor standard` or `--rigor strict`. |
-| Reviewers and seat resources | `--seat` (alias `--reviewer`), `--seat-options` |
+| Stage settings | `--baseline-tool`, `--baseline-model`, `--baseline-effort`. The same suffixes work with `--claim-challenger-`, `--reconciler-`, and `--final-challenger-`. Set claim challenge rigor with `--rigor standard` or `--rigor strict`. |
+| Reviewers and seat resources | `--reviewer` (alias `--seat`), `--seat-options` |
 | Scope and context | `--lens`, `-w` / `--weight`, `-i` / `--instruction`, `--context`, `--no-auto-context`, `--repo`, `--release-context` |
 | Reporting and PR delivery | `--min-priority`, `--confidence`, `--max-findings`, `--verbosity`, `--post`, `--max-comments`, `--json` |
 | Execution and follow-up | `--providers`, `--require-baseline-isolation`, `--timeout` (seconds, up to 21600), `--keep-worktree`, `--prior`, `--plan` (review only) |
 
-- Repeat `--seat LENSES:TOOL[:MODEL[:EFFORT]]` to replace the recipe's reviewer
-  seats. `--seat security:claude::high` uses Claude's default model with high
+- Repeat `--reviewer LENSES:TOOL[:MODEL[:EFFORT]]` to replace the recipe's reviewers. `--reviewer security:claude::high` uses Claude's default model with high
   effort. Separate multiple lenses with commas.
 - Repeat `--lens` to restrict coverage. Repeat `--weight` to emphasize lenses
   while keeping the configured coverage. The nine lenses are `correctness`,
@@ -148,13 +168,13 @@ material, provider preflight, and the reproducible review command.
 
 Use `--seat-options 'SEAT=JSON'` to set a seat's instructions, skills, MCP
 servers, or search-command access. Use a reviewer ID as shown by `check` or
-`explain`, or use `challenger`, `synthesizer`, or `final-challenge`. The blind
+`explain`, or use `claim_challenger`, `reconciler`, or `final_challenger`. The blind
 baseline takes only its diff and its tool/model/effort configuration.
 
 ```bash
 magoo check local -r standard \
   --seat-options 'reviewer={"instructions":"Check migration rollback paths."}' \
-  --seat-options 'final-challenge={"skills":[".magoo/skills/db-review"],"search_commands":true}'
+  --seat-options 'final_challenger={"skills":[".magoo/skills/db-review"],"search_commands":true}'
 ```
 
 A later `--seat-options` value replaces earlier values for the keys it names.
@@ -170,7 +190,7 @@ requires the backend to enforce read-only turns with the requested resources.
 
 ## Save a custom recipe
 
-Clone a starter into `~/.magoo/recipes/` with
+Clone a built-in recipe into `~/.magoo/recipes/` with
 `magoo recipe new my-team --from deep --user`, commit a recipe under
 `.magoo/recipes/` in your base branch, or pass a local YAML file via `-r`.
 `magoo recipe new my-team --interactive --user` opens a terminal recipe builder.
@@ -208,16 +228,16 @@ reviewers:
     tool: claude
     model: claude-opus-5.5
     lenses: all
-challenger:
+claim_challenger:
   tool: claude
   model: claude-opus-5.5
   effort: high
   rigor: strict
-synthesizer:
+reconciler:
   tool: claude
   model: claude-opus-5.5
   effort: high
-final_challenge:
+final_challenger:
   tool: codex
   model: gpt-6.2-sol
   effort: high
@@ -234,11 +254,11 @@ reporting:
 
 - **Recipe selection** uses `--recipe`, then trusted project config, then the
   `recipe` setting in `~/.magoo/config.yml`, then `standard`.
-- **Seat settings** use stage-specific CLI options or explicit reviewer seat
+- **Seat settings** use stage-specific CLI options or explicit reviewer
   fields, then global CLI options, then the recipe, then applicable user and
-  detected tool defaults. A configured `final_challenge` can omit fields to
-  inherit from the draft challenger. Without that block, Phase 9 inherits the
-  resolved challenger before applying its own overrides.
+  detected tool defaults. A configured `final_challenger` can omit fields to
+  inherit from the claim challenger. Without that block, Phase 9 inherits the
+  resolved claim challenger before applying its own overrides.
 - **Reporting** uses explicit flags over project reporting settings over the
   recipe. Raising the comment cap in trusted config requires explicit CLI
   authority. **Providers** use the CLI allowlist, then the recipe, then trusted
@@ -265,9 +285,9 @@ To start from an existing checklist, select any lens on the Lenses page and
 choose **Use as template**. That opens an editable copy under a new id, such as
 `security-project`, and leaves the original unchanged. The nine built-in lenses
 cannot be edited in place, so `lenses: all` always means the same nine
-checklists. A reviewer seat can replace any checklist for that seat only.
+checklists. A reviewer can replace any checklist for that seat only.
 
-Assign a lens by id on a reviewer seat. `lenses: all` still means the nine
+Assign a lens by id on a reviewer. `lenses: all` still means the nine
 built-in lenses only, so a project lens always needs an explicit assignment.
 A seat can replace the checklist of any assigned lens, built-in or project, with
 `lens_instructions`. An empty replacement keeps the lens's own checklist.

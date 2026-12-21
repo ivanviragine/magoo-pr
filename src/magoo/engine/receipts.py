@@ -4,7 +4,7 @@ Every stage Magoo spawns records a verifiable receipt in ``receipts.json``:
 - Baseline: SHA-256 seal of ``baseline-review.md`` captured right after Phase 0
   and re-verified before & after Stage 3.
 - Reviewers: every assigned lens slug addressed + ``tool_steps`` + model provenance.
-- Challenger: 100% ID coverage across all drafted ``F*`` candidates.
+- Claim challenger: 100% ID coverage across all ``F*`` claims.
 - Reconciler/Classifier: 100% ID coverage across all ``B*`` and confirmed ``F*`` IDs.
 """
 
@@ -14,7 +14,7 @@ from collections import Counter
 from collections.abc import Collection, Mapping, Sequence
 from typing import TYPE_CHECKING, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 
 from magoo import store
 from magoo.findings.models import Finding
@@ -27,7 +27,7 @@ from magoo.method.schemas import (
     Priority,
     PriorVerdictItem,
     QuickChallengeClassifyOutput,
-    ReconcileClassifyOutput,
+    ReconciliationResult,
     ReviewerOutput,
 )
 from magoo.targets.ci import CIStatus
@@ -64,7 +64,9 @@ class ReviewerReceipt(_Model):
     lenses_assigned: list[str] = Field(default_factory=list)
     lenses_covered: list[str] = Field(default_factory=list)
     lenses_missing: list[str] = Field(default_factory=list)
-    draft_ids: list[str] = Field(default_factory=list)
+    claim_ids: list[str] = Field(
+        default_factory=list, validation_alias=AliasChoices("claim_ids", "draft_ids")
+    )
     tool: str = ""
     model: str = ""
     version: str = ""
@@ -74,7 +76,7 @@ class ReviewerReceipt(_Model):
     error: str | None = None
 
 
-class ChallengerReceipt(_Model):
+class ClaimChallengerReceipt(_Model):
     status: StageStatus = "pending"
     input_ids: list[str] = Field(default_factory=list)
     verdicted_ids: list[str] = Field(default_factory=list)
@@ -150,7 +152,7 @@ class RunReceipts(_Model):
     ci_counts: dict[str, int] = Field(default_factory=dict)
     baseline: BaselineReceipt = Field(default_factory=BaselineReceipt)
     reviewers: list[ReviewerReceipt] = Field(default_factory=list)
-    challenger: ChallengerReceipt = Field(default_factory=ChallengerReceipt)
+    challenger: ClaimChallengerReceipt = Field(default_factory=ClaimChallengerReceipt)
     reconciler: ReconcilerReceipt = Field(default_factory=ReconcilerReceipt)
     final_challenge: FinalChallengeReceipt | None = None
     overall_passed: bool = False
@@ -196,7 +198,7 @@ class RunReceipts(_Model):
             reasons.append(f"Baseline stage failed: {self.baseline.error or self.baseline.status}")
 
         if not self.reviewers:
-            reasons.append("No reviewer seats ran.")
+            reasons.append("No reviewers ran.")
         for rev in self.reviewers:
             if rev.status != "confirmed":
                 reasons.append(
@@ -213,10 +215,10 @@ class RunReceipts(_Model):
 
         if self.challenger.status not in {"confirmed", "skipped"}:
             ch_err = self.challenger.error or self.challenger.status
-            reasons.append(f"Challenger stage did not complete: {ch_err}")
+            reasons.append(f"Claim challenger stage did not complete: {ch_err}")
         elif self.challenger.missing_ids:
             reasons.append(
-                f"Challenger skipped candidate ID(s): {', '.join(self.challenger.missing_ids)}"
+                f"Claim challenger skipped claim ID(s): {', '.join(self.challenger.missing_ids)}"
             )
         if (
             self.challenger.status == "confirmed"
@@ -224,12 +226,12 @@ class RunReceipts(_Model):
             and self.challenger.tool_steps == 0
         ):
             warnings.append(
-                "Challenger answered with 0 tool steps "
+                "Claim challenger answered with 0 tool steps "
                 "(did not open repository files to verify findings)."
             )
         if self.challenger.status == "confirmed" and self.challenger.discarded_evidence:
             warnings.append(
-                "Challenger evidence was malformed after retries and was discarded: "
+                "Claim challenger evidence was malformed after retries and was discarded: "
                 + "; ".join(self.challenger.discarded_evidence)
             )
 
@@ -265,13 +267,14 @@ class RunReceipts(_Model):
                 reasons.append("The blind baseline is missing its seal.")
             stages: tuple[
                 tuple[
-                    str, BaselineReceipt | ReviewerReceipt | ChallengerReceipt | ReconcilerReceipt
+                    str,
+                    BaselineReceipt | ReviewerReceipt | ClaimChallengerReceipt | ReconcilerReceipt,
                 ],
                 ...,
             ] = (
                 ("Baseline", self.baseline),
                 *((f"Reviewer {reviewer.seat_id}", reviewer) for reviewer in self.reviewers),
-                ("Challenger", self.challenger),
+                ("Claim challenger", self.challenger),
                 ("Reconciler", self.reconciler),
             )
             for name, receipt in stages:
@@ -345,9 +348,9 @@ def validate_challenge_output(
     missing = [fid for fid in expected if fid not in seen]
     extra = [fid for fid in seen if fid not in expected]
     if missing:
-        errors.append(f"Missing challenge verdicts for candidate ID(s): {', '.join(missing)}")
+        errors.append(f"Missing challenge verdicts for claim ID(s): {', '.join(missing)}")
     if extra:
-        errors.append(f"Verdicts contain unknown candidate ID(s): {', '.join(extra)}")
+        errors.append(f"Verdicts contain unknown claim ID(s): {', '.join(extra)}")
 
     if isinstance(output, QuickChallengeClassifyOutput):
         confirmed = {v.id for v in output.verdicts if v.verdict == "confirmed"}
@@ -383,7 +386,7 @@ def validate_final_challenge(
 
 
 def validate_reconcile_output(
-    output: ReconcileClassifyOutput,
+    output: ReconciliationResult,
     *,
     baseline_ids: Sequence[str],
     confirmed_ids: Sequence[str],

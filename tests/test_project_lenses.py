@@ -32,7 +32,7 @@ from magoo.project_lenses import (
     save_project_lens,
 )
 from magoo.recipes.loader import ConfigError, resolve_run_config, trusted_tree_for_head
-from magoo.recipes.models import CustomLens, Recipe, ReviewerSeat
+from magoo.recipes.models import CustomLens, Recipe, Reviewer
 from magoo.report import browser
 from magoo.report.diff import DiffIndex
 from magoo.targets import branch as branch_target
@@ -146,14 +146,14 @@ def test_built_in_filename_and_a_missing_assignment(repo: Path) -> None:
     with pytest.raises(ConfigError, match="built in"):
         resolve_run_config(repo_root=repo, recipe_ref="quick", lens_drafts=True)
 
-    recipe = Recipe(reviewers=(ReviewerSeat(id="reviewer", lenses=("security", "billing")),))
+    recipe = Recipe(reviewers=(Reviewer(id="reviewer", lenses=("security", "billing")),))
     with pytest.raises(LensError, match="Unknown lens"):
         assigned_library_lenses(recipe, ())
     library = (
         CustomLens(id="billing", heading="Billing", instructions="- Charges match the invoice."),
     )
     assert assigned_library_lenses(recipe, library) == library
-    broad = Recipe(reviewers=(ReviewerSeat(id="reviewer", lenses="all"),))
+    broad = Recipe(reviewers=(Reviewer(id="reviewer", lenses="all"),))
     assert assigned_library_lenses(broad, library) == ()
 
 
@@ -316,7 +316,7 @@ def test_the_finding_card_names_its_lenses_only_when_it_has_some() -> None:
             revision="",
             index=DiffIndex.parse("", include_text=True),
             sources={},
-            has_draft_challenge=False,
+            has_claim_challenge=False,
         )
 
     # A baseline-only finding, or one saved before lenses were recorded, has none to show.

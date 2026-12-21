@@ -207,29 +207,31 @@
           </section>
           <section class="recipe-block">
             <h3>Reviewers</h3>
-            <p class="hint">These run at the same time. Give one seat all nine lenses, or split the built-in lenses across seats. Check a project lens to add it. All nine does not include those. Create project lenses on the Lenses page.</p>
+            <p class="hint">These run at the same time. Give one reviewer all nine lenses, or split the built-in lenses across reviewers. Check a project lens to add it. All nine does not include those. Create project lenses on the Lenses page.</p>
             <div id="reviewer-seats"></div>
             <p id="lens-coverage" class="hint"></p>
             <button id="add-reviewer" type="button">Add a reviewer</button>
           </section>
           <section class="recipe-block">
-            <h3>Challenge</h3>
-            <p class="hint">A fresh pass tries to knock down the findings before they are reported.</p>
+            <h3>Claim challenger</h3>
+            <p class="hint">A fresh session tests each reviewer claim against the code.</p>
             <label>How hard it pushes back
-              <select id="challenger-rigor">
+              <select id="claim-challenger-rigor">
                 <option value="standard">Standard</option>
                 <option value="strict">Strict — drop findings it cannot defend</option>
               </select>
             </label>
-            <div id="challenger-seat"></div>
+            <div id="claim-challenger-seat"></div>
+            <h3>Reconciler</h3>
             <label class="check">
-              <input id="synth-same" type="checkbox" checked>
-              Use this same model to reconcile and classify
+              <input id="reconciler-same" type="checkbox" checked>
+              Use the claim challenger’s model to reconcile and classify findings
             </label>
-            <div id="synth-seat" hidden></div>
+            <div id="reconciler-seat" hidden></div>
+            <h3>Final challenger</h3>
             <label class="check">
               <input id="final-same" type="checkbox" checked>
-              Use this same model for the final check
+              Use the claim challenger’s model to check the proposed report
             </label>
             <div id="final-seat" hidden></div>
           </section>
@@ -306,7 +308,7 @@
     </section>
     <section id="lenses" hidden>
       <h1>Lenses</h1>
-      <p class="hint">Checklists shared by every recipe in this project. The nine built-in lenses stay as they are. Use one as a template to start your own, then assign it on a reviewer seat.</p>
+      <p class="hint">Checklists shared by every recipe in this project. The nine built-in lenses stay as they are. Use one as a template to start your own, then assign it to a reviewer.</p>
       <p id="lens-library-error" class="inline-error" hidden></p>
       <div class="panel">
         <div class="field">

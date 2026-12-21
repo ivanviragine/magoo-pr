@@ -28,12 +28,12 @@ reviewers:
     model: claude-sonnet-5.5
     effort: high
     lenses: [performance, tests, config-rollout]
-challenger:
+claim_challenger:
   tool: claude
   model: claude-opus-5.5
   effort: max
   rigor: strict
-synthesizer:
+reconciler:
   tool: claude
   model: claude-opus-5.5
   effort: max

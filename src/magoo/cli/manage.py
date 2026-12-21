@@ -265,7 +265,7 @@ def cmd_discuss(
         typer.Option(
             "--question",
             "-q",
-            help="Focused question for the read-only challenger against the reviewed snapshot.",
+            help="Ask the claim challenger to recheck the reviewed snapshot read-only.",
         ),
     ] = "",
     discussion_id: Annotated[
@@ -512,7 +512,7 @@ def recipe_list(
     repo: opt.RepoOpt = Path("."),
     as_json: opt.Json = False,
 ) -> None:
-    """List committed project recipes, local drafts, personal recipes, and starters."""
+    """List committed project recipes, local drafts, personal recipes, and built-in recipes."""
     from magoo.recipes.loader import list_recipes, trusted_tree_for_head
 
     root = _repo_root(repo)
@@ -521,7 +521,7 @@ def recipe_list(
         console.raw(json.dumps(grouped, indent=2))
         return
     console.rule("Recipes")
-    console.kv("starters", ", ".join(grouped["starters"]) or "(none)")
+    console.kv("built-in recipes", ", ".join(grouped["starters"]) or "(none)")
     console.kv("user (~/.magoo)", ", ".join(grouped["user"]) or "(none)")
     console.kv("project recipes (committed)", ", ".join(grouped["project"]) or "(none)")
     if grouped["drafts"]:
@@ -549,7 +549,7 @@ def recipe_show(
 def recipe_new(
     name: Annotated[str, typer.Argument(help="Name for the new recipe.")],
     starter: Annotated[
-        str | None, typer.Option("--from", help="Starter recipe to copy (e.g. deep, standard).")
+        str | None, typer.Option("--from", help="Built-in recipe to copy (e.g. deep, standard).")
     ] = None,
     personal: Annotated[
         bool, typer.Option("--user", help="Write to ~/.magoo/recipes/ instead of .magoo/recipes/.")

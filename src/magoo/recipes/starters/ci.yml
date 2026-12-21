@@ -7,10 +7,10 @@ reviewers:
   - id: reviewer
     effort: high
     lenses: all
-challenger:
+claim_challenger:
   effort: high
   rigor: strict
-synthesizer:
+reconciler:
   effort: high
 turn_timeout: 15m
 reporting:

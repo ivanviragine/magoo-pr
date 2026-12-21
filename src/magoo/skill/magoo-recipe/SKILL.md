@@ -15,6 +15,12 @@ Help the user author clean, valid YAML recipes for `magoo` — matching their in
 CROSSBY CLIs, desired depth/speed trade-off, multi-model diversity, and provider
 privacy boundaries.
 
+Use `claim_challenger` to test reviewer claims, `reconciler` to combine the
+results with the sealed baseline and classify findings, and `final_challenger`
+to test the proposed report. Each runs a separate turn even when models match.
+When editing older YAML, rename `challenger`, `synthesizer` and `final_challenge`
+to those keys respectively. Never set both spellings of a role.
+
 ## Configure the built-in recipes
 
 Use this path for recurring tool, model, and effort choices on the built-in
@@ -56,8 +62,8 @@ recipe** to pick one tool, model, and effort for its seats, or edit them individ
 2. **Clarify the user's goal (keep it concise).**
    Ask only what isn't already stated:
    - **Location:** project recipe (`.magoo/recipes/<name>.yml`, shared via Git base branch) or personal (`~/.magoo/recipes/<name>.yml`, private, can use MCP servers).
-   - **Depth:** pick tools and effort for the blind baseline, reviewers, and challenger. Every recipe runs the full review sequence.
-   - **Multi-tool seat assignment:** tool/model/effort for baseline, each reviewer lens group, draft challenger (`rigor: standard | strict`), synthesizer, and final challenger.
+   - **Depth:** pick tools and effort for the blind baseline, reviewers, claim challenger, reconciler, and final challenger. Every recipe runs the full review sequence.
+   - **Role assignment:** tool/model/effort for baseline, each reviewer lens group, claim challenger (`rigor: standard | strict`), reconciler, and final challenger.
    - **Provider allowlist:** whether to pin `providers: [openai, anthropic, google, ...]` to fail closed if code would route elsewhere.
    - **Reporting thresholds:** `min_priority` (`P0`–`P3`), `confidence` (`0–100`), `max_findings`, `verbosity`.
 
@@ -88,16 +94,16 @@ recipe** to pick one tool, model, and effort for its seats, or edit them individ
        model: claude-sonnet-5.5
        effort: medium
        lenses: [data-contracts, interfaces, performance, tests, config-rollout]
-   challenger:
+   claim_challenger:
      tool: claude
      model: claude-opus-5.5
      effort: high
      rigor: strict                         # standard | strict
-   synthesizer:                            # optional; defaults to challenger seat
+   reconciler:                            # optional; defaults to the claim challenger’s model settings
      tool: claude
      model: claude-opus-5.5
      effort: high
-   final_challenge:                        # optional; inherits from draft challenger
+   final_challenger:                        # optional; inherits from claim challenger
      tool: codex
      model: gpt-6.2-sol
      effort: high
@@ -123,7 +129,7 @@ recipe** to pick one tool, model, and effort for its seats, or edit them individ
    - `config-rollout` — feature flags, env defaults, deploy order, observability, rollback safety
 
    ### Optional per-seat power fields
-   Reviewers, the draft challenger, the synthesizer, and the final challenger support:
+   Reviewers, the claim challenger, the reconciler, and the final challenger support:
    - `instructions`: literal string or path to a prompt file.
    - `skills`: list of skill folders, each containing `SKILL.md`.
    - `mcp`: server names from `.mcp.json`, authorized through a personal recipe,
@@ -131,12 +137,14 @@ recipe** to pick one tool, model, and effort for its seats, or edit them individ
    - `search_commands: true`: allow read-only search where the backend can still block shell writes.
 
    The diff-only baseline takes tool, model, and effort. Reserve the IDs
-   `baseline`, `challenger`, `synthesizer`, and `final-challenge` for the corresponding stages.
+   `baseline`, `claim_challenger`, `reconciler`, and `final_challenger` for the corresponding stages.
+   Also avoid the hyphenated role names and the older IDs `challenger`,
+   `synthesizer` and `final-challenge` when naming reviewers.
 
    ### Important trust & validation rules
    - Project recipes under `.magoo/recipes/<name>.yml` are read from the target's **pinned trusted Git commit**. Until committed to the base branch, reference them by explicit path (`-r .magoo/recipes/<name>.yml`) or put personal recipes in `~/.magoo/recipes/<name>.yml`.
-   - For a one-off run, use `--seat LENSES:TOOL[:MODEL[:EFFORT]]`, the
-     `--baseline-*`, `--challenge-*`, `--synthesizer-*`, and `--final-challenge-*`
+   - For a one-off run, use `--reviewer LENSES:TOOL[:MODEL[:EFFORT]]`, the
+     `--baseline-*`, `--claim-challenger-*`, `--reconciler-*`, and `--final-challenger-*`
      model settings, or `--providers`. Set per-seat resources with
      `--seat-options 'SEAT=JSON'`.
 

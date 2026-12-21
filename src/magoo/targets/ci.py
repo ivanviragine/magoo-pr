@@ -91,7 +91,7 @@ class CISnapshot(_Model):
         return matches[0] if matches else None
 
     def render_context_block(self, *, cite_evidence: bool = True) -> str:
-        """Format bounded, untrusted CI evidence for reviewer and challenger prompts.
+        """Format bounded, untrusted CI evidence for reviewer and claim challenger prompts.
 
         ``cite_evidence`` describes the structured ``ci_evidence`` entries a challenge
         stage returns. Reviewer output has no such field, so reviewers are told to name

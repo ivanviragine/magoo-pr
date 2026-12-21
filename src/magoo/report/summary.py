@@ -101,8 +101,8 @@ def _review_steps(plan: Plan, receipts: RunReceipts | None) -> list[str]:
             seats += f" covering {_plural(len(lenses), 'lens', 'lenses')}: {covered}"
         steps.append(seats)
     if receipts.challenger.status == "confirmed" and receipts.challenger.input_ids:
-        drafts = _plural(len(receipts.challenger.input_ids), "draft finding")
-        steps.append(f"Adversarial challenge of {drafts}")
+        claims = _plural(len(receipts.challenger.input_ids), "claim")
+        steps.append(f"Claim challenger checked {claims}")
     if receipts.reconciler.status == "confirmed":
         steps.append("Reconciliation of the baseline and reviewer results")
     final = receipts.final_challenge

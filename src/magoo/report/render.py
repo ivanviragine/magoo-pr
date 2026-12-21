@@ -26,10 +26,10 @@ def render_run_header(plan: Plan, target: ReviewTarget, config: ResolvedRunConfi
     console.kv("target", f"{target.kind} · base {target.base or '—'}")
     console.kv("files changed", str(len(target.files)))
     for key, value in config.summary_rows():
-        if key not in {"baseline", "reviewers", "challenger"}:
+        if key not in {"blind baseline", "reviewers", "claim challenger"}:
             console.kv(key, value)
     for seat in plan.seats:
-        console.kv(seat.id, f"{seat.tool} / {seat.model}")
+        console.kv(seat.label, f"{seat.tool} / {seat.model}")
     if plan.companies:
         console.kv("companies", ", ".join(routes.display(c) for c in plan.companies))
     if plan.prior is not None:
@@ -70,7 +70,7 @@ def render_receipt_summary(receipts: RunReceipts) -> None:
     status_label = "Receipts verified" if receipts.overall_passed else "Receipts FAILED"
     badge = (
         f"{status_label} · firewall={receipts.firewall_status} · "
-        f"reviewers={seats_done}/{total_seats} · challenger={receipts.challenger.status}"
+        f"reviewers={seats_done}/{total_seats} · claim challenger={receipts.challenger.status}"
     )
     if receipts.final_challenge is not None:
         badge += f" · final challenge={receipts.final_challenge.status}"

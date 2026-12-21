@@ -6,7 +6,7 @@ reviewers:
   - id: reviewer
     effort: medium
     lenses: all
-challenger:
+claim_challenger:
   effort: medium
   rigor: standard
 turn_timeout: 10m

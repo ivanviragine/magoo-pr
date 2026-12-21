@@ -239,26 +239,33 @@ class TurnRunner:
         total_duration = 0.0
         last_tool_steps: int | None = None
 
+        # Phase IDs also identify saved turns. Format them only for the progress feed.
+        label = seat.label
+        if phase == "reviewer":
+            label = f"Reviewer {seat.id}"
+        elif phase == "final-challenge":
+            label = "Final challenger"
+        elif phase.startswith("dig:"):
+            label = f"{seat.label} ({phase})"
+
         for attempt in range(1, ATTEMPTS_PER_TURN + 1):
             if self.cancel.is_set():
                 raise StoppedError
             try:
                 actual = routes.route(tool_id, seat.model, project=workspace.path)
             except routes.RouteError as exc:
-                raise PlanError(f"{seat.id}: route cannot be verified at launch: {exc}") from exc
+                raise PlanError(f"{seat.label}: route cannot be verified at launch: {exc}") from exc
             if set(actual.companies) != set(seat.companies):
                 raise PlanError(
-                    f"{seat.id}: provider route changed from {', '.join(seat.companies)} to "
+                    f"{seat.label}: provider route changed from {', '.join(seat.companies)} to "
                     f"{', '.join(actual.companies)}. Start a new review plan."
                 )
             turn_id = self._next_turn_id()
             if attempt == 1:
-                self.emit_progress(
-                    f"[{phase}] {seat.id} ({seat.tool}/{seat.model or 'default'}) starting..."
-                )
+                self.emit_progress(f"{label} ({seat.tool}/{seat.model or 'default'}) starting...")
             else:
                 self.emit_progress(
-                    f"[{phase}] {seat.id} retrying ({attempt}/{ATTEMPTS_PER_TURN}): {last_error}"
+                    f"{label} retrying ({attempt}/{ATTEMPTS_PER_TURN}): {last_error}"
                 )
             target = None
             before = None
@@ -274,7 +281,7 @@ class TurnRunner:
                 (before,) = api.preview_capacity((target,))
                 if not eligible_capacity(before):
                     raise PlanError(
-                        f"{seat.id}: capacity changed for the approved reviewer. "
+                        f"{seat.label}: capacity changed for the approved reviewer. "
                         "Start a new review plan to select another binding."
                     )
             provider_attempt_id = f"magoo:{uuid4().hex}"
@@ -313,7 +320,7 @@ class TurnRunner:
                     status="refused",
                     error=str(exc),
                 )
-                self.emit_progress(f"[{phase}] {seat.id} refused: {exc}")
+                self.emit_progress(f"{label} refused: {exc}")
                 return TurnOutcome(
                     turn_id=None,
                     parsed=None,
@@ -497,7 +504,7 @@ class TurnRunner:
                     "baseline backend did not verify outside-workspace read isolation "
                     "(required by policy)"
                 )
-                self.emit_progress(f"[{phase}] {seat.id} failed ({total_duration:.1f}s): {reason}")
+                self.emit_progress(f"{label} failed ({total_duration:.1f}s): {reason}")
                 return TurnOutcome(
                     turn_id=None,
                     parsed=None,
@@ -528,11 +535,10 @@ class TurnRunner:
             )
             if discarded:
                 self.emit_progress(
-                    f"[{phase}] {seat.id} discarded malformed evidence after retries: "
-                    + "; ".join(discarded)
+                    f"{label} discarded malformed evidence after retries: " + "; ".join(discarded)
                 )
             steps_note = f", {last_tool_steps} tool steps" if last_tool_steps is not None else ""
-            self.emit_progress(f"[{phase}] {seat.id} done ({total_duration:.1f}s{steps_note})")
+            self.emit_progress(f"{label} done ({total_duration:.1f}s{steps_note})")
             return TurnOutcome(
                 turn_id=turn_id,
                 parsed=parsed,
@@ -547,9 +553,9 @@ class TurnRunner:
                 discarded=tuple(discarded),
             )
 
-        self.emit_progress(f"[{phase}] {seat.id} failed ({total_duration:.1f}s): {last_error}")
+        self.emit_progress(f"{label} failed ({total_duration:.1f}s): {last_error}")
         if last_rejected is not None:
-            self.emit_progress(f"[{phase}] {seat.id} rejected output saved to {last_rejected}")
+            self.emit_progress(f"{label} rejected output saved to {last_rejected}")
         return TurnOutcome(
             turn_id=None,
             parsed=None,

@@ -106,7 +106,7 @@ def build_recipe_interactive(name: str, *, target_dir: Path) -> Path | None:
     if not prompts.is_tty():
         raise RecipeError(
             "`magoo recipe new --interactive` requires an interactive terminal. "
-            "Omit `--interactive` to clone a starter with `--from`."
+            "Omit `--interactive` to clone a built-in recipe with `--from`."
         )
 
     dest = target_dir / f"{name}.yml"
@@ -128,7 +128,7 @@ def build_recipe_interactive(name: str, *, target_dir: Path) -> Path | None:
     # 1. Blind baseline.
     baseline = _pick_seat("Blind baseline (Phase 0)", ordered_tools)
 
-    # 2. Reviewer seats (1 or more, supporting parallel lens specialists).
+    # 2. Reviewers (1 or more, supporting parallel lens specialists).
     reviewers: list[dict[str, Any]] = []
     used_ids: set[str] = set()
     covered: set[str] = set()
@@ -139,7 +139,7 @@ def build_recipe_interactive(name: str, *, target_dir: Path) -> Path | None:
         if uncovered and reviewers:
             console.info(f"Uncovered lenses so far: {', '.join(uncovered)}")
         lens_mode = prompts.select(
-            f"Reviewer seat #{seat_num}: lens assignment",
+            f"Reviewer #{seat_num}: lens assignment",
             ["All 9 lenses", "Select specific lenses"],
             default=1 if reviewers else 0,
         )
@@ -151,7 +151,7 @@ def build_recipe_interactive(name: str, *, target_dir: Path) -> Path | None:
         else:
             lens_list = list(LENSES)
             chosen_indices = prompts.multi_select(
-                f"Reviewer seat #{seat_num}: choose lenses (space to toggle, enter to confirm)",
+                f"Reviewer #{seat_num}: choose lenses (space to toggle, enter to confirm)",
                 lens_list,
             )
             if not chosen_indices:
@@ -160,11 +160,11 @@ def build_recipe_interactive(name: str, *, target_dir: Path) -> Path | None:
             chosen_lenses = [lens_list[i] for i in chosen_indices]
             lenses_val = chosen_lenses
             covered.update(chosen_lenses)
-            default_id = chosen_lenses[0] if len(chosen_lenses) == 1 else f"seat-{seat_num}"
+            default_id = chosen_lenses[0] if len(chosen_lenses) == 1 else f"reviewer-{seat_num}"
 
         while default_id in used_ids:
             default_id = f"{default_id}-{seat_num}"
-        seat_id = prompts.input_prompt("Seat ID", default=default_id).strip() or default_id
+        seat_id = prompts.input_prompt("Reviewer ID", default=default_id).strip() or default_id
         used_ids.add(seat_id)
 
         seat_data = _pick_seat(f"Reviewer `{seat_id}`", ordered_tools)
@@ -177,27 +177,27 @@ def build_recipe_interactive(name: str, *, target_dir: Path) -> Path | None:
             seat_data["instructions"] = extra_instr
         reviewers.append(seat_data)
 
-        if not prompts.confirm("Add another parallel reviewer seat?", default=False):
+        if not prompts.confirm("Add another parallel reviewer?", default=False):
             break
 
-    # 3. Challenger seat.
-    challenger = _pick_seat("Adversarial challenger (Stage 2)", ordered_tools)
+    # 3. Claim challenger.
+    claim_challenger = _pick_seat("Claim challenger (Stage 2)", ordered_tools)
     rigor_choices = ["standard", "strict"]
-    r_idx = prompts.select("Challenger refutation rigor", rigor_choices, default=0)
-    challenger["rigor"] = rigor_choices[r_idx]
+    r_idx = prompts.select("Claim challenger rigor", rigor_choices, default=0)
+    claim_challenger["rigor"] = rigor_choices[r_idx]
 
-    # 4. Synthesizer seat.
-    synthesizer: dict[str, Any] | None = None
+    # 4. Reconciler.
+    reconciler: dict[str, Any] | None = None
     reuse_ch = prompts.confirm(
-        "Reuse challenger's tool/model/effort for Stage 3 reconciler & classifier?",
+        "Reuse the claim challenger's tool/model/effort for Stage 3 reconciler?",
         default=True,
     )
     if not reuse_ch:
-        synthesizer = _pick_seat("Reconciler & classifier (Stage 3)", ordered_tools)
+        reconciler = _pick_seat("Reconciler (Stage 3)", ordered_tools)
 
-    final_challenge: dict[str, Any] | None = None
-    if not prompts.confirm("Reuse the challenger configuration for Phase 9?", default=True):
-        final_challenge = _pick_seat("Final challenge (Phase 9)", ordered_tools)
+    final_challenger: dict[str, Any] | None = None
+    if not prompts.confirm("Reuse the claim challenger configuration for Phase 9?", default=True):
+        final_challenger = _pick_seat("Final challenger (Phase 9)", ordered_tools)
 
     # 5. Reporting policy.
     pri_choices = ["P0", "P1", "P2", "P3"]
@@ -215,9 +215,9 @@ def build_recipe_interactive(name: str, *, target_dir: Path) -> Path | None:
     for seat_entry in [
         *([baseline] if baseline else []),
         *reviewers,
-        challenger,
-        *([synthesizer] if synthesizer else []),
-        *([final_challenge] if final_challenge else []),
+        claim_challenger,
+        *([reconciler] if reconciler else []),
+        *([final_challenger] if final_challenger else []),
     ]:
         tool_name = seat_entry.get("tool")
         model_name = seat_entry.get("model")
@@ -256,11 +256,11 @@ def build_recipe_interactive(name: str, *, target_dir: Path) -> Path | None:
         doc["providers"] = providers
     doc["baseline"] = baseline
     doc["reviewers"] = reviewers
-    doc["challenger"] = challenger
-    if synthesizer is not None:
-        doc["synthesizer"] = synthesizer
-    if final_challenge is not None:
-        doc["final_challenge"] = final_challenge
+    doc["claim_challenger"] = claim_challenger
+    if reconciler is not None:
+        doc["reconciler"] = reconciler
+    if final_challenger is not None:
+        doc["final_challenger"] = final_challenger
     doc["turn_timeout"] = "15m"
     doc["reporting"] = {
         "min_priority": pri_choices[p_idx],
