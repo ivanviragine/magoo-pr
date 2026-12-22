@@ -43,6 +43,11 @@ and `magoo explain` show each model's source.
 The event journal records the model the tool observed when available.
 Resume uses the model settings saved in the original plan.
 
+For [Claude Code 2.1.354 or later](https://code.claude.com/docs/en/model-config),
+Magoo defaults to Sonnet 5.6 on `quick`, `standard`, `ci`, and custom recipes.
+The `deep` and `paranoid` profiles default to Opus 5.6 for Claude seats and
+assign Sonnet 5.6 to the operations reviewer.
+
 | Recipe | Review strategy | Reporting policy |
 | --- | --- | --- |
 | `quick` | One all-lens reviewer and medium-effort model turns | P1 and above, confidence 80, up to 5 findings, concise |
@@ -120,7 +125,7 @@ material, provider preflight, and the reproducible review command.
 | Execution and follow-up | `--providers`, `--require-baseline-isolation`, `--timeout` (seconds, up to 21600), `--keep-worktree`, `--prior`, `--plan` (review only) |
 
 - Repeat `--seat LENSES:TOOL[:MODEL[:EFFORT]]` to replace the recipe's reviewer
-  seats. `--seat security:claude::high` uses Claude's default model with high
+  seats. `--seat security:claude::high` uses the configured Claude model or the profile default with high
   effort. Separate multiple lenses with commas.
 - Repeat `--lens` to restrict coverage. Repeat `--weight` to emphasize lenses
   while keeping the configured coverage. The nine lenses are `correctness`,
@@ -206,16 +211,16 @@ baseline:
 reviewers:
   - id: reviewer
     tool: claude
-    model: claude-opus-5.5
+    model: claude-opus-5.6
     lenses: all
 challenger:
   tool: claude
-  model: claude-opus-5.5
+  model: claude-opus-5.6
   effort: high
   rigor: strict
 synthesizer:
   tool: claude
-  model: claude-opus-5.5
+  model: claude-opus-5.6
   effort: high
 final_challenge:
   tool: codex

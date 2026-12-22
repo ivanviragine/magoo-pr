@@ -40,7 +40,7 @@ _FAMILIES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"grok"), "xai"),
     (re.compile(r"deepseek"), "deepseek"),
     (re.compile(r"mistral|codestral|devstral"), "mistral"),
-    (re.compile(r"llama"), "meta"),
+    (re.compile(r"llama|^muse-(?:ember|spark|wonder)\b"), "meta"),
     (re.compile(r"qwen"), "alibaba"),
     (re.compile(r"kimi|moonshot"), "moonshot"),
     (re.compile(r"glm"), "zhipu"),

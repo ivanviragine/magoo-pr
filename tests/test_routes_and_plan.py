@@ -103,14 +103,14 @@ def test_diff_sized_timeout_uses_resolved_bytes_and_preserves_fixed_settings(
 
 def test_routes_detect_native_and_gateway_companies(tmp_path: Path) -> None:
     r_claude = routes.route(
-        AIToolID.CLAUDE, "claude-opus-5.5", project=tmp_path, env={}, home=tmp_path
+        AIToolID.CLAUDE, "claude-opus-5.6", project=tmp_path, env={}, home=tmp_path
     )
     assert r_claude.family == "anthropic"
     assert r_claude.companies == ("anthropic",)
 
     r_bedrock = routes.route(
         AIToolID.CLAUDE,
-        "claude-opus-5.5",
+        "claude-opus-5.6",
         project=tmp_path,
         env={"CLAUDE_CODE_USE_BEDROCK": "1"},
         home=tmp_path,
@@ -124,6 +124,12 @@ def test_routes_detect_native_and_gateway_companies(tmp_path: Path) -> None:
 
     r_codex = routes.route(AIToolID.CODEX, "gpt-6.2-sol", project=tmp_path, env={}, home=tmp_path)
     assert r_codex.companies == ("openai",)
+
+    r_muse = routes.route(
+        AIToolID.OPENCODE, "opencode/muse-ember-1.1", project=tmp_path, env={}, home=tmp_path
+    )
+    assert r_muse.companies == ("opencode", "meta")
+    assert routes.family_of("muse-emberly") is None
 
     with pytest.raises(routes.RouteError, match="explicit provider/model"):
         routes.route(AIToolID.OPENCODE, None, project=tmp_path, env={}, home=tmp_path)
@@ -334,7 +340,7 @@ def test_quick_plan_and_explain_show_pinned_models(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def check_backend(request: api.AskRequest, **kwargs: object) -> PreflightReport:
-        assert request.backend.model in {"gpt-6.2-sol", "claude-sonnet-5.5"}
+        assert request.backend.model in {"gpt-6.2-sol", "claude-sonnet-5.6"}
         return fake_preflight(request, **kwargs)
 
     def build_with_fake_preflight(**kwargs: object) -> tuple[plan_mod.Plan, plan_mod.PlanInputs]:
@@ -357,7 +363,7 @@ def test_quick_plan_and_explain_show_pinned_models(
     assert "gpt-6.2-sol [Magoo profile default]" in explain.output
 
     incompatible = runner.invoke(
-        app, ["check", "branch", "feature", *root, "--model", "claude-sonnet-5.5", "--json"]
+        app, ["check", "branch", "feature", *root, "--model", "claude-sonnet-5.6", "--json"]
     )
     assert incompatible.exit_code == 2, incompatible.output
     assert any(
@@ -665,7 +671,7 @@ def test_cli_check_run_command_preserves_all_flags_and_matches_plan_id(
             "--baseline-model",
             "gpt-6.2-sol",
             "--seat",
-            "security:claude:claude-opus-5.5:high",
+            "security:claude:claude-opus-5.6:high",
             "--seat",
             "correctness,concurrency:codex:gpt-6.2-sol:xhigh",
             "--challenge-tool",

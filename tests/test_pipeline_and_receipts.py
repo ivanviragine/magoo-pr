@@ -334,12 +334,12 @@ def test_standard_pipeline_enforces_isolated_baseline_and_verifies_receipts(
     json_output = json.loads(_as_json(result))
     assert json_output["gate_passed"] is True
     assert json_output["classification_status"] == "findings"
-    assert {seat["model"] for seat in json_output["seats"]} == {"claude-sonnet-5.5"}
+    assert {seat["model"] for seat in json_output["seats"]} == {"claude-sonnet-5.6"}
     for event in store.read_events(run_folder.events):
         if event.type is EventType.TURN_FINISHED:
             provenance = event.data["provenance"]
-            assert provenance["requested_model"] == "claude-sonnet-5.5"
-            assert provenance["observed_model"] == "claude-sonnet-5.5"
+            assert provenance["requested_model"] == "claude-sonnet-5.6"
+            assert provenance["observed_model"] == "claude-sonnet-5.6"
     assert "Evidence/trigger" in json_output["findings"][0]["body"]
     assert result.receipts.reconciler.baseline_seal_intact is True
     assert result.receipts.baseline.sha256 != ""
@@ -441,7 +441,7 @@ def test_quick_recipe_runs_every_phase_even_with_no_findings(
 @pytest.mark.parametrize(
     ("tool", "model"),
     [
-        ("claude", "claude-sonnet-5.5"),
+        ("claude", "claude-sonnet-5.6"),
         ("codex", "gpt-6.2-sol"),
         ("cursor", "composer-2.5"),
         ("grok", "grok-4.7"),
