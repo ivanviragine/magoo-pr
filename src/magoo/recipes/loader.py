@@ -644,7 +644,7 @@ def parse_seat_spec(spec: str, index: int = 1) -> ReviewerSeat:
     if len(parts) < 2 or len(parts) > 4:
         raise ConfigError(
             f"Invalid --seat spec `{spec}`. Expected LENSES:TOOL[:MODEL[:EFFORT]], "
-            "e.g. `security:claude:claude-opus-5.5:high` or `all:codex`."
+            "e.g. `security:claude:claude-opus-5.6:high` or `all:codex`."
         )
     lenses_raw, tool_raw = parts[0], parts[1]
     model_raw = parts[2] if len(parts) >= 3 else ""
@@ -652,7 +652,7 @@ def parse_seat_spec(spec: str, index: int = 1) -> ReviewerSeat:
     if not lenses_raw or not tool_raw:
         raise ConfigError(
             f"Invalid --seat spec `{spec}`: both LENSES and TOOL are required "
-            "(e.g. `security,concurrency:claude:claude-opus-5.5:high`)."
+            "(e.g. `security,concurrency:claude:claude-opus-5.6:high`)."
         )
 
     lenses: str | tuple[str, ...]

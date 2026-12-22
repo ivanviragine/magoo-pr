@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 _DEFAULT_MODELS = {
-    "claude": "claude-sonnet-5.5",
+    "claude": "claude-sonnet-5.6",
     "codex": "gpt-6.2-sol",
     "antigravity-cli": "gemini-4-carbon",
     "cursor": "composer-2.5",
@@ -11,8 +11,8 @@ _DEFAULT_MODELS = {
 }
 
 _PROFILE_MODELS = {
-    "deep": {"claude": "claude-opus-5.5"},
-    "paranoid": {"claude": "claude-opus-5.5", "codex": "gpt-6.3-astra"},
+    "deep": {"claude": "claude-opus-5.6"},
+    "paranoid": {"claude": "claude-opus-5.6", "codex": "gpt-6.3-astra"},
 }
 
 

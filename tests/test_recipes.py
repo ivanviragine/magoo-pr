@@ -9,6 +9,7 @@ from tests.conftest import git
 
 from magoo.engine import catalog
 from magoo.git.trusted import TrustedTree
+from magoo.recipes import model_defaults
 from magoo.recipes.loader import (
     ConfigError,
     RecipeError,
@@ -22,6 +23,24 @@ from magoo.recipes.loader import (
     starters,
 )
 from magoo.targets.base import TrustedSource
+
+
+def test_claude_profile_models_and_efforts(repo: Path) -> None:
+    claude = next(tool for tool in catalog.tools() if tool["id"] == "claude")
+    models = {model["id"]: model for model in claude["models"]}
+    assert len(models) == len(claude["models"])
+    sonnet, opus = "claude-sonnet-5.6", "claude-opus-5.6"
+    assert models[sonnet]["tier"] == "balanced" and "high" in models[sonnet]["efforts"]
+    assert models[opus]["tier"] == "powerful" and "max" in models[opus]["efforts"]
+    for name in ("quick", "standard", "ci", "custom"):
+        assert model_defaults.default_model(name, "claude") == sonnet
+    for name in ("deep", "paranoid"):
+        assert model_defaults.default_model(name, "claude") == opus
+        recipe = load_recipe(repo, name).recipe
+        reviewers = {seat.id: seat.model for seat in recipe.reviewers}
+        assert reviewers["security"] == recipe.challenger.model == opus
+        assert recipe.effective_synthesizer().model == opus
+        assert reviewers["operations"] == sonnet
 
 
 def test_all_five_builtin_starters_validate_cleanly(repo: Path) -> None:
@@ -425,8 +444,8 @@ def test_invalid_seat_options_raise_config_error(repo: Path, option: str, messag
     ("overrides", "expected_tool", "expected_model"),
     [
         ({}, "codex", "gpt-6.2-sol"),
-        ({"tool": "claude"}, "claude", "claude-sonnet-5.5"),
-        ({"challenge_tool": "claude"}, "claude", "claude-sonnet-5.5"),
+        ({"tool": "claude"}, "claude", "claude-sonnet-5.6"),
+        ({"challenge_tool": "claude"}, "claude", "claude-sonnet-5.6"),
         ({"tool": "claude", "final_challenge_tool": "codex"}, "codex", "gpt-6.2-sol"),
         ({"tool": "claude", "model": "claude-opus-5.5"}, "claude", "claude-opus-5.5"),
         (

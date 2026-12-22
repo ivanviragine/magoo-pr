@@ -79,23 +79,23 @@ recipe** to pick one tool, model, and effort for its seats, or edit them individ
        lenses: [correctness, error-handling, concurrency]
      - id: security
        tool: claude
-       model: claude-opus-5.5
+       model: claude-opus-5.6
        effort: high
        lenses: [security]
        instructions: "Pay extra attention to tenant isolation and authz boundaries."
      - id: contracts-and-ops
        tool: claude
-       model: claude-sonnet-5.5
+       model: claude-sonnet-5.6
        effort: medium
        lenses: [data-contracts, interfaces, performance, tests, config-rollout]
    challenger:
      tool: claude
-     model: claude-opus-5.5
+     model: claude-opus-5.6
      effort: high
      rigor: strict                         # standard | strict
    synthesizer:                            # optional; defaults to challenger seat
      tool: claude
-     model: claude-opus-5.5
+     model: claude-opus-5.6
      effort: high
    final_challenge:                        # optional; inherits from draft challenger
      tool: codex

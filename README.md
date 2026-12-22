@@ -39,7 +39,9 @@ magoo local --staged \
   --seat security:claude::high
 ```
 
-This example uses each CLI’s default model. Use
+Empty model slots use the recipe defaults. For a standard review, the
+Claude Code seat uses Sonnet 5.6. To request Opus 5.6, pass
+`--seat security:claude:claude-opus-5.6:high`. Use
 `--seat LENSES:TOOL:MODEL:EFFORT` to select a model for a reviewer. You can
 also set `--tool`, `--model`, and `--effort` across a run or save your choices
 in a recipe.
