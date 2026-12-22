@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.23.0](https://github.com/ivanviragine/magoo-pr/compare/v0.22.0...v0.23.0) (2026-12-22)
+
+
+### Features
+
+* **models:** use Claude 5.6 in reviews and recognize Meta Muse routes ([#108](https://github.com/ivanviragine/magoo-pr/issues/108)) ([2480728](https://github.com/ivanviragine/magoo-pr/commit/248072832551c6e34fac661c85136983e74080d0))
+
 ## [0.22.0](https://github.com/ivanviragine/magoo-pr/compare/v0.21.3...v0.22.0) (2026-12-19)
 
 
