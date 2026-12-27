@@ -32,6 +32,7 @@ class _Tab(_Input):
 class _Review(_Tab):
     target: str = Field(min_length=1, max_length=512)
     recipe: str = ""
+    expected_recipe_revision: str | None = None
     tool: str = ""
     model: str = Field(default="", max_length=256)
     effort: str = ""
@@ -61,6 +62,10 @@ class _RecipeYaml(_Input):
 class _RecipeText(_Input):
     name: str = ""
     text: str
+
+
+class _RecipeChanges(_RecipeText):
+    original: str
 
 
 class _Lens(_Input):
@@ -125,6 +130,8 @@ _ASSETS = {
     "/": ("magoo.ui", "index.html", "text/html"),
     "/workspace.css": ("magoo.ui", "workspace.css", "text/css"),
     "/workspace.js": ("magoo.ui", "workspace.js", "text/javascript"),
+    "/recipes.js": ("magoo.ui", "recipes.js", "text/javascript"),
+    "/recipes.css": ("magoo.ui", "recipes.css", "text/css"),
     "/markdown.css": ("magoo.report", "markdown.css", "text/css"),
     "/report.css": ("magoo.report", "report.css", "text/css"),
     "/report.js": ("magoo.report", "report.js", "text/javascript"),
@@ -268,6 +275,8 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json(workspace.lens_catalog())
             elif path == "/api/status":
                 self._json({"tabs": workspace.review_tabs(), "runs": workspace.runs()})
+            elif path == "/api/recipes":
+                self._json(workspace.recipe_catalog())
             elif path == "/api/recipe":
                 self._json(workspace.recipe(parse_qs(request.query).get("ref", [""])[0]))
             elif path == "/api/drafts":
@@ -299,8 +308,10 @@ class _Handler(BaseHTTPRequestHandler):
         if self.headers.get_content_type() != "application/json":
             raise ValueError("Use a JSON request body.")
         length = int(self.headers.get("Content-Length", "0"))
-        if not 0 < length <= _MAX_BODY:
-            raise ValueError("The request body must be between 1 byte and 512 KiB.")
+        # A diff request includes two complete versions of the same recipe.
+        limit = 2 * _MAX_BODY if self.path == "/api/recipe-changes" else _MAX_BODY
+        if not 0 < length <= limit:
+            raise ValueError(f"The request body must be between 1 byte and {limit // 1024} KiB.")
         return self.rfile.read(length)
 
     def do_POST(self) -> None:
@@ -342,6 +353,9 @@ class _Handler(BaseHTTPRequestHandler):
             elif self.path == "/api/recipe":
                 reference = workspace.save_recipe(**_Recipe.model_validate_json(body).model_dump())
                 self._json({"reference": reference, "recipes": workspace.recipes()})
+            elif self.path == "/api/recipe-changes":
+                changes = _RecipeChanges.model_validate_json(body)
+                self._json(workspace.recipe_changes(**changes.model_dump()))
             elif self.path == "/api/recipe-yaml":
                 recipe_yaml = _RecipeYaml.model_validate_json(body)
                 text = workspace.render_recipe_form(recipe_yaml.name, recipe_yaml.form)

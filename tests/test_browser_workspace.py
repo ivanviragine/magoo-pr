@@ -154,6 +154,91 @@ def _wait_for_worker(server: ReviewServer, tab: int = 1) -> None:
     assert not worker.is_alive()
 
 
+def test_recipe_library_and_repair_preserve_draft_revision(
+    server: ReviewServer, repo_with_branch: Path
+) -> None:
+    folder = repo_with_branch / ".magoo/recipes"
+    folder.mkdir(parents=True)
+    invalid = folder / "broken.yaml"
+    invalid.write_text("reviewers: [")
+    ref = ".magoo/recipes/broken.yaml"
+    assert _request(server, "/api/recipes", token=False)[0] == 401
+    status, catalog = _request(server, "/api/recipes")
+    assert status == 200
+    assert catalog["summaries"]["deep"]["reviewers"] == 4
+    assert catalog["summaries"]["ci"]["priority"] == "P1"
+    assert "error" in catalog["summaries"][ref]
+    status, draft = _request(server, "/api/recipe?ref=" + ref)
+    assert status == 200 and draft["text"] == invalid.read_text()
+    fix = {"name": "broken", "text": "name: broken\n# repaired\n"}
+    change = {**fix, "original": draft["text"]}
+    status, result = _request(server, "/api/recipe-changes", change)
+    assert status == 200 and "+# repaired" in result["diff"]
+    assert result["revision"] == store.sha256(fix["text"].encode())
+    assert invalid.read_text() == draft["text"]
+    assert _request(server, "/api/recipe-changes", {**change, "text": "[["})[0] == 400
+    save = {**fix, "revision": draft["revision"], "draft": ref}
+    invalid.write_text("# Another edit\nname: broken\n")
+    assert _request(server, "/api/recipe", save)[0] == 400
+    assert invalid.read_text().startswith("# Another edit")
+    latest = _request(server, "/api/recipe?ref=" + ref)[1]
+    save["revision"] = latest["revision"]
+    assert _request(server, "/api/recipe", save)[0] == 200
+    assert invalid.read_text() == fix["text"]
+
+
+def test_recipe_library_keeps_named_recipes_separate_from_paths(
+    server: ReviewServer, magoo_home: Path, repo_with_branch: Path
+) -> None:
+    folder = magoo_home / "recipes"
+    folder.mkdir(parents=True)
+    (folder / "team.yml.yml").write_text("name: team\n")
+    (repo_with_branch / "team.yml").write_text("description: unrelated\n")
+    status, catalog = _request(server, "/api/recipes")
+    assert status == 200 and "error" in catalog["summaries"]["team.yml"]
+    assert _request(server, "/api/recipe?ref=team.yml")[0] == 400
+    preview = {"tab": 1, "target": "123", "recipe": "team.yml"}
+    assert _request(server, "/api/preview", preview)[0] == 400
+
+
+def test_save_and_check_previews_only_the_reviewed_yaml(
+    server: ReviewServer, repo_with_branch: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    text = "name: team\nbaseline: null\ncombine_challenge_and_classify: true\n"
+    proposal = {"name": "team", "text": text}
+    status, changes = _request(server, "/api/recipe-changes", {**proposal, "original": ""})
+    assert status == 200 and changes["legacy"]
+    status, saved = _request(server, "/api/recipe", proposal)
+    assert status == 200
+    options = {
+        "tab": 1,
+        "target": "123",
+        "recipe": saved["reference"],
+        "expected_recipe_revision": changes["revision"],
+    }
+    assert _request(server, "/api/preview", options)[0] == 202
+    _wait_for_worker(server)
+    tab = server.workspace.tabs[1]
+    assert tab.prepared
+    assert not tab.prepared.plan.combine_challenge_and_classify
+    assert len(tab.job["brief"]["seats"]) == 5
+    assert "10 sessions" in " ".join(tab.job["brief"]["access"])
+    assert not store.run_ids(repo_with_branch)
+
+    resolve = workspace.pr.resolve
+
+    def change_during_fetch(root: Path, ref: str) -> Any:
+        (root / saved["reference"]).write_text(text + "# changed during preview\n")
+        return resolve(root, ref)
+
+    monkeypatch.setattr(workspace.pr, "resolve", change_during_fetch)
+    assert _request(server, "/api/preview", options)[0] == 202
+    _wait_for_worker(server)
+    assert tab.prepared is None
+    assert "changed since saving" in tab.job["message"]
+    assert not store.run_ids(repo_with_branch)
+
+
 def test_browser_preview_can_change_a_saved_backend(server: ReviewServer, magoo_home: Path) -> None:
     quick = loader.parse_recipe(loader.starters()["quick"], name="quick")
     choice = starter_defaults.BackendChoice(tool=api.AIToolID.CURSOR, model="composer-2.5")

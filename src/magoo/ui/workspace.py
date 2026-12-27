@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import difflib
 import re
 import secrets
 import tempfile
@@ -153,6 +154,10 @@ def _plan_brief(plan: Plan) -> dict[str, Any]:
             )
     companies = ", ".join(routes.display(company) for company in plan.companies) or "none"
     access = [f"Companies on route: {companies}"]
+    isolation = "required" if plan.require_baseline_isolation else "best effort"
+    access.append(
+        f"Up to {plan.max_sessions} sessions including retries · Baseline isolation: {isolation}"
+    )
     if plan.repo_workspace == "owned":
         access.append(
             "Read access to the pinned checkout. Hooks and project settings stay outside "
@@ -293,13 +298,56 @@ class Workspace:
     def _recipes_include(self, reference: str) -> bool:
         return any(reference in group for group in self.recipes().values())
 
+    def recipe_catalog(self) -> dict[str, Any]:
+        """List effective choices in launcher order, keeping broken drafts discoverable."""
+        tree = loader.trusted_tree_for_head(self.root)
+        groups = loader.list_recipes(self.root, trusted_tree=tree)
+        summaries: dict[str, dict[str, Any]] = {}
+        for group in ("project", "user", "starters", "drafts"):
+            for reference in groups[group]:
+                if reference in summaries:
+                    continue
+                try:
+                    ref = self._recipe_ref(reference)
+                    recipe = loader.load_recipe(self.root, ref, trusted_tree=tree).recipe
+                    summaries[reference] = {
+                        "description": recipe.description,
+                        "reviewers": len(recipe.reviewers),
+                        "priority": recipe.reporting.min_priority,
+                        "rigor": recipe.challenger.rigor,
+                    }
+                except (ValueError, RuntimeError, OSError) as exc:
+                    summaries[reference] = {"error": str(exc)}
+        return {"recipes": groups, "summaries": summaries}
+
+    def _recipe_ref(self, reference: str) -> str:
+        # The CLI also searches the cwd for explicit paths. Only a listed local
+        # draft may be opened as a file, never a name like "example.yml" that
+        # came from a committed recipe called "example.yml.yml".
+        if reference.startswith(f"{loader.PROJECT_RECIPES_DIR}/"):
+            return str(self._draft_path(Path(reference).name))
+        if loader.is_recipe_path(reference) or reference.startswith("~"):
+            raise ValueError("Choose a recipe name without a path or YAML extension.")
+        return reference
+
     def recipe(self, reference: str) -> dict[str, Any]:
         if not self._recipes_include(reference):
             raise ValueError("Choose a recipe from this repository's list.")
-        # Pass explicit drafts as absolute paths within this root. The CLI loader
-        # also falls back to its cwd for relative paths.
-        is_draft = reference.startswith(f"{loader.PROJECT_RECIPES_DIR}/")
-        ref = str(self._draft_path(Path(reference).name)) if is_draft else reference
+        ref = self._recipe_ref(reference)
+        if reference.startswith(f"{loader.PROJECT_RECIPES_DIR}/"):
+            text = Path(ref).read_text(encoding="utf-8")
+            draft: dict[str, Any] = {
+                "name": Path(reference).stem,
+                "source": "Project draft",
+                "draft": reference,
+                "text": text,
+                "revision": store.sha256(text.encode()),
+            }
+            try:
+                draft["form"] = self.parse_recipe_form(draft["name"], text)
+            except loader.RecipeError as exc:
+                draft["error"] = str(exc)
+            return draft
         loaded = loader.load_recipe(
             self.root, ref, trusted_tree=loader.trusted_tree_for_head(self.root)
         )
@@ -307,7 +355,7 @@ class Workspace:
             "name": loaded.name,
             "source": loaded.source,
             "text": loaded.text,
-            "draft": reference if is_draft else "",
+            "draft": "",
             "revision": store.sha256(loaded.text.encode()),
             "form": recipe_form.recipe_form(loaded.recipe),
         }
@@ -320,6 +368,18 @@ class Workspace:
         """Return the form for recipe YAML the editor parsed."""
         chosen = name.strip() or "custom"
         return recipe_form.recipe_form(loader.parse_recipe(text, name=chosen))
+
+    def recipe_changes(self, name: str, text: str, original: str) -> dict[str, Any]:
+        """Review exactly the proposed YAML without reading a caller-supplied path."""
+        recipe = loader.parse_recipe(text, name=name)
+        lines = difflib.unified_diff(
+            original.splitlines(), text.splitlines(), fromfile="Original", tofile=name, lineterm=""
+        )
+        return {
+            "diff": list(lines),
+            "revision": store.sha256(text.encode()),
+            "legacy": recipe.combine_challenge_and_classify,
+        }
 
     def _draft_path(self, filename: str) -> Path:
         folder = self.root / loader.PROJECT_RECIPES_DIR
@@ -556,6 +616,7 @@ class Workspace:
         model: str,
         effort: str,
         prior: int | None = None,
+        expected_recipe_revision: str | None = None,
     ) -> dict[str, Any]:
         reference = pr.normalize_pr_reference(target)
         if recipe and not self._recipes_include(recipe):
@@ -573,8 +634,7 @@ class Workspace:
             "effort": effort,
             "prior": prior,
         }
-        if recipe.startswith(f"{loader.PROJECT_RECIPES_DIR}/"):
-            recipe = str(self._draft_path(Path(recipe).name))
+        recipe = self._recipe_ref(recipe)
         capability = self.tools.get(tool)
         if tool and capability is None:
             raise ValueError("Choose an installed AI tool.")
@@ -597,7 +657,13 @@ class Workspace:
             self._spawn(
                 review,
                 lambda: self._preflight(
-                    review, reference, recipe, overrides, prior, prior_identity
+                    review,
+                    reference,
+                    recipe,
+                    overrides,
+                    prior,
+                    prior_identity,
+                    expected_recipe_revision,
                 ),
             )
             return review.snapshot()
@@ -615,6 +681,7 @@ class Workspace:
         overrides: dict[str, str],
         prior: int | None = None,
         prior_identity: PullRequestIdentity | None = None,
+        expected_recipe_revision: str | None = None,
     ) -> None:
         try:
             target = pr.resolve(self.root, reference)
@@ -627,6 +694,7 @@ class Workspace:
                 cross_repository=target.cross_repository,
                 include_launch_snapshot=True,
                 recipe_ref=recipe or None,
+                expected_recipe_revision=expected_recipe_revision,
                 overrides=overrides,
                 lens_drafts=True,
             )

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -137,7 +138,7 @@ def parse_recipe(text: str, *, name: str) -> Recipe:
         raise RecipeError(f"Recipe `{name}` is invalid: {_format_validation_error(exc)}") from exc
 
 
-def _is_recipe_path(reference: str) -> bool:
+def is_recipe_path(reference: str) -> bool:
     return "/" in reference or "\\" in reference or reference.endswith((".yml", ".yaml"))
 
 
@@ -171,7 +172,7 @@ def load_recipe(
 
     # 1. Explicit file path (relative to cwd/repo or absolute).
     explicit_candidates: list[Path] = []
-    if ref_path.is_absolute() or _is_recipe_path(reference):
+    if ref_path.is_absolute() or is_recipe_path(reference):
         explicit_candidates.append(ref_path if ref_path.is_absolute() else repo_root / ref_path)
         if not ref_path.is_absolute():
             explicit_candidates.append(Path.cwd() / ref_path)
@@ -400,6 +401,7 @@ def resolve_run_config(
     repo_root: Path,
     trusted_source: TrustedSource | None = None,
     recipe_ref: str | None = None,
+    expected_recipe_revision: str | None = None,
     overrides: dict[str, Any] | None = None,
     auto_context: bool = True,
     user_home: Path | None = None,
@@ -444,7 +446,7 @@ def resolve_run_config(
     project_selected = not recipe_ref and project_recipe is not None
 
     try:
-        if project_selected and tree is not None and _is_recipe_path(chosen_ref):
+        if project_selected and tree is not None and is_recipe_path(chosen_ref):
             loaded = _load_trusted_recipe(tree, chosen_ref)
             if loaded is None:
                 raise RecipeError(f"Recipe file not found at {tree.short_revision}: {chosen_ref}")
@@ -458,6 +460,12 @@ def resolve_run_config(
     except RecipeError as exc:
         raise ConfigError(str(exc)) from exc
 
+    # Check the bytes actually parsed, even if the file changed while resolving the PR.
+    if (
+        expected_recipe_revision is not None
+        and hashlib.sha256(loaded.text.encode()).hexdigest() != expected_recipe_revision
+    ):
+        raise ConfigError("The recipe changed since saving. Reload it before previewing.")
     recipe = loaded.recipe
     recipe_source = loaded.source
     recipe_model_source = "recipe"

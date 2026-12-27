@@ -221,43 +221,9 @@ nav button[aria-current] {
 .page-heading, #runs > h1, #recipes > h1, #lenses > h1 { margin-bottom: 1rem; }
 #lenses > .hint { margin-bottom: 1rem; }
 #lens-editor:not([hidden]) { display: grid; gap: .95rem; }
-.recipe-modes { display: flex; flex: none; gap: .35rem; }
-.recipe-modes button { background: transparent; }
-.recipe-modes button[aria-selected="true"] {
-  color: var(--accent);
-  border-color: var(--accent);
-  background: var(--surface);
-}
-#recipe-form:not([hidden]) { display: grid; gap: .95rem; }
-.recipe-block, .recipe-limits {
-  display: grid;
-  gap: .75rem;
-  padding: .9rem;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--subtle);
-}
-.recipe-limits { margin-top: .75rem; background: var(--surface); }
-.recipe-block h3 { font-size: .98rem; }
 .hint { color: var(--muted); font-size: .82rem; font-weight: 450; }
-.recipe-choice { display: flex; flex-wrap: wrap; gap: .35rem 1rem; }
-.seat-card, .seat-fields { display: grid; gap: .7rem; }
-.seat-card {
-  padding: .8rem;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--surface);
-}
-.seat-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
-.seat-fields .fields { margin-top: 0; }
-.seat-more { display: grid; gap: .7rem; margin-top: .7rem; }
-.lens-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr)); gap: .2rem .6rem; }
-.lens-checklist { display: grid; gap: .7rem; margin-top: .7rem; }
-.lens-checklist textarea { min-height: 6.5rem; }
 label.check { display: flex; align-items: center; gap: .45rem; font-weight: 520; }
 label.check input { width: 1rem; height: 1rem; padding: 0; flex: none; }
-#recipe-yaml { min-height: 28rem; }
-#recipe-limits { padding: .7rem .85rem; border-radius: 10px; background: var(--subtle); }
 .page-heading h1 + p { margin-top: .28rem; }
 .panel {
   display: grid;

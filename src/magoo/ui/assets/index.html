@@ -6,9 +6,11 @@
   <title>Magoo PR</title>
   <link rel="icon" href="/magoo-logo.png" type="image/png">
   <link rel="stylesheet" href="/workspace.css">
+  <link rel="stylesheet" href="/recipes.css">
   <link rel="stylesheet" href="/markdown.css">
   <script src="/report.js" defer></script>
   <script src="/workspace.js" defer></script>
+  <script src="/recipes.js" defer></script>
 </head>
 <body>
   <div class="app">
@@ -166,115 +168,126 @@
       <div id="run-list" class="panel"></div>
     </section>
     <section id="recipes" hidden>
-      <h1>Recipes</h1>
-      <div class="panel">
-        <div class="field">
-          <label for="read-recipe">Recipe</label><select id="read-recipe"></select>
-        </div>
-        <div class="actions">
-          <button id="open-recipe" type="button">Read recipe</button>
-          <button id="new-recipe" type="button">Use as template</button>
-        </div>
-      </div>
-      <form id="recipe-editor" class="panel" hidden>
-        <div class="section-heading">
+      <div id="recipe-library">
+        <div class="section-heading page-heading">
           <div>
-            <h2 id="recipe-heading"></h2>
-            <p id="recipe-source" class="muted"></p>
+            <h1>Recipes</h1>
+            <p class="hint">Choose who reviews each change, what they check and which findings to report.</p>
           </div>
-          <div class="recipe-modes" role="tablist" aria-label="Recipe editor">
-            <button id="recipe-mode-form" type="button" role="tab" aria-selected="true">Form</button>
-            <button id="recipe-mode-yaml" type="button" role="tab" aria-selected="false">YAML</button>
+          <button type="button" id="new-recipe" class="primary">+ New recipe</button>
+        </div>
+        <div id="recipe-list" aria-live="polite"></div>
+      </div>
+      <form id="recipe-editor" hidden novalidate>
+        <div class="section-heading">
+          <div class="actions">
+            <button type="button" id="back-recipes">← Recipes</button>
+            <h1 id="recipe-heading"></h1>
+            <span id="recipe-source" class="recipe-tag"></span>
+          </div>
+          <div class="actions">
+            <button id="use-recipe" type="button">Use in review</button>
+            <button id="copy-recipe" type="button" class="primary">Use as template</button>
+            <button id="review-changes" class="primary">Review changes →</button>
           </div>
         </div>
-        <p id="recipe-editor-help" class="hint"></p>
-        <label id="recipe-name-field">Draft name
-          <input id="recipe-name" maxlength="32" pattern="[a-z0-9][a-z0-9_\-]{0,31}"
-                 placeholder="lowercase-name" required autocomplete="off" spellcheck="false">
-        </label>
-        <p id="recipe-form-error" class="inline-error" hidden></p>
-        <div id="recipe-form">
-          <label>Description
-            <input id="recipe-description" maxlength="240" placeholder="What this recipe is for" autocomplete="off">
+        <div class="recipe-toolbar">
+          <label id="recipe-name-field">Draft name
+            <input id="recipe-name" maxlength="32" pattern="[a-z0-9][a-z0-9_\-]{0,31}"
+                   placeholder="lowercase-name" autocomplete="off" spellcheck="false">
           </label>
-          <section class="recipe-block">
-            <h3>Blind baseline</h3>
-            <label class="check">
-              <input id="baseline-on" type="checkbox" checked>
-              Start with a blind pass, before the other reviewers
-            </label>
-            <div id="baseline-seat"></div>
-          </section>
-          <section class="recipe-block">
-            <h3>Reviewers</h3>
-            <p class="hint">These run at the same time. Give one seat all nine lenses, or split the built-in lenses across seats. Check a project lens to add it. All nine does not include those. Create project lenses on the Lenses page.</p>
+          <p id="recipe-state" role="status" class="hint"></p>
+          <div class="recipe-modes" role="group" aria-label="Recipe view">
+            <button type="button" data-mode="flow">Flow</button>
+            <button type="button" data-mode="coverage">Coverage</button>
+            <button type="button" data-mode="yaml">YAML</button>
+          </div>
+        </div>
+        <p id="recipe-form-error" class="inline-error" role="alert" hidden></p>
+        <p id="recipe-legacy" class="hint" hidden>Older recipe. New reviews always run a blind baseline and separate reconciliation, even when the YAML combines stages.</p>
+        <div id="recipe-form">
+          <div id="recipe-map">
+            <div id="recipe-path">
+              <div id="recipe-baseline"></div>
+              <div class="reviewer-group">
+                <div class="section-heading">
+                  <strong id="reviewer-group-title">Parallel reviewers</strong>
+                  <button id="add-reviewer" type="button">+ Add reviewer</button>
+                </div>
+                <div id="recipe-reviewers"></div>
+              </div>
+              <div id="recipe-stages"></div>
+            </div>
+          </div>
+          <div id="recipe-inspector" tabindex="-1" aria-labelledby="inspector-heading" role="region">
+            <div>
+              <div id="inspector-label"></div>
+              <h2 id="inspector-heading"></h2>
+            </div>
+            <section data-editor="baseline">
+              <p class="hint">A diff-only pass stays sealed until reconciliation. Claude can run it alongside reviewers. Other tools finish it first.</p>
+              <label class="check"><input id="baseline-same" type="checkbox"> Use the challenger's tool, model and effort</label>
+              <div id="baseline-seat"></div>
+              <label class="check"><input id="baseline-isolation" type="checkbox"> Require baseline isolation</label>
+            </section>
             <div id="reviewer-seats"></div>
-            <p id="lens-coverage" class="hint"></p>
-            <button id="add-reviewer" type="button">Add a reviewer</button>
-          </section>
-          <section class="recipe-block">
-            <h3>Challenge</h3>
-            <p class="hint">A fresh pass tries to knock down the findings before they are reported.</p>
-            <label>How hard it pushes back
-              <select id="challenger-rigor">
-                <option value="standard">Standard</option>
-                <option value="strict">Strict — drop findings it cannot defend</option>
-              </select>
-            </label>
-            <div id="challenger-seat"></div>
-            <label class="check">
-              <input id="synth-same" type="checkbox" checked>
-              Use this same model to reconcile and classify
-            </label>
-            <div id="synth-seat" hidden></div>
-            <label class="check">
-              <input id="final-same" type="checkbox" checked>
-              Use this same model for the final check
-            </label>
-            <div id="final-seat" hidden></div>
-          </section>
-          <section class="recipe-block">
-            <h3>What to report</h3>
-            <div class="fields">
-              <label>Include findings up to
-                <select id="recipe-priority">
-                  <option value="P0">P0 — critical only</option>
-                  <option value="P1">P1 — critical and blocking</option>
-                  <option value="P2">P2 — through normal fixes</option>
-                  <option value="P3">P3 — include notes</option>
-                </select>
-              </label>
-              <label>Minimum confidence
-                <input id="recipe-confidence" type="number" min="0" max="100" step="1" value="70">
-              </label>
-              <label>Finding limit
-                <input id="recipe-max-findings" type="number" min="0" step="1" value="0">
-              </label>
-              <label>Writing
-                <select id="recipe-verbosity">
-                  <option value="concise">Concise</option>
+            <section data-editor="challenger">
+              <p class="hint">A fresh session tests the reviewers’ findings against the evidence.</p>
+              <label>Challenge rigor
+                <select id="challenger-rigor">
                   <option value="standard">Standard</option>
-                  <option value="detailed">Detailed</option>
+                  <option value="strict">Strict — drop findings it cannot defend</option>
                 </select>
               </label>
-            </div>
-            <p class="hint">A finding limit of 0 means no limit. Confidence is 0–100.</p>
-            <div class="fields">
-              <label>Time limit per turn
-                <input id="recipe-timeout-amount" type="number" min="1" step="1" value="15">
-              </label>
-              <label>Unit
-                <select id="recipe-timeout-unit">
-                  <option value="s">seconds</option>
-                  <option value="m">minutes</option>
-                  <option value="h">hours</option>
-                </select>
-              </label>
-            </div>
-          </section>
-          <details id="recipe-limits">
-            <summary>Companies, comments, and baseline rules</summary>
-            <div class="recipe-limits">
+              <div id="challenger-seat"></div>
+            </section>
+            <section data-editor="synthesizer">
+              <p class="hint">Compare challenged findings with the sealed baseline and classify the result.</p>
+              <label class="check"><input id="synth-same" type="checkbox"> Use the challenger's tool, model and effort</label>
+              <div id="synth-seat"></div>
+            </section>
+            <section data-editor="final">
+              <p class="hint">A fresh session checks the proposed report. Unset fields inherit the draft challenger’s settings.</p>
+              <label class="check"><input id="final-same" type="checkbox"> Inherit all challenger settings</label>
+              <div id="final-seat"></div>
+            </section>
+            <section data-editor="reporting">
+              <div class="fields">
+                <label>Include findings up to
+                  <select id="recipe-priority">
+                    <option value="P0">P0 — critical only</option>
+                    <option value="P1">P1 — critical and blocking</option>
+                    <option value="P2">P2 — through normal fixes</option>
+                    <option value="P3">P3 — include notes</option>
+                  </select>
+                </label>
+                <label>Minimum confidence
+                  <input id="recipe-confidence" type="number" min="0" max="100" step="1" value="70">
+                </label>
+                <label>Finding limit
+                  <input id="recipe-max-findings" type="number" min="0" step="1" value="0">
+                </label>
+                <label>Writing
+                  <select id="recipe-verbosity">
+                    <option value="concise">Concise</option>
+                    <option value="standard">Standard</option>
+                    <option value="detailed">Detailed</option>
+                  </select>
+                </label>
+              </div>
+              <p class="hint">A finding limit of 0 means no limit. Confidence is 0–100.</p>
+              <div class="fields">
+                <label>Time limit per turn
+                  <input id="recipe-timeout-amount" type="number" min="0" step="any" value="15">
+                </label>
+                <label>Unit
+                  <select id="recipe-timeout-unit">
+                    <option value="s">seconds</option>
+                    <option value="m">minutes</option>
+                    <option value="h">hours</option>
+                  </select>
+                </label>
+              </div>
               <div class="recipe-choice">
                 <label class="check"><input id="provider-any" type="radio" name="provider-mode" value="any" checked> Any company</label>
                 <label class="check"><input id="provider-only" type="radio" name="provider-mode" value="only"> Only these companies</label>
@@ -283,26 +296,42 @@
               <label>Review comments to post, at most
                 <input id="recipe-comments" type="number" min="1" step="1" value="10">
               </label>
-              <label class="check">
-                <input id="baseline-isolation" type="checkbox">
-                Require the baseline to run in isolation
-              </label>
-              <label class="check">
-                <input id="combine-challenge" type="checkbox">
-                Combine the challenge and the classification, with no separate reconcile step
-              </label>
-              <p class="hint">Combining those steps is only available when the blind baseline is off.</p>
-            </div>
-          </details>
+            </section>
+            <div id="lens-coverage" role="status"></div>
+          </div>
         </div>
+        <section id="recipe-coverage" class="panel" hidden>
+          <h2>Lens coverage</h2>
+          <div id="coverage-status" role="status"></div>
+          <div id="coverage-grid"></div>
+        </section>
         <label id="recipe-yaml-field" hidden>Recipe YAML
           <textarea id="recipe-yaml" rows="22" spellcheck="false"></textarea>
         </label>
-        <div class="actions">
-          <button id="save-recipe" class="primary">Save project draft</button>
-          <button id="use-recipe" type="button" hidden>Use in review</button>
+        <div class="recipe-footer">
+          <span id="recipe-summary"></span>
+          <span id="recipe-location"></span>
         </div>
+        <label id="description-field">Description
+          <input id="recipe-description" placeholder="What this recipe is for" autocomplete="off">
+        </label>
       </form>
+      <dialog id="recipe-changes" aria-labelledby="changes-heading">
+        <h2 id="changes-heading">Review changes</h2>
+        <p id="changes-path" class="hint"></p>
+        <p class="hint">Flow and Coverage edits regenerate YAML and may remove comments. Saving writes a local draft. Commit it on the base branch to use it by name in WADE.</p>
+        <pre id="recipe-diff" tabindex="0"></pre>
+        <p id="recipe-save-error" class="inline-error" role="alert" hidden></p>
+        <label>Pull request for plan preview
+          <input id="check-target" placeholder="GitHub PR URL or number" maxlength="512" autocomplete="off">
+        </label>
+        <p class="hint">Checking opens a new review tab and previews this recipe without starting any models.</p>
+        <div class="actions">
+          <button type="button" id="cancel-recipe">Back to editing</button>
+          <button type="button" id="save-recipe">Save project draft</button>
+          <button type="button" class="primary" id="save-check">Save and check</button>
+        </div>
+      </dialog>
     </section>
     <section id="lenses" hidden>
       <h1>Lenses</h1>
