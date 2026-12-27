@@ -7,8 +7,10 @@
   <link rel="icon" href="/magoo-logo.png" type="image/png">
   <link rel="stylesheet" href="/workspace.css">
   <link rel="stylesheet" href="/recipes.css">
+  <link rel="stylesheet" href="/execution.css">
   <link rel="stylesheet" href="/markdown.css">
   <script src="/report.js" defer></script>
+  <script src="/execution.js" defer></script>
   <script src="/workspace.js" defer></script>
   <script src="/recipes.js" defer></script>
 </head>
@@ -46,9 +48,15 @@
       </div>
       <div id="rail-sections" role="tablist" aria-label="Report sections" hidden></div>
       <div class="work">
+        <details id="execution" hidden>
+          <summary>Execution map <span id="execution-summary"></span></summary>
+          <div class="execution-layout">
+            <div id="execution-map" role="group" aria-label="Review stages"></div>
+            <section id="execution-detail" aria-label="Stage details"></section>
+          </div>
+        </details>
         <section id="review">
           <div id="review-panel" role="tabpanel">
-            <ol id="stages" hidden></ol>
             <section id="job" class="panel job-panel" hidden aria-labelledby="job-status">
               <div class="section-heading">
                 <div>
@@ -76,6 +84,7 @@
                 <button id="clear-prior" type="button">Remove</button>
               </div>
               <div id="brief" hidden>
+                <div id="estimate" hidden></div>
                 <h2>Seats</h2>
                 <ul id="seat-list"></ul>
                 <div id="brief-access"></div>
@@ -174,8 +183,24 @@
             <h1>Recipes</h1>
             <p class="hint">Choose who reviews each change, what they check and which findings to report.</p>
           </div>
-          <button type="button" id="new-recipe" class="primary">+ New recipe</button>
+          <div class="actions">
+            <button type="button" id="compare-recipes" disabled>Compare recipes</button>
+            <button type="button" id="new-recipe" class="primary">+ New recipe</button>
+          </div>
         </div>
+        <section id="comparison" class="panel" hidden aria-label="Recipe comparison">
+          <div class="section-heading">
+            <h2>Compare recipes</h2>
+            <button type="button" id="close-comparison">Back to library</button>
+          </div>
+          <div class="fields">
+            <label>First recipe<select id="compare-left"></select></label>
+            <label>Second recipe<select id="compare-right"></select></label>
+          </div>
+          <p class="hint">Comparing recipe files before personal defaults and review overrides. Preview the plan to verify the resolved tools and models.</p>
+          <label class="check"><input type="checkbox" id="compare-differences"> Show only differences</label>
+          <div id="comparison-result" aria-live="polite"></div>
+        </section>
         <div id="recipe-list" aria-live="polite"></div>
       </div>
       <form id="recipe-editor" hidden novalidate>

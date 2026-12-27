@@ -25,6 +25,7 @@ from crossby.api import (
     RestrictionState,
     UsageReport,
 )
+from tests.conftest import git
 from typer.testing import CliRunner
 
 from magoo import store
@@ -257,6 +258,41 @@ def test_recipe_list_exposes_a_new_project_recipe_by_path(repo: Path, magoo_home
     shown = runner.invoke(app, ["recipe", "show", recipe_path, "-C", str(repo)])
     assert shown.exit_code == 0, shown.output
     assert "name: ci" in shown.stdout
+
+
+def test_recipe_catalog_exposes_only_named_settings_from_trusted_files(
+    repo: Path, magoo_home: Path
+) -> None:
+    runner = CliRunner()
+    folder = repo / ".magoo/recipes"
+    folder.mkdir(parents=True, exist_ok=True)
+    recipe = folder / "standard.yml"
+    recipe.write_text(
+        "name: standard\ndescription: Committed\n"
+        "reviewers:\n  - id: careful\n    lenses: all\n    instructions: private checklist\n"
+    )
+    git("add", str(recipe), cwd=repo)
+    git("commit", "-m", "Project recipe", cwd=repo)
+    recipe.write_text("name: standard\ndescription: Uncommitted\n")
+    (folder / "draft.yml").write_text("name: draft\n")
+    listed = runner.invoke(app, ["recipe", "list", "-C", str(repo), "--details", "--json"])
+    assert listed.exit_code == 0, listed.output
+    parsed = json.loads(listed.stdout)
+    assert parsed["schema_version"] == 1
+    entries = {item["name"]: item for item in parsed["recipes"]}
+    assert "draft" not in entries and "quick" in entries
+    assert len(entries) == len(parsed["recipes"])
+    assert entries["standard"]["source"] == "project"
+    assert entries["standard"]["description"] == "Committed"
+    assert [seat["id"] for seat in entries["standard"]["seats"]] == [
+        "baseline",
+        "careful",
+        "challenger",
+        "synthesizer",
+        "final-challenge",
+    ]
+    assert "private checklist" not in listed.stdout
+    assert str(repo) not in listed.stdout
 
 
 def test_run_listings_detect_a_worker_exit(

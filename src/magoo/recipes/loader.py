@@ -269,6 +269,51 @@ def list_recipes(
     }
 
 
+def named_recipe_catalog(
+    root: Path, groups: dict[str, list[str]], tree: TrustedTree | None
+) -> dict[str, Any]:
+    """Export only display fields from named recipes, without drafts or prompt contents."""
+    seen: set[str] = set()
+    recipes: list[dict[str, Any]] = []
+    for source in ("project", "user", "starters"):
+        for name in groups[source]:
+            if name in seen or not _RECIPE_NAME_RE.fullmatch(name):
+                continue
+            seen.add(name)
+            try:
+                recipe = load_recipe(root, name, trusted_tree=tree).recipe
+            except (RecipeError, ValueError, OSError):
+                continue
+            seats: list[tuple[str, Seat]] = [
+                ("baseline", recipe.baseline or recipe.challenger),
+                *((reviewer.id, reviewer) for reviewer in recipe.reviewers),
+                ("challenger", recipe.challenger),
+                ("synthesizer", recipe.effective_synthesizer()),
+                ("final-challenge", recipe.effective_final_challenge()),
+            ]
+            recipes.append(
+                {
+                    "name": name,
+                    "source": source,
+                    "description": recipe.description[:300],
+                    "rigor": recipe.challenger.rigor,
+                    "priority": recipe.reporting.min_priority,
+                    "confidence": recipe.reporting.confidence,
+                    "seats": [
+                        {
+                            "id": key,
+                            "tool": seat.tool,
+                            "model": seat.model,
+                            "effort": seat.effort,
+                            "lenses": seat.lenses if isinstance(seat, ReviewerSeat) else [],
+                        }
+                        for key, seat in seats
+                    ],
+                }
+            )
+    return {"schema_version": 1, "recipes": recipes}
+
+
 def _project_recipe_drafts(
     repo_root: Path, trusted_tree: TrustedTree | None, project_paths: set[str]
 ) -> list[str]:

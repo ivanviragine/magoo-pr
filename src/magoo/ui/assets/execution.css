@@ -1,0 +1,62 @@
+#execution { margin: .8rem 0 1.3rem; container: execution / inline-size; }
+#execution > summary { font-size: .95rem; }
+#execution-summary { color: var(--muted); font-weight: 500; font-size: .8rem; margin-left: .5rem; overflow-wrap: anywhere; }
+.execution-layout {
+  display: grid; grid-template-columns: minmax(0, 2.15fr) minmax(15rem, 1fr);
+  background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
+  box-shadow: var(--shadow); margin-top: .7rem;
+}
+#execution-map {
+  background: radial-gradient(color-mix(in srgb, var(--border) 75%, transparent) 1px, transparent 1px)
+    0 0 / 16px 16px var(--canvas);
+  display: grid; align-content: center; gap: .86rem; border-radius: 14px 0 0 14px;
+  padding: 1rem; min-width: 0; grid-template-columns: minmax(0,1fr);
+}
+#execution-map > * {position: relative}
+#execution-map > * + *::before {
+  content: "↓"; position: absolute; color: var(--muted); left: 50%; bottom: 100%;
+  line-height: .86rem; font-size: .84rem; transform: translateX(-50%);
+}
+.step-group {
+  display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: .44rem; padding: .64rem;
+  border-radius: 12px; border: 1px dashed var(--border);
+  background: color-mix(in srgb, var(--active) 65%, var(--canvas)); font-size: .82rem;
+}
+.step-group > strong, .step-group > :nth-child(2):nth-last-child(odd) { grid-column: 1/-1; }
+#execution .step-node {
+  display: grid; align-items: center; gap: .16rem .55rem; text-align: left; font-size: .82rem;
+  min-width: 0; grid-template-columns: auto minmax(0,1fr) auto; padding: .48rem .62rem;
+  background: var(--surface); box-shadow: var(--shadow); border-radius: 10px; line-height: 1.36;
+}
+#execution .step-group .step-node { grid-template-columns: auto minmax(0,1fr); }
+.step-node svg { width: 1.18rem; height: 1.18rem; fill: none; color: var(--muted); stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round; }
+.step-group svg {grid-row: span 2}
+#execution :is(.step-text, .step-state, .step-fact, .step-lenses) {min-width: 0; overflow-wrap: anywhere}
+.step-text {display:grid}
+#execution small {font-size: .74rem; font-weight: 470; color: var(--muted)}
+.step-state {font-size: .73rem; font-weight: 660; color: var(--muted); width: fit-content}
+#execution .step-node:is(:hover,[aria-pressed=true]) {border-color: var(--primary)}
+#execution .step-node[aria-pressed=true] {box-shadow: 0 0 0 1px var(--primary)}
+#execution [data-state=running] {background: var(--active); color: var(--accent)}
+#execution [data-state=failed] {background: var(--error-bg); color: var(--error)}
+#execution [data-state=retrying] {background: var(--warning-bg); color: var(--warning)}
+#execution :is([data-state=running],[data-state=failed],[data-state=retrying]) :is(.step-state, svg) {color: inherit}
+#execution :is([data-state=passed],[data-state=reused]) :is(.step-state, svg),
+#execution .step-state:is([data-state=passed],[data-state=reused]) {color: var(--success)}
+#execution-detail {display: grid; align-content: start; gap: .85rem; padding: 1rem; border-left: 1px solid var(--border); font-size: .85rem; min-width: 0}
+#execution-detail .step-state {border-radius: .4rem; padding: .15rem .42rem;}
+.step-lenses {display: flex; flex-wrap:wrap; gap:.32rem; margin-top:.4rem}
+#estimate {display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,13rem),1fr)); gap:.55rem; margin-bottom: 1rem}
+#estimate > p {grid-column: 1/-1; font-size: .78rem}
+.estimate-item {display:grid; gap:.24rem; color:var(--muted); background:var(--subtle); padding:.72rem; border-radius:9px; font-size:.76rem}
+.estimate-item strong {color:var(--ink); font-size:1.12rem; font-variant-numeric: tabular-nums}
+@container execution (max-width: 49rem) {
+  .execution-layout {grid-template-columns:minmax(0,1fr)}
+  #execution-detail {border:0; border-top:1px solid var(--border)}
+}
+@container execution (max-width: 27rem) {
+  #execution-map {padding: .6rem}
+  .step-group {grid-template-columns:minmax(0,1fr)}
+  #execution .step-node {grid-template-columns:auto minmax(0,1fr)}
+  #execution svg {grid-row:span 2}
+}

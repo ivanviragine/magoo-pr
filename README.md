@@ -130,9 +130,16 @@ magoo ui
 ```
 
 Paste a PR link or enter its number, choose a recipe, preview the plan, and
-start the review. Use **New review** to run another PR in its own tab. Each tab
-shows its own progress and can be stopped independently. After a review finishes,
-open its report in the workspace or choose **Post to GitHub**. Keep, edit, or
+start the review. The preview shows planned sessions and estimates duration
+and cost from comparable local reviews when data is available.
+Use **New review** to run another PR in its own tab. Each tab can be stopped
+independently. Select a reviewer on the **Execution map** to see its model,
+lenses, elapsed time and retry details. **Follow active stage** resumes tracking
+the work in progress.
+
+Open the report to trace a finding from its authors and source turns through
+the challenge notes, reported status and final verdict. To share findings,
+choose **Post to GitHub**. Keep, edit, or
 copy drafts, then preview and confirm one GitHub review. A run with no open
 findings defaults to **Approve**. The approval includes Magoo's review summary,
 with the verdict, bottom line, and review stages, or you can post a bare
@@ -142,7 +149,9 @@ only the stages that didn't finish. When the PR gets new commits, Magoo pauses
 posting for the older run. Choose **Follow-up review** to review the current head
 and check whether each earlier finding was resolved or still applies.
 
-To build a recipe, open **Recipes** and choose **Use as template** on `deep`.
+Open **Recipes** and choose **Compare recipes** to see how two recipes
+divide coverage and set effort and reporting thresholds. To build your own,
+choose **Use as template** on `deep`.
 Select a reviewer in **Flow** to customize its model and checklists. Use
 **Coverage** to move lenses between reviewers, then **Review changes** to
 inspect the YAML diff. **Save and check** saves a local draft and previews

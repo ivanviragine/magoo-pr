@@ -17,6 +17,7 @@ from magoo import project_lenses, store
 from magoo.engine import catalog, pipeline, routes
 from magoo.engine.plan import Plan, PlanInputs, build_plan, render_plan
 from magoo.engine.receipts import RunReceipts
+from magoo.engine.runner import SeatUpdate
 from magoo.findings.evidence import FindingError, load_completed_outcome
 from magoo.recipes import form as recipe_form
 from magoo.recipes import loader
@@ -26,6 +27,7 @@ from magoo.report.browser import pr_url, render_html, review_gate_heading
 from magoo.report.markdown import render_markdown
 from magoo.targets import pr
 from magoo.targets.base import PullRequestIdentity, ReviewTarget
+from magoo.ui.execution import Execution, estimate, plan_seats
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,9 +56,13 @@ class ReviewTab:
     cancel: Event = field(default_factory=Event)
     worker: Thread | None = None
     prepared: PreparedReview | None = None
+    execution: Execution | None = None
 
     def snapshot(self) -> dict[str, Any]:
-        return {"tab": self.id, **self.job}
+        snapshot = {"tab": self.id, **self.job}
+        if self.execution:
+            snapshot["execution"] = self.execution.view()
+        return snapshot
 
 
 _BUSY = frozenset({"checking", "starting", "running", "stopping"})
@@ -67,13 +73,6 @@ _ACTION_LABELS = {
     "APPROVE": "Approved",
     "REQUEST_CHANGES": "Changes requested",
 }
-_STAGES = (
-    ("snapshot", "Snapshot"),
-    ("reviewers", "Reviewers"),
-    ("challenge", "Challenge"),
-    ("reconcile", "Reconcile"),
-    ("final", "Final challenge"),
-)
 
 
 def _delivery_view(run: store.RunFolder) -> dict[str, Any] | None:
@@ -131,33 +130,12 @@ def _plan_brief(plan: Plan) -> dict[str, Any]:
             "effort": seat.effort or "default",
             "lenses": list(seat.lenses),
         }
-        for seat in plan.seats
+        for seat in plan_seats(plan)
     ]
-    separate_final = plan.requires_full_phases and not any(
-        seat.stage == "final-challenge" for seat in plan.seats
-    )
-    if separate_final:
-        try:
-            final = plan.final_challenge_seat()
-        except KeyError:
-            final = None
-        if final is not None:
-            seats.append(
-                {
-                    "id": "final challenge",
-                    "stage": "final challenge",
-                    "tool": final.tool,
-                    "model": final.model or "challenger seat",
-                    "effort": final.effort or "default",
-                    "lenses": [],
-                }
-            )
     companies = ", ".join(routes.display(company) for company in plan.companies) or "none"
     access = [f"Companies on route: {companies}"]
     isolation = "required" if plan.require_baseline_isolation else "best effort"
-    access.append(
-        f"Up to {plan.max_sessions} sessions including retries · Baseline isolation: {isolation}"
-    )
+    access.append(f"Baseline isolation: {isolation}")
     if plan.repo_workspace == "owned":
         access.append(
             "Read access to the pinned checkout. Hooks and project settings stay outside "
@@ -181,73 +159,6 @@ def _plan_brief(plan: Plan) -> dict[str, Any]:
         "files": plan.target.files_changed,
         "label": plan.target.label,
     }
-
-
-def _ensure_stages(job: dict[str, Any]) -> list[dict[str, Any]]:
-    stages = job.get("stages")
-    if (
-        isinstance(stages, list)
-        and len(stages) == len(_STAGES)
-        and all(isinstance(item, dict) for item in stages)
-    ):
-        return [item for item in stages if isinstance(item, dict)]
-    created = [
-        {"id": stage_id, "label": label, "state": "waiting", "detail": ""}
-        for stage_id, label in _STAGES
-    ]
-    job["stages"] = created
-    return created
-
-
-def _progress_stage(message: str) -> str | None:
-    if message.startswith("Stage 1"):
-        return "reviewers"
-    if message.startswith("Stage 2"):
-        return "challenge"
-    if message.startswith("Stage 3"):
-        return "reconcile"
-    if message.startswith("Stage 4"):
-        return "final"
-    if message.startswith(("Preparing", "Resuming")):
-        return "snapshot"
-    return None
-
-
-def _note_stage(job: dict[str, Any], message: str) -> None:
-    stage_id = _progress_stage(message)
-    if stage_id is None:
-        return
-    stages = _ensure_stages(job)
-    order = [stage_id for stage_id, _label in _STAGES]
-    index = order.index(stage_id)
-    by_id = {stage["id"]: stage for stage in stages}
-    for earlier in order[:index]:
-        if by_id[earlier]["state"] in {"waiting", "running"}:
-            by_id[earlier]["state"] = "passed"
-    current = by_id[stage_id]
-    current["state"] = "running"
-    current["detail"] = message
-    for later in order[index + 1 :]:
-        if by_id[later]["state"] == "running":
-            by_id[later]["state"] = "waiting"
-            by_id[later]["detail"] = ""
-
-
-def _finish_stages(job: dict[str, Any], status: str) -> None:
-    stages = job.get("stages")
-    if not isinstance(stages, list):
-        return
-    if status == "done":
-        for stage in stages:
-            if stage.get("state") != "failed":
-                stage["state"] = "passed"
-        return
-    if status not in {"failed", "partial", "stopped"}:
-        return
-    marked = "stopped" if status == "stopped" else "failed"
-    for stage in stages:
-        if stage.get("state") == "running":
-            stage["state"] = marked
 
 
 def _follow_up_message(
@@ -596,15 +507,19 @@ class Workspace:
             self._annotate(snapshot)
         return snapshots
 
-    def _update(self, tab: ReviewTab, **changes: Any) -> None:
+    def _seat(self, tab: ReviewTab, event: SeatUpdate) -> None:
         with self.lock:
-            progress = changes.get("progress")
-            if isinstance(progress, str):
-                _note_stage(tab.job, progress)
+            if tab.execution:
+                tab.execution.update(event)
+
+    def _update(
+        self, tab: ReviewTab, *, receipts: RunReceipts | None = None, **changes: Any
+    ) -> None:
+        with self.lock:
             tab.job.update(changes)
             status = changes.get("status")
-            if isinstance(status, str):
-                _finish_stages(tab.job, status)
+            if tab.execution and status in _TERMINAL:
+                tab.execution.finish(str(status), changes.get("message", ""), receipts)
 
     def preview(
         self,
@@ -649,6 +564,7 @@ class Workspace:
             if review.job["status"] in _BUSY:
                 raise ValueError("This tab already has a review or preflight running.")
             review.prepared = None
+            review.execution = None
             review.job = {
                 "status": "checking",
                 "preview": secrets.token_urlsafe(16),
@@ -708,8 +624,10 @@ class Workspace:
                 config=config,
                 prior=None if prior is None else str(prior),
             )
+            brief = _plan_brief(plan)
+            if not plan.refusals:
+                brief["estimate"] = estimate(self.root, plan)
             with self.lock:
-                brief = _plan_brief(plan)
                 if plan.refusals:
                     tab.job.update(status="refused", plan=render_plan(plan), brief=brief)
                 else:
@@ -792,7 +710,7 @@ class Workspace:
             tab.prepared = None
             tab.cancel = Event()
             tab.job.update(status="starting", progress="Preparing the reviewed snapshot")
-            _note_stage(tab.job, "Preparing the reviewed snapshot")
+            tab.execution = Execution(prepared.plan)
             self._spawn(tab, lambda: self._review(tab, prepared))
             return tab.snapshot()
 
@@ -817,6 +735,7 @@ class Workspace:
         plan = self._resume_plan(run)
         if plan is None:
             raise ValueError("Only a failed, partial, stopped, or interrupted review can resume.")
+        saved_plan = Plan.model_validate(plan)
         target = plan.get("target")
         pull_request = target.get("pull_request") if isinstance(target, dict) else None
         number = pull_request.get("number") if isinstance(pull_request, dict) else None
@@ -853,7 +772,7 @@ class Workspace:
                 "run": run_id,
                 "progress": f"Resuming run {run_id} from its completed stages",
             }
-            _note_stage(tab.job, tab.job["progress"])
+            tab.execution = Execution(saved_plan)
             self._spawn(tab, lambda: self._execute(tab, run, resume=True))
             return tab.snapshot()
 
@@ -865,7 +784,7 @@ class Workspace:
             result = pipeline.execute_run(
                 run,
                 cancel=tab.cancel,
-                on_progress=lambda message: self._update(tab, progress=message),
+                on_seat=lambda event: self._seat(tab, event),
                 **options,
             )
             state = run.read_state()
@@ -873,6 +792,7 @@ class Workspace:
                 tab,
                 status="done" if result.trustworthy else state.get("status", "failed"),
                 message=state.get("reason") or "",
+                receipts=result.receipts,
                 exit_code=result.exit_code,
                 resumable=self.resumable(run.id),
             )

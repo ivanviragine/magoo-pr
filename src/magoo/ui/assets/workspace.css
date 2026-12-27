@@ -298,42 +298,13 @@ button.primary:hover:not(:disabled) { background: var(--primary-hover); }
 .run-row + .run-row { border-top: 1px solid var(--border); padding-top: .8rem; }
 .muted { color: var(--muted); font-size: .85rem; }
 
-.run-line, .stage {
+.run-line {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: .75rem;
 }
 .run-line { margin-bottom: 1rem; }
-#stages {
-  list-style: none;
-  margin: 0 0 1rem;
-  padding: 0;
-  display: grid;
-  gap: .35rem;
-}
-.stage {
-  justify-content: flex-start;
-  padding: .55rem .75rem;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--surface);
-}
-.stage-mark {
-  flex: none;
-  min-width: 4.6rem;
-  font-size: .75rem;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: .03em;
-  color: var(--muted);
-}
-.stage[data-state="running"] .stage-mark { color: var(--accent); }
-.stage[data-state="passed"] .stage-mark { color: var(--success); }
-.stage[data-state="failed"] .stage-mark,
-.stage[data-state="stopped"] .stage-mark { color: var(--error); }
-.stage-copy { display: grid; min-width: 0; }
-.stage-detail { color: var(--muted); font-size: .8rem; }
 #seat-list { margin: .2rem 0 0; padding-left: 1.1rem; display: grid; gap: .35rem; }
 .seat-meta { color: var(--muted); font-family: var(--mono); font-size: .78rem; }
 #brief-access, #brief-capacity { color: var(--muted); font-size: .85rem; }

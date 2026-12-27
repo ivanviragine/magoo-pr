@@ -257,3 +257,19 @@
 @media (pointer: coarse) {
   #recipes :is(button, .lens-grid .check, td label) { min-height: 44px; }
 }
+
+#comparison { display: grid; gap: .8rem; min-width: 0; }
+#comparison-result table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+#comparison-result th, #comparison-result td {
+  text-align: left; padding: .55rem; font-size: .8rem; border-bottom: 1px solid var(--border);
+  overflow-wrap: anywhere; vertical-align: top; white-space: pre-wrap;
+}
+#comparison-result thead th { background: var(--subtle); position: sticky; top: 0; }
+#comparison-result .different { background: color-mix(in srgb, var(--active) 50%, transparent); }
+#comparison-result .different th { color: var(--accent); }
+#comparison:has(#compare-differences:checked) .same {display: none}
+@container recipes (max-width: 34rem) {
+  #comparison .fields {grid-template-columns:minmax(0,1fr)}
+  #comparison {padding:.65rem}
+  #comparison-result :is(th,td) {padding:.36rem .24rem;font-size:.74rem}
+}

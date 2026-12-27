@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from http.client import HTTPConnection
 from pathlib import Path
@@ -32,10 +33,11 @@ from magoo.findings.evidence import load_outcome
 from magoo.method.lenses import LENSES
 from magoo.recipes import loader, starter_defaults
 from magoo.report import walk
-from magoo.review_events import EventType
+from magoo.review_events import ConversationEvent, EventType
 from magoo.targets import branch
 from magoo.targets.base import PullRequestIdentity
 from magoo.ui import workspace
+from magoo.ui.execution import estimate
 from magoo.ui.server import ReviewServer
 
 
@@ -222,7 +224,7 @@ def test_save_and_check_previews_only_the_reviewed_yaml(
     assert tab.prepared
     assert not tab.prepared.plan.combine_challenge_and_classify
     assert len(tab.job["brief"]["seats"]) == 5
-    assert "10 sessions" in " ".join(tab.job["brief"]["access"])
+    assert tab.job["brief"]["estimate"]["max_sessions"] == 10
     assert not store.run_ids(repo_with_branch)
 
     resolve = workspace.pr.resolve
@@ -328,6 +330,8 @@ def test_browser_recipe_review_and_exact_post_workflow(
     job = _request(server, "/api/status")[1]["tabs"][0]
     assert job["status"] == "ready", job
     assert "GitHub delivery: draft" in job["plan"]
+    assert job["brief"]["estimate"]["sessions"] == 5
+    assert job["brief"]["estimate"]["usd"] is None
     assert any(seat["stage"] == "reviewer" for seat in job["brief"]["seats"])
     assert any(line.startswith("Companies on route:") for line in job["brief"]["access"])
     assert server.workspace.runs() == []
@@ -338,11 +342,15 @@ def test_browser_recipe_review_and_exact_post_workflow(
     job = _request(server, "/api/status")[1]["tabs"][0]
     assert job["status"] == "done", job
     assert job["exit_code"] == 1
+    steps = job["execution"]["steps"]
+    assert len(steps) == 7
+    assert {s["state"] for s in steps} == {"passed"}
 
     ticket = _request(server, "/api/open-report", {"run": job["run"]})[1]["url"]
     status, report = _request(server, ticket, token=False)
     assert status == 200
     assert "Final challenge <span>Confirmed</span>" in report
+    assert "class='finding-path'" in report and "Source turns" in report
     assert "Copy walk command" in report
     embedded_headers: dict[str, str] = {}
     embedded = _request(server, "/api/open-report", {"run": job["run"], "embedded": True})[1]
@@ -669,6 +677,72 @@ def test_browser_surfaces_final_challenge_blockers(
         assert f"<h1>{saved_heading}</h1>" in _request(server, opened["url"], token=False)[1]
 
 
+def test_preview_estimates_only_comparable_uninterrupted_runs(server: ReviewServer) -> None:
+    options = {"tab": 1, "target": "123", "tool": "claude"}
+    assert _request(server, "/api/preview", options)[0] == 202
+    _wait_for_worker(server)
+    review = server.workspace.tabs[1].prepared
+    assert review is not None
+    plan = review.plan
+    root = server.workspace.root
+
+    def history(
+        seconds: int,
+        *,
+        partial_cost: bool = False,
+        resumed: bool = False,
+        different: bool = False,
+        unmatched: bool = False,
+    ) -> None:
+        folder = store.create_run(root)
+        saved = plan.dump()
+        if different:
+            saved["seats"][0]["model"] = "another-model"
+        store.write_json(folder.plan, saved)
+        folder.update_state(status="done")
+        lines = []
+
+        def emit(event: EventType, offset: int = 0, **data: Any) -> None:
+            ts = datetime(2026, 1, 1, tzinfo=UTC) + timedelta(seconds=offset)
+            lines.append(
+                ConversationEvent(
+                    run_id=str(folder.id), seq=len(lines) + 1, ts=ts, type=event, data=data
+                ).model_dump_json()
+            )
+
+        emit(EventType.CONVERSATION_STARTED)
+        if resumed:
+            emit(EventType.CONVERSATION_CONTINUED)
+        for i in range(len(plan.seats) + 1):
+            emit(EventType.TURN_STARTED, attempt_id=str(i))
+            emit(
+                EventType.TURN_FINISHED,
+                attempt_id="other" if unmatched and not i else str(i),
+                status="failed" if not i else "ok",
+                usage={} if partial_cost and not i else {"reported_cost_usd": 0.25},
+            )
+        emit(EventType.CONVERSATION_FINISHED, seconds, status="done")
+        emit(
+            EventType.TURN_FINISHED,
+            seconds + 1,
+            attempt_id="discussion",
+            usage={"reported_cost_usd": 99},
+        )
+        folder.events.write_text("\n".join(lines) + "\n")
+
+    history(15)
+    history(25, partial_cost=True)
+    history(35, unmatched=True)
+    history(75, different=True)
+    history(100, resumed=True)
+    expected = estimate(root, plan)
+    assert expected["samples"] == 3 and expected["seconds"] == 25
+    assert expected["cost_samples"] == 1 and expected["usd"] == 1.5
+    assert _request(server, "/api/preview", options)[0] == 202
+    _wait_for_worker(server)
+    assert server.workspace.review_tabs()[0]["brief"]["estimate"] == expected
+
+
 def test_browser_resumes_an_incomplete_run_from_its_completed_stages(
     server: ReviewServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -701,6 +775,11 @@ def test_browser_resumes_an_incomplete_run_from_its_completed_stages(
     _wait_for_worker(server)
     job = server.workspace.review_tabs()[0]
     assert job["status"] == "failed" and job["resumable"] is True, job
+    steps = {s["phase"]: s for s in job["execution"]["steps"]}
+    assert steps["challenger"]["state"] == "failed"
+    assert "quota exceeded" in steps["challenger"]["detail"]
+    assert steps["reviewer"]["state"] == "passed"
+    assert steps["final-challenge"]["state"] == "skipped"
     run_id = job["run"]
     assert "stage 1" in stages and "challenger" in stages
     row = _request(server, "/api/status")[1]["runs"][0]
@@ -747,6 +826,9 @@ def test_browser_resumes_an_incomplete_run_from_its_completed_stages(
     _wait_for_worker(server, 2)
     job = server.workspace.tabs[2].snapshot()
     assert job["status"] == "done" and job["resumable"] is False, job
+    steps = {s["phase"]: s["state"] for s in job["execution"]["steps"]}
+    assert steps["baseline"] == steps["reviewer"] == "reused"
+    assert steps["challenger"] == steps["final-challenge"] == "passed"
     assert stages == ["challenger"]
     events = store.read_events(run.events)
     assert sum(event.type == EventType.CONVERSATION_CONTINUED for event in events) == 2
