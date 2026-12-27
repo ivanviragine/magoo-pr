@@ -1,12 +1,18 @@
 """Optional Chromium journeys for the recipe editor using simulated PRs and tools."""
 
 from collections.abc import Iterator
+from functools import partial
 from pathlib import Path
+from threading import Event
+from typing import Any
 
 import pytest
+from crossby.api import AskRequest, AskResult
 from playwright.sync_api import Page, expect, sync_playwright
 from tests import test_browser_workspace
+from tests.test_pipeline_and_receipts import _ok_result, _reviewer_payload
 
+from magoo.engine import pipeline
 from magoo.recipes.loader import parse_recipe
 from magoo.ui.server import ReviewServer
 
@@ -170,3 +176,145 @@ def test_flow_layout_and_inheritance(page: Page, width: int) -> None:
         assert page.locator(".content").evaluate("node => node.scrollWidth <= node.clientWidth")
     expect(page.locator("#recipe-yaml")).to_be_visible()
     assert "final_challenge:\n  tool: claude" in page.locator("#recipe-yaml").input_value()
+
+
+@pytest.mark.parametrize("width", [1440, 390])
+def test_compare_recipes(page: Page, width: int) -> None:
+    page.set_viewport_size({"width": width, "height": 900})
+    page.locator("#compare-recipes").click()
+    table = page.locator("#comparison-result table")
+    expect(table).to_contain_text("gpt-6.2-sol")
+    expect(table).to_contain_text("Lens · Correctness")
+    expect(table.locator(".different").first).to_contain_text("Reviewer count")
+    assert page.locator(".content").evaluate("node => node.scrollWidth <= node.clientWidth")
+    page.locator("#compare-differences").check()
+    expect(table.locator(".same").first).to_be_hidden()
+    page.locator("#compare-right").select_option("quick")
+    expect(table).to_contain_text("P1 and higher")
+    expect(table.locator(".different")).not_to_have_count(0)
+    page.locator("#compare-left").select_option("quick")
+    expect(page.locator("#comparison-result")).to_contain_text("No differences")
+    page.locator("#close-comparison").click()
+    expect(page.locator(".recipe-row")).to_have_count(5)
+
+
+def test_compare_drafts_preserves_explicit_clears_and_project_lenses(
+    page: Page, server: ReviewServer
+) -> None:
+    for lens in ("billing", "billing-eu"):
+        saved, _ = test_browser_workspace._request(
+            server,
+            "/api/lens",
+            {"id": lens, "heading": "Billing", "instructions": "Check invoices.", "revision": ""},
+        )
+        assert saved == 200
+    for name, target in (("first", "billing"), ("second", "billing-eu")):
+        text = (
+            "reviewers:\n  - id: auditor\n    lenses: [" + target + "]\n"
+            "challenger: {search_commands: true}\nfinal_challenge:\n  effort: high\n"
+        )
+        if name == "second":
+            text += "  search_commands: false\n  skills: []\n"
+        saved, _ = test_browser_workspace._request(
+            server, "/api/recipe", {"name": name, "text": text}
+        )
+        assert saved == 200
+    page.reload()
+    page.get_by_role("button", name="Recipes", exact=True).click()
+    expect(page.locator(".recipe-row")).to_have_count(7)
+    page.locator("#compare-recipes").click()
+    page.locator("#compare-left").select_option(".magoo/recipes/first.yml")
+    page.locator("#compare-right").select_option(".magoo/recipes/second.yml")
+    page.locator("#compare-differences").check()
+    changes = page.locator("#comparison-result .different")
+    expect(changes.filter(has_text="Lens · Billing")).to_have_count(2)
+    expect(changes.filter(has_text="Final challenge search")).to_contain_text("Off")
+    expect(changes.filter(has_text="Final challenge skills")).to_contain_text("None")
+
+
+def test_follow_retry_to_finding(page: Page, monkeypatch: pytest.MonkeyPatch) -> None:
+    release = Event()
+    attempts = 0
+
+    def retry(request: AskRequest, **kwargs: Any) -> AskResult:
+        nonlocal attempts
+        if "Phases 2-4" in request.prompt:
+            attempts += 1
+            if attempts == 1:
+                return _ok_result(request, {})
+            assert release.wait(25)
+        return test_browser_workspace._ask(request, **kwargs)
+
+    monkeypatch.setattr(pipeline, "execute_run", partial(pipeline.execute_run, ask=retry))
+    page.locator(".review-tab").get_by_role("tab").click()
+    page.locator("#launch [name=target]").fill("123")
+    page.locator("#review-recipe").select_option("standard")
+    page.locator("#customize summary").click()
+    page.locator("#tool").select_option("claude")
+    page.locator("#preview").click()
+    expect(page.locator("#estimate")).to_contain_text("No history", timeout=12000)
+    expect(page.locator("#estimate")).to_contain_text("Unavailable")
+    try:
+        page.locator("#start").click()
+        reviewer = page.locator(".step-node[data-state=retrying]")
+        expect(reviewer).to_contain_text("Attempt 2", timeout=12000)
+        reviewer.click()
+        detail = page.locator("#execution-detail")
+        expect(detail).to_contain_text("Previous attempt")
+        expect(detail).to_contain_text("Assigned lenses")
+        for width in (1440, 390):
+            page.set_viewport_size({"width": width, "height": 960})
+            assert page.locator(".content").evaluate("node => node.scrollWidth <= node.clientWidth")
+        detail.get_by_text("Follow active stage").click()
+    finally:
+        release.set()
+    expect(page.locator("#execution-summary")).to_contain_text("7/7 complete", timeout=12000)
+    trace = page.locator("#report-host .finding-path").first
+    expect(trace).to_be_visible()
+    expect(trace).to_contain_text("Reported status")
+    trace.get_by_text("Source turns").click()
+    expect(trace.locator("details[data-turn]").first).to_be_visible()
+    assert attempts == 2
+    # All six provider attempts (including the first, rejected answer) cost $0.05 each.
+    page.set_viewport_size({"width": 1440, "height": 960})
+    page.locator("#new-tab").click()
+    page.locator("#launch [name=target]").fill("123")
+    page.locator("#review-recipe").select_option("standard")
+    if not page.locator("#tool").is_visible():
+        page.locator("#customize summary").click()
+    page.locator("#tool").select_option("claude")
+    page.locator("#customize summary").click()
+    page.locator("#preview").click()
+    expect(page.locator("#estimate")).to_contain_text("$0.30", timeout=12000)
+    expect(page.locator("#estimate")).to_contain_text("1 review with full costs")
+    expect(page.locator("#execution")).to_be_hidden()
+
+
+def test_stop_parallel_review(page: Page, monkeypatch: pytest.MonkeyPatch) -> None:
+    release = Event()
+
+    def slow_review(request: AskRequest, **kwargs: Any) -> AskResult:
+        if "reviewer `security`" in request.prompt:
+            return _ok_result(request, _reviewer_payload(["security"]))
+        if "Phases 2-4" in request.prompt:
+            assert release.wait(25)
+        return test_browser_workspace._ask(request, **kwargs)
+
+    monkeypatch.setattr(pipeline, "execute_run", partial(pipeline.execute_run, ask=slow_review))
+    page.locator(".review-tab").get_by_role("tab").click()
+    page.locator("#launch [name=target]").fill("123")
+    page.locator("#review-recipe").select_option("deep")
+    page.locator("#preview").click()
+    expect(page.locator("#start")).to_be_enabled(timeout=12000)
+    try:
+        page.locator("#start").click()
+        group = page.locator(".step-group")
+        expect(group.locator("[data-state=running]")).to_have_count(3, timeout=12000)
+        expect(group.locator("[data-state=passed]")).to_contain_text("Security")
+        group.locator('[data-step="reviewer/operations"]').click()
+        expect(page.locator("#execution-detail")).to_contain_text("Tests")
+        page.locator("#stop").click()
+    finally:
+        release.set()
+    expect(group.locator("[data-state=stopped]")).to_have_count(3, timeout=12000)
+    expect(page.locator(".step-node[data-state=skipped]")).to_have_count(4)

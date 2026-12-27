@@ -95,6 +95,7 @@ function showSurface(name) {
   $("report").hidden = name !== "report";
   $("comments").hidden = name !== "comments";
   shownSurface = name;
+  renderExecution(tabStates.get(activeTab), name);
   renderReportTabs();
   $("report-popout").hidden = !reading;
   $("rail-findings").hidden = name !== "comments";
@@ -322,10 +323,12 @@ function renderBrief(job) {
   const key = JSON.stringify(brief);
   if ($("seat-list").dataset.key === key) return;
   $("seat-list").dataset.key = key;
+  renderEstimate(brief.estimate);
   $("seat-list").replaceChildren(...brief.seats.map(seat => {
     const item = document.createElement("li");
     const name = document.createElement("strong");
-    name.textContent = `${seat.id} · ${seat.lenses?.length ? seat.lenses.join(", ") : seat.stage}`;
+    name.textContent = seat.lenses?.length ? seat.id + " · " + seat.lenses.join(", ")
+      : stepLabels[seat.stage.replace(" ", "-")] || seat.id;
     const meta = document.createElement("div");
     meta.className = "seat-meta";
     meta.textContent = `${seat.tool} / ${seat.model} · ${seat.effort}`;
@@ -342,35 +345,6 @@ function renderBrief(job) {
     paragraph.textContent =
       `${choice.candidate} · ${choice.eligible ? "eligible" : "ineligible"} · ${choice.reason}`;
     return paragraph;
-  }));
-}
-
-function renderStages(job) {
-  const stages = surfaceFor(job) === "running" ? (job.stages || []) : [];
-  $("stages").hidden = !stages.length;
-  const key = JSON.stringify(stages);
-  if ($("stages").dataset.key === key) return;
-  $("stages").dataset.key = key;
-  $("stages").replaceChildren(...stages.map(stage => {
-    const item = document.createElement("li");
-    item.className = "stage";
-    item.dataset.state = stage.state;
-    const mark = document.createElement("span");
-    mark.className = "stage-mark";
-    mark.textContent = stage.state;
-    const copy = document.createElement("div");
-    copy.className = "stage-copy";
-    const name = document.createElement("strong");
-    name.textContent = stage.label;
-    copy.append(name);
-    if (stage.detail) {
-      const detail = document.createElement("span");
-      detail.className = "stage-detail";
-      detail.textContent = stage.detail;
-      copy.append(detail);
-    }
-    item.append(mark, copy);
-    return item;
   }));
 }
 
@@ -606,7 +580,7 @@ function renderActive() {
     $("plan-details").open = true;
   }
   renderBrief(dirty ? {} : job);
-  renderStages(job);
+
   let shown = surface;
   if (!$("review-workspace").hidden) {
     if (pinnedRun) {
@@ -670,6 +644,9 @@ function activateTab(id, showReview = true) {
 function readJob(job) {
   const state = tabStates.get(job.tab);
   if (state) {
+    if (!job.execution || (job.status === "starting" && state.job.status !== "starting")) {
+      state.selectedStep = undefined;
+    }
     if (job.preview !== state.job.preview && !state.dirty && !state.request) {
       state.options = job.options || {};
       if (job.tab === activeTab) restoreOptions(state);

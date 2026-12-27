@@ -9,7 +9,7 @@ import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any, Literal, TypeVar
 from uuid import uuid4
 
 from crossby import api
@@ -100,6 +100,17 @@ def supports_response_schema(tool: str) -> bool:
         return tool in _DEFAULT_SCHEMA_TOOLS
 
 
+@dataclass(frozen=True, slots=True)
+class SeatUpdate:
+    """Display-only progress. A provider returning is not yet a validated turn."""
+
+    phase: str
+    seat: str
+    state: Literal["running", "retrying", "passed", "failed", "reused"]
+    attempt: int = 0
+    detail: str = ""
+
+
 class TurnRunner:
     """Executes structured-JSON turns via ``crossby.api.ask`` and journals every event."""
 
@@ -112,6 +123,7 @@ class TurnRunner:
         turn_timeout: float,
         initial_turn_counter: int = 0,
         on_progress: Callable[[str], None] | None = None,
+        on_seat: Callable[[SeatUpdate], None] | None = None,
         project: Path | None = None,
         diff_lines: int | None = None,
         rejected_dir: Path | None = None,
@@ -121,11 +133,17 @@ class TurnRunner:
         self.cancel = cancel
         self.turn_timeout = turn_timeout
         self.on_progress = on_progress
+        self.on_seat = on_seat
         self.project = project
         self.diff_lines = diff_lines
         self.rejected_dir = rejected_dir
         self._turns = initial_turn_counter
         self._lock = threading.Lock()
+
+    def notify(self, update: SeatUpdate) -> None:
+        if self.on_seat:
+            with contextlib.suppress(Exception):
+                self.on_seat(update)
 
     def emit_progress(self, message: str) -> None:
         """Forward a thread-safe single-line progress message if a callback is set."""
@@ -242,6 +260,15 @@ class TurnRunner:
         for attempt in range(1, ATTEMPTS_PER_TURN + 1):
             if self.cancel.is_set():
                 raise StoppedError
+            self.notify(
+                SeatUpdate(
+                    phase,
+                    seat.id,
+                    "running" if attempt == 1 else "retrying",
+                    attempt,
+                    "" if attempt == 1 else last_error,
+                )
+            )
             try:
                 actual = routes.route(tool_id, seat.model, project=workspace.path)
             except routes.RouteError as exc:
@@ -314,6 +341,7 @@ class TurnRunner:
                     error=str(exc),
                 )
                 self.emit_progress(f"[{phase}] {seat.id} refused: {exc}")
+                self.notify(SeatUpdate(phase, seat.id, "failed", attempt, str(exc)))
                 return TurnOutcome(
                     turn_id=None,
                     parsed=None,
@@ -374,6 +402,7 @@ class TurnRunner:
                     reason = f"{reason} ({result.failure_reason.value})"
                 last_error = reason
                 if result.status is AskStatus.TIMED_OUT:
+                    self.notify(SeatUpdate(phase, seat.id, "failed", attempt, reason))
                     return TurnOutcome(
                         turn_id=None,
                         parsed=None,
@@ -391,6 +420,7 @@ class TurnRunner:
                     "rate_limited",
                     "untrusted_folder",
                 }:
+                    self.notify(SeatUpdate(phase, seat.id, "failed", attempt, reason))
                     return TurnOutcome(
                         turn_id=None,
                         parsed=None,
@@ -498,6 +528,7 @@ class TurnRunner:
                     "(required by policy)"
                 )
                 self.emit_progress(f"[{phase}] {seat.id} failed ({total_duration:.1f}s): {reason}")
+                self.notify(SeatUpdate(phase, seat.id, "failed", attempt, reason))
                 return TurnOutcome(
                     turn_id=None,
                     parsed=None,
@@ -533,6 +564,7 @@ class TurnRunner:
                 )
             steps_note = f", {last_tool_steps} tool steps" if last_tool_steps is not None else ""
             self.emit_progress(f"[{phase}] {seat.id} done ({total_duration:.1f}s{steps_note})")
+            self.notify(SeatUpdate(phase, seat.id, "passed", attempt))
             return TurnOutcome(
                 turn_id=turn_id,
                 parsed=parsed,
@@ -548,6 +580,7 @@ class TurnRunner:
             )
 
         self.emit_progress(f"[{phase}] {seat.id} failed ({total_duration:.1f}s): {last_error}")
+        self.notify(SeatUpdate(phase, seat.id, "failed", ATTEMPTS_PER_TURN, last_error))
         if last_rejected is not None:
             self.emit_progress(f"[{phase}] {seat.id} rejected output saved to {last_rejected}")
         return TurnOutcome(

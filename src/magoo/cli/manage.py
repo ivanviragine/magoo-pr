@@ -511,12 +511,21 @@ def cmd_post(
 def recipe_list(
     repo: opt.RepoOpt = Path("."),
     as_json: opt.Json = False,
+    details: Annotated[
+        bool, typer.Option("--details", help="Show named recipe settings with --json.")
+    ] = False,
 ) -> None:
     """List committed project recipes, local drafts, personal recipes, and starters."""
-    from magoo.recipes.loader import list_recipes, trusted_tree_for_head
+    from magoo.recipes.loader import list_recipes, named_recipe_catalog, trusted_tree_for_head
 
     root = _repo_root(repo)
-    grouped = list_recipes(root, trusted_tree=trusted_tree_for_head(root))
+    tree = trusted_tree_for_head(root)
+    grouped = list_recipes(root, trusted_tree=tree)
+    if details:
+        if not as_json:
+            raise typer.BadParameter("Use --details with --json.")
+        console.raw(json.dumps(named_recipe_catalog(root, grouped, tree), indent=2))
+        return
     if as_json:
         console.raw(json.dumps(grouped, indent=2))
         return

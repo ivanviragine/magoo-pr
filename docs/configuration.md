@@ -183,6 +183,11 @@ to continue a local draft. Built-in, personal and committed recipes open
 read-only. Copying a starter uses its bundled settings. Personal setup
 overrides for built-in recipes do not carry over to a project file.
 
+Choose **Compare recipes** to compare two saved files, including project
+drafts. **Show only differences** hides matching settings. This view shows
+recipe settings before per-run overrides. Preview a plan to see the tools
+and models resolved for the selected PR.
+
 1. In **Flow**, select a stage to edit its settings. Try copying `deep`,
    unchecking **Tests** on Operations and choosing **Add reviewer**. Magoo
    suggests the unassigned lenses for the new reviewer.
@@ -204,6 +209,21 @@ the browser and refuses to overwrite the file. Copy your YAML before
 reopening the draft to reconcile the changes. Commit the recipe on the
 target's base branch to use it by name.
 
+### Preview estimates
+
+Magoo looks at the 40 most recent local runs for the repository and takes
+up to 10 completed, uninterrupted reviews with the same target kind, follow-up
+mode, challenge rigor, seat roles, tools, models, effort and assigned lenses.
+The changed file counts must be within a factor of two. Duration is the median
+wall time through review completion, including parallel work and retries.
+Discussions after completion and resumed reviews are excluded.
+
+Estimated cost uses only reviews with a provider-reported USD amount for
+every attempt, including failed attempts. The two estimates show separate
+sample counts. A missing estimate means there is no suitable history. Session
+counts and time limits still come from the plan. Estimates do not set budgets
+or change review approval.
+
 ### In the terminal
 
 Clone a starter into `~/.magoo/recipes/` with
@@ -214,6 +234,13 @@ Clone a starter into `~/.magoo/recipes/` with
 Run `magoo recipe list` to see committed project recipes by name and new or
 edited working-tree recipes under **project recipe drafts**. Use an explicit
 path to try a draft immediately.
+
+For a recipe picker such as WADE's, `magoo recipe list --details --json`
+returns a versioned catalog of valid named recipes. Committed files at
+`HEAD` take precedence over personal recipes and bundled starters. The
+catalog includes seat settings, coverage and reporting thresholds. It omits
+working-tree drafts and reviewer instructions. Delivery still checks the
+selected recipe against the trusted base for the actual review.
 
 ```bash
 magoo recipe new my-team --from standard

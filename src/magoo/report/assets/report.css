@@ -370,3 +370,30 @@ dialog textarea { display: block; width: 100%; min-height: 9rem; margin: .65rem 
    An incomplete run has no Findings tab, so its summary stays to explain why. */
 .report-mount[data-tab]:not([data-tab="findings"]) > .overview.complete { display: none; }
 .report-mount[data-tab] .fact.tab-only { display: grid; }
+
+.finding-path {
+  display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); list-style: none;
+  margin: 1rem 0 .7rem; padding: 0; gap: .8rem; counter-reset: step;
+}
+.finding-path > li {
+  background: var(--soft); min-width: 0; border-radius: .65rem; padding: .7rem .85rem;
+  position: relative; overflow-wrap: anywhere; counter-increment: step; font-size: .86rem;
+}
+.finding-path > li::before {
+  content: counter(step); display: inline-grid; place-items: center; color: var(--accent);
+  border: 1px solid var(--edge); border-radius: 50%; width: 1.4rem; height: 1.4rem;
+  font-size: .72rem; margin-right: .4rem; background: var(--surface);
+}
+.finding-path > li + li::after {
+  position:absolute; content:"→"; top: .85rem; right:100%; width:.8rem; text-align:center;
+  color:var(--muted);
+}
+.finding-path :is(p,details) {margin-top:.4rem}
+.finding-path details {min-width:0}
+.finding-path summary {color:var(--accent); font-size:.86rem}
+.finding-path:has(details[open]) {grid-template-columns: minmax(0,1fr)}
+.finding-path:has(details[open]) > li::after {display:none}
+@media (max-width: 800px) {
+  .finding-path {grid-template-columns:minmax(0,1fr)}
+  .finding-path > li::after {display:none}
+}

@@ -131,6 +131,8 @@ _ASSETS = {
     "/workspace.css": ("magoo.ui", "workspace.css", "text/css"),
     "/workspace.js": ("magoo.ui", "workspace.js", "text/javascript"),
     "/recipes.js": ("magoo.ui", "recipes.js", "text/javascript"),
+    "/execution.js": ("magoo.ui", "execution.js", "text/javascript"),
+    "/execution.css": ("magoo.ui", "execution.css", "text/css"),
     "/recipes.css": ("magoo.ui", "recipes.css", "text/css"),
     "/markdown.css": ("magoo.report", "markdown.css", "text/css"),
     "/report.css": ("magoo.report", "report.css", "text/css"),

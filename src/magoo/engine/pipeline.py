@@ -35,6 +35,7 @@ from magoo.engine.plan import (
 from magoo.engine.runner import (
     CANNOT_SEARCH_TOOLS,
     AskFn,
+    SeatUpdate,
     StoppedError,
     TurnOutcome,
     TurnRunner,
@@ -185,6 +186,7 @@ def execute_run(
     target: ReviewTarget | None = None,
     config: ResolvedRunConfig | None = None,
     on_progress: Callable[[str], None] | None = None,
+    on_seat: Callable[[SeatUpdate], None] | None = None,
 ) -> SessionResult:
     """Execute (or resume) a prepared run folder end-to-end with verified stage receipts."""
     stop_event = cancel or threading.Event()
@@ -218,6 +220,7 @@ def execute_run(
         turn_timeout=plan.turn_timeout,
         initial_turn_counter=max_turn_num,
         on_progress=on_progress,
+        on_seat=on_seat,
         project=repo_root,
         diff_lines=len(diff_text.splitlines()),
         rejected_dir=run.rejected_outputs,
@@ -349,6 +352,7 @@ def execute_run(
                 return None, None
             reused = _try_reuse(kept_turns, "baseline", "baseline", BaselineOutput)
             if reused is not None and (not plan.require_baseline_isolation or reused.isolated):
+                runner.notify(SeatUpdate("baseline", baseline_seat.id, "reused"))
                 return reused.parsed, reused
             with review_directory(run.worktree) as empty_path:
                 diff_bytes = len(diff_text.encode("utf-8"))
@@ -384,6 +388,7 @@ def execute_run(
 
             reused = _try_reuse(kept_turns, "reviewer", seat.id, ReviewerOutput, _validate_reviewer)
             if reused is not None:
+                runner.notify(SeatUpdate("reviewer", seat.id, "reused"))
                 return seat.id, reused.parsed, reused
             prompt_text = prompts.reviewer_prompt(
                 seat_id=seat.id,
@@ -814,6 +819,7 @@ def _run_quick_stage2(
         validate_quick,
     )
     if reused is not None:
+        runner.notify(SeatUpdate("quick_challenge", challenger_seat.id, "reused"))
         turn_out = reused
     else:
         prompt_text = prompts.quick_challenge_classify_prompt(
@@ -1046,6 +1052,7 @@ def _run_full_stages2_and_3(
             kept_turns, "challenger", challenger_seat.id, ChallengeOutput, validate_challenge
         )
         if reused_ch is not None:
+            runner.notify(SeatUpdate("challenger", challenger_seat.id, "reused"))
             ch_out = reused_ch
         else:
             prompt_text = prompts.challenger_prompt(
@@ -1172,6 +1179,7 @@ def _run_full_stages2_and_3(
         else None
     )
     if reused_syn is not None:
+        runner.notify(SeatUpdate("synthesizer", synthesizer_seat.id, "reused"))
         syn_out = reused_syn
     else:
         prompt_text = prompts.reconcile_classify_prompt(
@@ -1516,6 +1524,7 @@ def _run_final_challenge(
     if previous and previous.status == "confirmed" and previous.input_sha256 == input_sha:
         reused = _try_reuse(kept_turns, "final-challenge", seat.id, FinalChallengeOutput, validate)
         if reused and reused.turn_id == previous.turn_id:
+            runner.notify(SeatUpdate("final-challenge", seat.id, "reused"))
             turn = reused
     if turn is None:
         rejected_output = None

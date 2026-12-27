@@ -35,6 +35,8 @@ _BROWSER_RESOURCES = (
     "magoo/ui/assets/workspace.js",
     "magoo/ui/assets/recipes.css",
     "magoo/ui/assets/recipes.js",
+    "magoo/ui/assets/execution.js",
+    "magoo/ui/assets/execution.css",
 )
 
 

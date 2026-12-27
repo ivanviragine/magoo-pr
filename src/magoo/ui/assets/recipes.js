@@ -464,15 +464,19 @@ const stagePaths = {
   reporting: "M5 5h14M5 10h14M5 15h10M5 20h7",
 };
 
-function stageButton(stage, detail, title = stageNames[stage]) {
-  const id = typeof stage === "string" ? stage : "reviewer";
+function stageIcon(id) {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   const path = document.createElementNS(svg.namespaceURI, "path");
   path.setAttribute("d", stagePaths[id]);
   svg.setAttribute("viewBox", "0 0 24 24");
   svg.setAttribute("aria-hidden", "true");
   svg.append(path);
-  const button = part("button", "stage-button", svg, part("strong", "", title),
+  return svg;
+}
+
+function stageButton(stage, detail, title = stageNames[stage]) {
+  const id = typeof stage === "string" ? stage : "reviewer";
+  const button = part("button", "stage-button", stageIcon(id), part("strong", "", title),
     part("span", "stage-detail", detail));
   button.type = "button";
   button.dataset.stage = id;
@@ -619,6 +623,9 @@ function recipeGroup(ref) {
 
 async function showRecipeLibrary() {
   const ticket = ++libraryVersion;
+  $("comparison").hidden = true;
+  $("compare-recipes").disabled = true;
+  $("recipe-list").hidden = false;
   $("recipe-editor").hidden = true;
   $("recipe-library").hidden = false;
   const list = $("recipe-list");
@@ -628,6 +635,7 @@ async function showRecipeLibrary() {
     if (ticket !== libraryVersion) return;
     config.recipes = catalog.recipes;
     recipeOptions();
+    prepareComparison(catalog);
     list.replaceChildren();
     const seen = new Set();
     for (const group of ["drafts", "project", "user", "starters"]) {
@@ -937,3 +945,129 @@ async function saveRecipe(check) {
 }
 $("save-recipe").onclick = () => saveRecipe(false);
 $("save-check").onclick = () => saveRecipe(true);
+
+// Compare the source configurations without loading either into the editable draft.
+let comparisonVersion = 0;
+
+function prepareComparison(catalog) {
+  const names = Object.keys(catalog.summaries).filter(ref => !catalog.summaries[ref].error);
+  $("compare-recipes").disabled = names.length < 2;
+  function fill(id, preferred, fallback) {
+    const select = $(id);
+    select.replaceChildren(...names.map(ref =>
+      new Option(ref.split("/").pop().replace(/\.ya?ml$/, "") + " · " + recipeGroups[recipeGroup(ref)], ref)
+    ));
+    select.value = names.includes(preferred) ? preferred : names[fallback];
+  }
+  fill("compare-left", "standard", 0);
+  fill("compare-right", "deep", 1);
+  if (names.length > 1 && $("compare-left").value === $("compare-right").value) {
+    $("compare-right").value = names.find(ref => ref !== $("compare-left").value);
+  }
+}
+
+function comparisonFacts(form) {
+  const rows = new Map();
+  const reviewerLenses = new Map(config.lenses.map(l => [l.id, []]));
+  const lensLabels = new Map([...config.lenses.map(l => [l.id, l.label]),
+    ...projectLenses().map(l => [l.id, l.heading + " · Project (" + l.id + ")"])]);
+  function seat(title, value, inherit = false) {
+    if (!value) {
+      rows.set(title, "Uses challenger settings");
+      return;
+    }
+    function choice(key) {
+      if (value[key]) return value[key];
+      const toolChanged = value.tool && value.tool !== form.challenger.tool;
+      if (inherit && !Object.hasOwn(value, key) && !(key === "model" && toolChanged)) {
+        return "Inherit " + key;
+      }
+      return "Default " + key;
+    }
+    const details = [choice("tool"), choice("model"), choice("effort")];
+    rows.set(title, details.join(" · "));
+    const explicit = key => inherit && Object.hasOwn(value, key);
+    if (value.instructions || explicit("instructions")) rows.set(title + " instructions", value.instructions || "Cleared");
+    if (value.skills?.length || explicit("skills")) rows.set(title + " skills", value.skills.join(", ") || "None");
+    if (value.mcp?.length || explicit("mcp")) rows.set(title + " MCP", value.mcp.join(", ") || "None");
+    if (value.search_commands || explicit("search_commands")) rows.set(title + " search", value.search_commands ? "Allowed" : "Off");
+  }
+  rows.set("Reviewer count", String(form.reviewers.length));
+  seat("Blind baseline", form.baseline);
+  for (const reviewer of form.reviewers) {
+    const title = "Reviewer · " + reviewer.id;
+    seat(title, reviewer);
+    const ids = reviewer.lenses === "all" ? config.lenses.map(l => l.id) : reviewer.lenses;
+    for (const id of ids) {
+      if (!reviewerLenses.has(id)) reviewerLenses.set(id, []);
+      reviewerLenses.get(id).push(reviewer.id);
+    }
+    for (const [id, text] of Object.entries(reviewer.lens_instructions)) {
+      rows.set(title + " · " + id + " checklist", text);
+    }
+  }
+  seat("Draft challenge", form.challenger);
+  rows.set("Challenge rigor", form.challenger.rigor);
+  seat("Reconcile & classify", form.synthesizer);
+  seat("Final challenge", form.final_challenge, true);
+  rows.set("Baseline isolation", form.require_baseline_isolation ? "Required" : "Best effort");
+  rows.set("Providers", form.providers?.join(", ") ?? "Any");
+  rows.set("Timeout per turn", form.turn_timeout);
+  const policy = form.reporting;
+  rows.set("Reporting threshold", policy.min_priority + " and higher · ≥ " + policy.confidence + "%");
+  rows.set("Finding limit", String(policy.max_findings || "Unlimited"));
+  rows.set("Comment limit", String(policy.max_comments));
+  rows.set("Writing", policy.verbosity);
+  for (const [id, names] of reviewerLenses) {
+    rows.set("Lens · " + (lensLabels.get(id) || id), names.join(", ") || "Unassigned");
+  }
+  return rows;
+}
+
+async function compareRecipes() {
+  const ticket = ++comparisonVersion;
+  const output = $("comparison-result");
+  const inputs = [$("compare-left"), $("compare-right")];
+  output.textContent = "Reading recipe files…";
+  try {
+    const results = await Promise.all(inputs.map(input => api("recipe?ref=" + encodeURIComponent(input.value))));
+    if (ticket !== comparisonVersion) return;
+    const [left, right] = results.map(recipe => {
+      if (recipe.error) throw new Error(recipe.error);
+      return comparisonFacts(recipe.form);
+    });
+    const head = part("tr", "", part("th", "", "Setting"),
+      ...inputs.map(select => part("th", "", select.selectedOptions[0].textContent)));
+    const body = part("tbody");
+    const keys = [...new Set([...left.keys(), ...right.keys()])];
+    const position = key => key.startsWith("Lens · ") ? 2 : key.startsWith("Reviewer · ") ? 1 : 0;
+    for (const key of keys.sort((a, b) => position(a) - position(b))) {
+      const a = left.get(key), b = right.get(key);
+      const row = part("tr", a === b ? "same" : "different", part("th", "", key),
+        part("td", "", a ?? "—"), part("td", "", b ?? "—"));
+      body.append(row);
+    }
+    const table = part("table", "", part("thead", "", head), body);
+    const total = body.querySelectorAll(".different").length;
+    const count = total === 1 ? "1 different setting" : total + " different settings";
+    output.replaceChildren(part("p", "hint", total ? count : "No differences in the settings shown."), table);
+  } catch (error) {
+    if (ticket === comparisonVersion) output.textContent = error.message;
+  }
+}
+
+$("compare-recipes").onclick = () => {
+  $("recipe-list").hidden = true;
+  $("comparison").hidden = false;
+  $("compare-recipes").disabled = true;
+  $("compare-left").focus();
+  compareRecipes();
+};
+$("close-comparison").onclick = () => {
+  ++comparisonVersion;
+  $("recipe-list").hidden = false;
+  $("comparison").hidden = true;
+  $("compare-recipes").disabled = false;
+  $("compare-recipes").focus();
+};
+$("compare-left").onchange = $("compare-right").onchange = compareRecipes;

@@ -220,6 +220,41 @@ def _turn_links(refs: list[TurnRef], run_id: int, sources: dict[str, tuple[str, 
     return "".join(parts)
 
 
+def _finding_path(
+    finding: Finding,
+    run_id: int,
+    sources: dict[str, tuple[str, str]],
+    challenge: str,
+) -> str:
+    """Only display evidence attached to this finding, never infer from draft IDs."""
+    names = list(dict.fromkeys(finding.raised_by))
+    refs = [ref for ref in finding.turns if ref.participant in names]
+    source = _esc(", ".join(names)) if names else "Source unavailable"
+    origin = f"<strong>Raised by</strong><p>{source}</p>"
+    if refs:
+        origin += (
+            "<details><summary>Source turns</summary>"
+            f"{_turn_links(refs, run_id, sources)}</details>"
+        )
+    review = "<strong>Challenge</strong>"
+    if challenge:
+        review += (
+            f"<details><summary>Challenge notes</summary>{render_markdown(challenge)}</details>"
+        )
+    else:
+        review += "<p>Separate notes unavailable</p>"
+    decision = (
+        f"<strong>Reported status</strong><p>{_esc(finding.status.capitalize())}"
+        f" · {_esc(finding.priority)} · {finding.confidence}% confidence</p>"
+    )
+    if finding.first_run < run_id:
+        origin += f"<small>First seen in run {finding.first_run}</small>"
+    return (
+        "<ol class='finding-path' aria-label='Finding review history'>"
+        f"<li>{origin}</li><li>{review}</li><li>{decision}</li></ol>"
+    )
+
+
 def _finding(
     finding: Finding,
     *,
@@ -296,7 +331,7 @@ def _finding(
         if has_draft_challenge
         else ""
     )
-    earlier = f"<h4>Earlier challenge notes</h4>{render_markdown(evidence)}" if evidence else ""
+    trace = _finding_path(finding, run_id, sources, evidence)
     ci_prov = _list(
         "CI provenance",
         [
@@ -317,7 +352,7 @@ def _finding(
         f"<article class='finding' id='finding-{_esc(fid)}' "
         f"data-status='{finding.status}' data-priority='{finding.priority}' "
         f"data-file='{_esc(parsed[0] if parsed else location)}' "
-        f"data-search='{_esc(f'{fid} {finding.title} {location}')}'>"
+        f"data-search='{_esc(' '.join([fid, finding.title, location, *finding.raised_by]))}'>"
         f"<details{' open' if opened else ''}><summary>"
         f"<span class='finding-title'><span class='priority {finding.priority.lower()}'>"
         f"{finding.priority}</span> <code>{_esc(fid)}</code> "
@@ -327,11 +362,12 @@ def _finding(
         f"<h4>Impact</h4>{render_markdown(finding.impact)}"
         f"{_excerpt(index, finding)}{_copy('Copy location', location, fid) if location else ''}"
         f"<h4>Suggested action</h4>{render_markdown(finding.action)}{suggestion}"
+        f"{trace}"
         f"<div class='verdict'><h4>Final challenge <span>{verdict_label}</span></h4>{final_text}"
         f"{ci_prov}"
-        f"<details><summary>Show evidence</summary>{earlier}{artifact_link}"
+        f"<details><summary>Show evidence</summary>{artifact_link}"
         f"<p class='muted'>Confidence {finding.confidence}% · {_esc(finding.introduced)}"
-        f"{' · Raised by ' + _esc(', '.join(finding.raised_by)) if finding.raised_by else ''}</p>"
+        "</p>"
         f"{''.join(objections)}{_turn_links(refs, run_id, sources)}</details></div>{history_body}"
         "</div></details>"
         f"<div class='row-action'>{_copy('Copy finding', chr(10).join(copy_body), fid)}</div>"
@@ -924,7 +960,7 @@ def render_html(
             f"<button id='view-open' aria-pressed='true'>Open {open_count}</button>"
             f"<button id='view-history' aria-pressed='false'>History {len(history)}</button>"
             "</div><div class='filter-fields'><label>Search findings"
-            "<input id='search' type='search' placeholder='ID, title, or path'></label>"
+            "<input id='search' type='search' placeholder='ID, title, path or reviewer'></label>"
             "<label>Priority<select id='priority'><option value=''>All priorities</option>"
             "<option>P0</option><option>P1</option><option>P2</option><option>P3</option>"
             "</select></label><label>File<select id='file'>"
