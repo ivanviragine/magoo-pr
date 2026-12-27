@@ -23,6 +23,14 @@ uv sync --all-extras --locked
 | `./scripts/check-package.sh` | Build, inspect, and clean-install wheel and sdist |
 | `./scripts/check-all.sh` | Full tests and static checks |
 
+To exercise the recipe builder in Chromium, run these optional checks.
+They use an isolated Git repository, a simulated PR and simulated providers.
+
+```bash
+uv run --with playwright playwright install chromium
+uv run --with playwright python -m pytest tests/browser_recipes.py -q
+```
+
 Install the optional local hook with `uv run pre-commit install`. It runs Ruff,
 basic file checks, and mypy before a commit.
 

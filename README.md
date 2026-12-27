@@ -141,7 +141,12 @@ If a review fails, stops, or is interrupted, choose **Resume review** to rerun
 only the stages that didn't finish. When the PR gets new commits, Magoo pauses
 posting for the older run. Choose **Follow-up review** to review the current head
 and check whether each earlier finding was resolved or still applies.
-Use **Recipes** to read existing YAML or save a project draft from a template.
+
+To build a recipe, open **Recipes** and choose **Use as template** on `deep`.
+Select a reviewer in **Flow** to customize its model and checklists. Use
+**Coverage** to move lenses between reviewers, then **Review changes** to
+inspect the YAML diff. **Save and check** saves a local draft and previews
+the plan for a PR. You decide when to start the review.
 
 ## Optional coding-agent skills
 

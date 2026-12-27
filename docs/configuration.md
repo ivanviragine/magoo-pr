@@ -175,6 +175,37 @@ requires the backend to enforce read-only turns with the requested resources.
 
 ## Save a custom recipe
 
+### In the browser
+
+Run `magoo ui` and open **Recipes**. Choose **New recipe** to start from
+`standard`, **Use as template** to copy another recipe, or **Edit draft**
+to continue a local draft. Built-in, personal and committed recipes open
+read-only. Copying a starter uses its bundled settings. Personal setup
+overrides for built-in recipes do not carry over to a project file.
+
+1. In **Flow**, select a stage to edit its settings. Try copying `deep`,
+   unchecking **Tests** on Operations and choosing **Add reviewer**. Magoo
+   suggests the unassigned lenses for the new reviewer.
+2. In **Coverage**, check the assignments across reviewers. You can share a
+   lens between reviewers. Magoo flags gaps in the nine built-in lenses
+   and identifies missing project lenses. Select project lenses individually.
+3. Use **YAML** to edit the file directly or repair an invalid draft.
+   Magoo validates the text before switching back to the visual editor.
+   Editing in **Flow** or **Coverage** regenerates the YAML and may remove
+   comments or change formatting.
+4. Choose **Review changes** to inspect the diff and destination. **Save
+   project draft** writes the file under `.magoo/recipes/`. To also preview
+   a plan, enter a PR number or URL and choose **Save and check**. Magoo
+   checks the saved version in a new review tab. Model runs require a
+   separate **Start review**.
+
+If the draft changes on disk during editing, Magoo keeps your edits in
+the browser and refuses to overwrite the file. Copy your YAML before
+reopening the draft to reconcile the changes. Commit the recipe on the
+target's base branch to use it by name.
+
+### In the terminal
+
 Clone a starter into `~/.magoo/recipes/` with
 `magoo recipe new my-team --from deep --user`, commit a recipe under
 `.magoo/recipes/` in your base branch, or pass a local YAML file via `-r`.
