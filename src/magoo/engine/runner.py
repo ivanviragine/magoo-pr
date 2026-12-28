@@ -328,6 +328,8 @@ class TurnRunner:
                 readable_dirs=tuple(p.resolve() for p in readable_dirs),
                 allow_search_commands=seat.search_commands,
             )
+            if "usage_details" in AskRequest.model_fields:
+                request = request.model_copy(update={"usage_details": True})
             try:
                 result = self.ask_fn(request, cancel=self.cancel)
             except api.AskError as exc:

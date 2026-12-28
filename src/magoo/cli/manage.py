@@ -103,8 +103,16 @@ def cmd_report(
     ] = False,
     repo: opt.RepoOpt = Path("."),
     as_json: opt.Json = False,
+    usage_summary: Annotated[
+        bool, typer.Option("--usage-summary", help="Include review and follow-up usage.")
+    ] = False,
+    usage_members: Annotated[
+        bool, typer.Option("--usage-members", help="Include local attempt IDs and amounts.")
+    ] = False,
 ) -> None:
     """Print the report for a past run."""
+    if (usage_summary or usage_members) and not as_json:
+        raise typer.BadParameter("Usage projections require --json.")
     from magoo import store
     from magoo.engine.plan import Plan
     from magoo.engine.receipts import RunReceipts
@@ -153,7 +161,13 @@ def cmd_report(
         console.error(str(exc))
         raise typer.Exit(1) from exc
 
-    data = html_report.write_reports(folder, plan, receipts, outcome)
+    if usage_summary or usage_members:
+        from magoo.review_usage import evidence
+
+        data = html_report.build_report_data(folder, plan, receipts, outcome)
+        data.update(evidence(folder, data, members=usage_members))
+    else:
+        data = html_report.write_reports(folder, plan, receipts, outcome)
     if as_json:
         console.raw(json.dumps(data, indent=2, ensure_ascii=False))
         return

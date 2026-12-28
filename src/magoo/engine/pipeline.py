@@ -253,8 +253,11 @@ def execute_run(
         if resume:
             event_log.emit(EventType.CONVERSATION_CONTINUED, run=run.id, plan_id=plan.plan_id)
         else:
+            from magoo.ui.execution import estimate
+
             event_log.emit(
                 EventType.CONVERSATION_STARTED,
+                estimate=estimate(repo_root, plan),
                 run=run.id,
                 plan_id=plan.plan_id,
                 recipe=plan.recipe,

@@ -96,6 +96,7 @@ def _label(value: object) -> str | None:
 
 def review_usage(
     *,
+    gaps: dict[str, int] | None = None,
     project: Path | None = None,
     since: datetime | None = None,
     until: datetime | None = None,
@@ -109,10 +110,13 @@ def review_usage(
             continue
         try:
             plan = store.read_json(path)
-            events = store.read_events(path.with_name("events.jsonl"))
         except (store.StoreError, OSError):
+            if gaps is not None and selected is None:
+                gaps["skipped_journals"] += 1
             continue
         if not isinstance(plan, dict):
+            if gaps is not None and selected is None:
+                gaps["skipped_journals"] += 1
             continue
         source = _label(plan.get("root"))
         if source is not None and Path(source).is_absolute():
@@ -122,6 +126,18 @@ def review_usage(
         else:
             key = path.parents[2].name
         if selected is not None and selected != key:
+            continue
+        try:
+            journal = path.with_name("events.jsonl")
+            events = store.read_events(journal)
+            if gaps is not None:
+                with journal.open("rb") as stream:
+                    gaps["skipped_records"] += max(
+                        0, sum(1 for line in stream if line.strip()) - len(events)
+                    )
+        except (store.StoreError, OSError):
+            if gaps is not None:
+                gaps["skipped_journals"] += 1
             continue
         snapshots = plan.get("seats")
         seats = {
@@ -145,6 +161,8 @@ def review_usage(
                 until is not None and timestamp >= until
             ):
                 continue
+            if gaps is not None and (not identity or (event.run_id, identity) not in starts):
+                gaps["finish_time_fallbacks"] += 1
             raw_provenance = event.data.get("provenance")
             provenance = raw_provenance if isinstance(raw_provenance, dict) else {}
             seat = seats.get(str(event.data.get("participant")), {})
