@@ -925,6 +925,25 @@ def render_html(
             f"<p class='muted'>{_esc(usage['count'])} sessions · "
             f"{_esc(usage['session_seconds'])}s model time{cost_text}</p>"
         )
+    if usage and outcome and receipts:
+        from magoo.review_usage import impact, lines, segments
+
+        review = segments(run)
+        stats = impact(
+            receipts.model_dump(),
+            [f.model_dump() for f in outcome.findings],
+            [f.model_dump() for f in outcome.held_back],
+            plan.prior,
+        )
+        parts.append("<details><summary>Review costs and outcomes</summary>")
+        for detail in lines(review):
+            parts.append(f"<p>{_esc(detail)}</p>")
+        parts.append(
+            f"<p>{stats['claims']} claims · {stats['confirmed_claims']} confirmed claims · "
+            f"{stats['withheld']} held back · "
+            f"{_esc(str(stats['findings']) if stats['findings'] else 'No findings')}</p>"
+        )
+        parts.append("</details>")
     for line in token_usage_lines(usage or {}):
         parts.append(f"<p class='muted'>{_esc(line)}</p>")
     parts.append("</div>")

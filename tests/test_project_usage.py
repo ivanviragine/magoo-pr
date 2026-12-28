@@ -133,3 +133,43 @@ def test_recording_shares_attempt_identity_and_failed_usage(
     assert row.workflow == "magoo.review.reviewer"
     assert row.outcome == "failed"
     assert row.usage is not None and row.usage.input_tokens == 0
+
+
+def test_review_usage_seals_original_and_prices_fields_independently(repo, magoo_home):
+    from magoo.review_usage import impact, segments
+
+    run = _journal(repo)
+    log = store.EventLog(run.events, str(run.id))
+
+    def turn(key, status, cost, phase="reviewer"):
+        log.emit(EventType.TURN_STARTED, attempt_id=key, phase=phase)
+        if status is not None:
+            log.emit(
+                EventType.TURN_FINISHED,
+                attempt_id=key,
+                status=status,
+                phase=phase,
+                provenance={"tool": "claude"},
+                usage={"reported_cost_usd": cost, "input_tokens": 0},
+            )
+
+    turn("one", "failed", 0.38)
+    turn("one", "failed", 0.38)
+    log.emit(EventType.CONVERSATION_FINISHED, status="failed")
+    log.emit(EventType.CONVERSATION_CONTINUED)
+    turn("two", "succeeded", None)
+    turn("three", "refused", 40)
+    turn("four", None, None)
+    log.emit(EventType.CONVERSATION_FINISHED, status="done")
+    old = segments(run)["usage_summary_v1"]
+    assert old["returned"] == 2 and old["uncertain"] == 1 and old["refused"] == 1
+    assert old["metrics"]["reported_cost_usd"] == {"reported": 1, "amount": "0.38", "unit": "USD"}
+    assert old["metrics"]["input_tokens"]["reported"] == 2
+    assert "members" not in old
+    turn("later", "succeeded", 0.25, "dig:F1")
+    assert segments(run)["usage_summary_v1"] == old
+    detail = segments(run, members=True)
+    assert len(detail["usage_summary_v1"]["members"]) == 3
+    assert detail["follow_up"]["metrics"]["reported_cost_usd"]["amount"] == "0.25"
+    receipts = {"reviewers": [{"draft_ids": ["F1"]}, {"claim_ids": ["F1", "F2"]}]}
+    assert impact(receipts, [], [], None)["claims"] == 2

@@ -35,10 +35,22 @@ def stats(
     start, end = _boundary(since, "--since"), _boundary(until, "--until")
     if start is not None and end is not None and start >= end:
         raise typer.BadParameter("--since must precede --until.")
-    groups = review_usage(project=project, since=start, until=end)
+    gaps = {"skipped_journals": 0, "skipped_records": 0, "finish_time_fallbacks": 0}
+    groups = review_usage(project=project, since=start, until=end, gaps=gaps)
     if as_json:
-        console.raw(json.dumps({"schema_version": 1, "groups": [asdict(g) for g in groups]}))
+        console.raw(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    **({"gaps": gaps} if any(gaps.values()) else {}),
+                    "groups": [asdict(g) for g in groups],
+                }
+            )
+        )
         return
+    for name, count in gaps.items():
+        if count:
+            console.detail(f"{name.replace('_', ' ')} · {count}")
     if not groups:
         console.detail("No recorded review attempts match.")
         return

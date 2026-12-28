@@ -220,3 +220,18 @@ verified PyPI publication and GitHub release notes. See the
 [release guide](https://github.com/ivanviragine/magoo-pr/blob/main/docs/releases.md).
 
 Magoo is MIT licensed.
+
+### What did a review cost?
+
+Run `magoo report 7 --usage-summary --json` to separate the original review
+from later discussions. The first successful finish in the local journal fixes
+the review boundary. Earlier failed attempts and retries count. Each measurement
+has its own coverage over returned and uncertain calls. Confirmed refusals
+are separate. Phase costs overlap the review total. Claims and findings can
+share reviewers. Compare them by identity within a run and its prior revision.
+
+The browser report includes a breakdown of costs and outcomes. Use
+`--usage-members` for the local attempt IDs and amounts. Keep that output
+private. The default report retains its whole-run totals. Use `magoo stats`
+for grouped usage across projects, including warnings for unreadable journals
+and calls whose start date had to be approximated.
