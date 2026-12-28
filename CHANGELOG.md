@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.24.0](https://github.com/ivanviragine/magoo-pr/compare/v0.23.0...v0.24.0) (2026-12-28)
+
+
+### Features
+
+* separate review and follow-up usage with per-call coverage ([#114](https://github.com/ivanviragine/magoo-pr/issues/114)) ([0af9bcc](https://github.com/ivanviragine/magoo-pr/commit/0af9bcc8106fbec3a9708a22266dcd6ca5c6081f))
+* **ui:** build review recipes with a visual flow and lens coverage matrix ([#111](https://github.com/ivanviragine/magoo-pr/issues/111)) ([322b39a](https://github.com/ivanviragine/magoo-pr/commit/322b39aa402cc93f5228a42e0c089623071eba75))
+* **ui:** compare recipes and trace reviews from preview to findings ([#113](https://github.com/ivanviragine/magoo-pr/issues/113)) ([c105027](https://github.com/ivanviragine/magoo-pr/commit/c1050278ab24bac4a2f06e1b1df4cf2e28fb118b))
+
 ## [0.23.0](https://github.com/ivanviragine/magoo-pr/compare/v0.22.0...v0.23.0) (2026-12-22)
 
 
