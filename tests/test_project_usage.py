@@ -103,7 +103,11 @@ def test_recording_shares_attempt_identity_and_failed_usage(
     result = api.AskResult(
         status=api.AskStatus.FAILED,
         duration_seconds=0.0,
-        usage=api.UsageReport(input_tokens=0, source="fixture"),
+        usage=api.UsageReport(
+            input_tokens=0,
+            source="fixture",
+            details=api.UsageDetails(requested_model="composer-2.5"),
+        ),
         provenance=api.CliProvenance(tool=api.AIToolID.GROK, requested_model="composer-2.5"),
         delivery="prompt",
     )
@@ -133,6 +137,10 @@ def test_recording_shares_attempt_identity_and_failed_usage(
     assert row.workflow == "magoo.review.reviewer"
     assert row.outcome == "failed"
     assert row.usage is not None and row.usage.input_tokens == 0
+    assert row.usage.details is None
+    [enriched] = api.query_usage_attempts(include_details=True).attempts
+    assert enriched.usage is not None and enriched.usage.details is not None
+    assert enriched.usage.details.requested_model == "composer-2.5"
 
 
 def test_review_usage_seals_original_and_prices_fields_independently(repo, magoo_home):
