@@ -19,12 +19,18 @@ from magoo.ask import Turn
 from magoo.recipes.form import company_choices, lens_choices
 from magoo.report.markdown import render_markdown
 from magoo.report.walk import ReviewEvent
-from magoo.ui.review_requests import pending_review_requests
+from magoo.ui.review_requests import ReviewInbox
 from magoo.ui.workspace import Workspace
 
 
 class _Input(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class _Tags(_Input):
+    login: str = Field(min_length=1, max_length=256)
+    url: str = Field(min_length=1, max_length=1024)
+    tags: list[str] = Field(max_length=12)
 
 
 class _ChatRequest(_Input):
@@ -143,6 +149,8 @@ class _Resume(_Input):
 
 _ASSETS = {
     "/": ("magoo.ui", "index.html", "text/html"),
+    "/lists.js": ("magoo.ui", "lists.js", "text/javascript"),
+    "/lists.css": ("magoo.ui", "lists.css", "text/css"),
     "/ask.css": ("magoo.ui", "ask.css", "text/css"),
     "/ask.js": ("magoo.ui", "ask.js", "text/javascript"),
     "/workspace.css": ("magoo.ui", "workspace.css", "text/css"),
@@ -164,6 +172,7 @@ class ReviewServer(ThreadingHTTPServer):
 
     def __init__(self, root: Path, port: int = 0) -> None:
         self.workspace = Workspace(root)
+        self.inbox = ReviewInbox()
         self.token = secrets.token_urlsafe(32)
         self.report_lock = Lock()
         self.report_tickets: dict[str, tuple[float, int, bool]] = {}
@@ -295,7 +304,7 @@ class _Handler(BaseHTTPRequestHandler):
             elif path == "/api/status":
                 self._json({"tabs": workspace.review_tabs(), "runs": workspace.runs()})
             elif path == "/api/review-requests":
-                self._json(pending_review_requests())
+                self._json(self.server.inbox.load())
             elif path == "/api/recipes":
                 self._json(workspace.recipe_catalog())
             elif path == "/api/recipe":
@@ -341,13 +350,16 @@ class _Handler(BaseHTTPRequestHandler):
         workspace = self.server.workspace
         try:
             body = self._body()
-            if self.path == "/api/ask":
+            if self.path == "/api/review-tags":
+                tags = _Tags.model_validate_json(body)
+                self._json({"tags": self.server.inbox.save(**tags.model_dump())})
+            elif self.path == "/api/ask":
                 try:
                     chat = _Ask.model_validate_json(body)
                     reply = workspace.ask(chat.request_id, chat.turn)
                 except ValidationError as exc:
                     raise ValueError(exc.errors(include_input=False)[0]["msg"]) from None
-                self._json(reply.model_dump())
+                self._json({**reply.model_dump(), "html": render_markdown(reply.answer)})
             elif self.path == "/api/ask-stop":
                 workspace.stop_answer(_ChatRequest.model_validate_json(body).request_id)
                 self._json({"stopping": True})

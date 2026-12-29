@@ -179,46 +179,6 @@ a { color: var(--accent); text-underline-offset: .2em; }
 #rail-status, #rail-recipe { font-size: .9rem; }
 .rail-moved { color: var(--warning); font-size: .85rem; }
 #review { max-width: 48rem; }
-#review-requests { gap: .7rem; }
-#review-requests-warning { color: var(--warning); }
-#review-requests-list:empty { display: none; }
-.request-repo + .request-repo {
-  border-top: 1px solid var(--border);
-  margin-top: .9rem;
-  padding-top: .75rem;
-}
-.request-repo h3 { font-size: .9rem; font-family: var(--mono); }
-.request-repo h4 {
-  margin: .6rem 0 .2rem;
-  color: var(--muted);
-  font-size: .8rem;
-}
-.request-group { display: grid; gap: .25rem; margin: 0; padding: 0; list-style: none; }
-.request-group li {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: .6rem;
-  padding: .45rem .6rem;
-  border-radius: 8px;
-  background: var(--subtle);
-}
-.request-detail { min-width: 0; }
-.request-detail a { font-size: .87rem; font-weight: 650; overflow-wrap: anywhere; }
-.request-detail p { font-size: .76rem; }
-.request-group button { flex: none; }
-@media (min-width: 1250px) {
-  #review:has(#review-requests:not([hidden])) {
-    display: grid;
-    grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
-    align-items: start;
-    gap: 1rem;
-    max-width: 75rem;
-  }
-  #review:has(#review-requests:not([hidden])) .launch-fields {
-    grid-template-columns: minmax(0, 2fr) minmax(12rem, 1fr);
-  }
-}
 nav button[aria-current] {
   color: var(--accent);
   background: var(--surface);
@@ -342,15 +302,15 @@ button:disabled { cursor: default; opacity: .58; }
 button.primary { background: var(--primary); border-color: var(--primary); color: var(--primary-ink); }
 button.primary:hover:not(:disabled) { background: var(--primary-hover); }
 
-.actions, .section-heading, .run-row, .draft-heading {
+.actions, .section-heading, .draft-heading {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: .55rem;
 }
-.section-heading, .run-row, .draft-heading { justify-content: space-between; }
+.section-heading, .draft-heading { justify-content: space-between; }
 .panel-actions { padding-top: .85rem; border-top: 1px solid var(--border); }
-.run-row + .run-row { border-top: 1px solid var(--border); padding-top: .8rem; }
+
 .muted { color: var(--muted); font-size: .85rem; }
 
 .run-line {

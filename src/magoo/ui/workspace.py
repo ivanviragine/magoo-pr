@@ -428,6 +428,7 @@ class Workspace:
                         "target": state.get("target", ""),
                         "recipe": state.get("recipe", ""),
                         "status": state.get("status", "unknown"),
+                        "started": state.get("started"),
                         "ended": state.get("ended"),
                         "resume_command": state.get("resume_command"),
                         "resumable": self._resume_plan(run, state) is not None,

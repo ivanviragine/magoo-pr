@@ -10,11 +10,13 @@
   <link rel="stylesheet" href="/execution.css">
   <link rel="stylesheet" href="/markdown.css">
   <link rel="stylesheet" href="/ask.css">
+  <link rel="stylesheet" href="/lists.css">
   <script src="/report.js" defer></script>
   <script src="/execution.js" defer></script>
   <script src="/workspace.js" defer></script>
   <script src="/recipes.js" defer></script>
   <script src="/ask.js" defer></script>
+  <script src="/lists.js" defer></script>
 </head>
 <body>
   <div class="app">
@@ -114,14 +116,15 @@
               </div>
             </form>
           </div>
-          <section id="review-requests" class="panel" aria-labelledby="review-requests-title">
+          <section id="review-requests" class="browse" aria-labelledby="review-requests-title">
             <div class="section-heading">
               <h2 id="review-requests-title">Review requests</h2>
               <button id="refresh-review-requests" type="button">Refresh</button>
             </div>
+            <div id="request-tools" hidden></div>
             <p id="review-requests-status" class="muted" role="status"></p>
             <p id="review-requests-warning" class="muted" role="status" hidden></p>
-            <div id="review-requests-list"></div>
+            <div id="review-requests-list" class="browse-results"></div>
           </section>
         </section>
         <section id="report" hidden>
@@ -179,9 +182,11 @@
         </section>
       </div>
     </div>
-    <section id="runs" hidden>
+    <section id="runs" class="browse" hidden>
       <h1>Recent runs</h1>
-      <div id="run-list" class="panel"></div>
+      <div id="run-tools"></div>
+      <p id="run-count" class="muted" role="status"></p>
+      <div id="run-list" class="browse-results"></div>
     </section>
     <section id="recipes" hidden>
       <div id="recipe-library">
@@ -460,8 +465,10 @@
       <img src="/magoo-logo.png" width="30" height="30" alt="">
       <h2 id="ask-title">Ask Magoo</h2>
       <button id="ask-new" type="button">New chat</button>
+      <button id="ask-expand" type="button" aria-label="Expand chat" title="Expand chat">⤢</button>
       <button id="ask-close" type="button" aria-label="Close Ask Magoo">×</button>
     </header>
+    <div id="ask-resize" tabindex="0" role="separator" aria-orientation="vertical" aria-label="Resize chat" aria-controls="ask-panel"></div>
     <div id="ask-scroll">
       <fieldset id="ask-settings">
         <div id="ask-options">
@@ -488,6 +495,7 @@
           </label>
           <input id="ask-pr" aria-label="PR number or URL" placeholder="PR number or URL" maxlength="512">
         </div>
+        <label class="check" id="ask-github-option"><input id="ask-github" type="checkbox" checked> Include live GitHub discussion</label>
         <p class="hint" id="ask-privacy"></p>
         <div id="ask-suggestions"></div>
       </fieldset>
@@ -502,6 +510,22 @@
         <span class="hint">Enter to send · Shift+Enter for a new line</span>
         <button id="ask-stop" type="button" hidden>Stop</button>
         <button id="ask-send" class="primary" type="submit">Send</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="request-tag-dialog" aria-labelledby="request-tag-title">
+    <h2 id="request-tag-title">Personal tags</h2>
+    <p class="muted" id="tag-target"></p>
+    <form id="tag-form">
+      <label>Tags, separated by commas
+        <input id="tag-input" autocomplete="off" placeholder="Urgent, Follow up">
+      </label>
+      <p class="hint">Saved locally for your GitHub account. Use up to 12 tags of 32 characters each.</p>
+      <div id="tag-suggestions" class="actions"></div>
+      <p id="tag-error" role="alert"></p>
+      <div class="actions">
+        <button id="tag-cancel" type="button">Cancel</button>
+        <button class="primary" id="tag-save" type="submit">Save tags</button>
       </div>
     </form>
   </dialog>

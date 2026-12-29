@@ -744,88 +744,6 @@ async function useRequestedPR(url) {
   launch.elements.target.focus();
 }
 
-function renderReviewRequestGroup(label, requests) {
-  const group = document.createDocumentFragment();
-  const heading = document.createElement("h4");
-  heading.textContent = label;
-  const list = document.createElement("ul");
-  list.className = "request-group";
-  for (const request of requests) {
-    const row = document.createElement("li");
-    const detail = document.createElement("div");
-    detail.className = "request-detail";
-    const link = document.createElement("a");
-    link.textContent = `#${request.number} ${request.title}`;
-    link.href = request.url;
-    link.target = "_blank";
-    link.rel = "noopener noreferrer";
-    detail.append(link);
-    if (request.teams.length) {
-      const teams = document.createElement("p");
-      teams.className = "muted";
-      teams.textContent = request.teams.map(team => "@" + team).join(", ");
-      detail.append(teams);
-    }
-    const use = makeButton("Use PR", () => useRequestedPR(request.url));
-    use.setAttribute("aria-label", `Use PR #${request.number} from ${request.repository}`);
-    const light = makeButton("Skill review", () => askMagoo.open({pr: request.url}));
-    light.setAttribute("aria-label", `Skill review #${request.number} from ${request.repository}`);
-    row.append(detail, part("div", "actions", use, light));
-    list.append(row);
-  }
-  group.append(heading, list);
-  return group;
-}
-
-function renderReviewRequests(requests) {
-  const repos = new Map();
-  for (const request of requests) {
-    if (!repos.has(request.repository)) repos.set(request.repository, []);
-    repos.get(request.repository).push(request);
-  }
-  const groups = document.createDocumentFragment();
-  for (const [repository, rows] of repos) {
-    const section = document.createElement("section");
-    section.className = "request-repo";
-    const name = document.createElement("h3");
-    name.textContent = repository;
-    section.append(name);
-    const direct = rows.filter(row => row.direct);
-    const teams = rows.filter(row => !row.direct);
-    if (direct.length) section.append(renderReviewRequestGroup("Requested directly", direct));
-    if (teams.length) section.append(renderReviewRequestGroup("Requested via teams", teams));
-    groups.append(section);
-  }
-  $("review-requests-list").replaceChildren(groups);
-}
-
-async function loadReviewRequests() {
-  const refresh = $("refresh-review-requests");
-  const status = $("review-requests-status");
-  const warning = $("review-requests-warning");
-  if (refresh.disabled) return;
-  refresh.disabled = true;
-  status.textContent = "Loading GitHub review requests…";
-  warning.hidden = true;
-  try {
-    const {login, requests, warnings} = await api("review-requests");
-    renderReviewRequests(requests);
-    const count = requests.length;
-    status.textContent = count
-      ? `${count} open ${count === 1 ? "PR" : "PRs"} for @${login}`
-      : `No open review requests found for @${login}.`;
-    warning.textContent = warnings.join(" ");
-    warning.hidden = !warnings.length;
-  } catch (error) {
-    renderReviewRequests([]);
-    status.textContent = error.message;
-  } finally {
-    refresh.disabled = false;
-  }
-}
-
-$("refresh-review-requests").addEventListener("click", loadReviewRequests);
-
 async function tabAction(action, body = {}) {
   const id = activeTab;
   const state = tabStates.get(id);
@@ -1000,35 +918,16 @@ function runActions(run, resume = () => resumeRun(run.id)) {
 
 function showRuns(runs) {
   latestRuns = runs;
+  for (const {job} of tabStates.values()) {
+    if (!job.run || job.status !== "running") continue;
+    const run = runs.find(item => item.id === job.run);
+    if (run) run.phase = activeExecutionPhase(job.execution);
+  }
   const key = JSON.stringify(runs);
   if (key === runKey) return;
   runKey = key;
   if (window.askMagoo) askMagoo.refresh();
-  const container = $("run-list");
-  container.replaceChildren();
-  if (!runs.length) container.textContent = "No saved runs for this repository.";
-  for (const run of runs) {
-    const row = document.createElement("div");
-    row.className = "run-row";
-    const info = document.createElement("div");
-    const heading = document.createElement("strong");
-    heading.textContent = `Run ${run.id} · ${run.target || "Target unavailable"}`;
-    const detail = document.createElement("p");
-    detail.className = "muted";
-    const stateLabel = run.gate_heading || (run.status === "done" ? "Complete" : (statuses[run.status] || run.status));
-    detail.textContent = [run.recipe, stateLabel, deliveryText(run.delivery)].filter(Boolean).join(" · ");
-    if (run.resume_command && !run.resumable) {
-      const command = document.createElement("code");
-      command.textContent = run.resume_command;
-      detail.append(" · Resume with ", command);
-    }
-    info.append(heading, detail);
-    const actions = document.createElement("div");
-    actions.className = "actions";
-    actions.append(...runActions(run), makeButton("Ask Magoo", () => askMagoo.open({run: run.id})));
-    row.append(info, actions);
-    container.append(row);
-  }
+  runBrowser.update(runs);
 }
 
 let polling = false;
@@ -1973,4 +1872,4 @@ async function connect() {
   }
 }
 
-connect();
+window.addEventListener("DOMContentLoaded", connect);
