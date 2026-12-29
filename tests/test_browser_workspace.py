@@ -182,6 +182,28 @@ def test_review_requests_match_current_viewer_and_their_teams(
             "isDraft": True,
             "reviewDecision": "REVIEW_REQUIRED",
             "labels": {"nodes": [{"name": "bugs"}]},
+            "comments": {
+                "pageInfo": {"hasPreviousPage": False},
+                "nodes": [
+                    {
+                        "viewerDidAuthor": repository == "Acme/demo",
+                        "createdAt": "2026-08-01T03:00:00Z",
+                        "url": f"https://github.example.com/{repository}/pull/{number}#issuecomment-12",
+                    }
+                ],
+            },
+            "reviews": {
+                "pageInfo": {"hasPreviousPage": False},
+                "nodes": [
+                    {"viewerDidAuthor": True, "state": "PENDING", "submittedAt": None},
+                    {
+                        "viewerDidAuthor": number == 34,
+                        "state": "APPROVED",
+                        "submittedAt": "2026-09-02T00:00:00Z",
+                        "url": f"https://github.example.com/{repository}/pull/{number}#pullrequestreview-14",
+                    },
+                ],
+            },
             "state": "OPEN",
             "reviewRequests": {
                 "pageInfo": {"hasNextPage": False},
@@ -242,6 +264,11 @@ def test_review_requests_match_current_viewer_and_their_teams(
     assert bool(payload["warnings"]) == (not team_access)
     row = payload["requests"][0]
     assert row["author"] == "writer" and row["draft"]
+    assert row["prior_activity"]["action"] == "commented"
+    assert row["prior_activity"]["url"] == row["url"] + "#issuecomment-12"
+    assert payload["requests"][-1]["prior_activity"] is None
+    if team_access:
+        assert payload["requests"][1]["prior_activity"]["action"] == "reviewed"
     assert row["created"].startswith("2026-09-01") and row["updated"].startswith("2026-09-02")
     assert row["decision"] == "REVIEW_REQUIRED" and row["labels"] == ["bugs"]
     edit = {"login": payload["login"], "url": row["url"], "tags": [" Follow  up ", "follow UP"]}

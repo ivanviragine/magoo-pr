@@ -567,6 +567,13 @@ def test_request_filters_and_personal_tags(page: Page, monkeypatch: pytest.Monke
                 "repository": repository,
                 "number": number,
                 "direct": number != 121,
+                "prior_activity": {
+                    "action": "commented",
+                    "at": "2026-11-25T04:00:00Z",
+                    "url": "https://github.com/acme/demo/pull/120#issuecomment-123",
+                }
+                if number == 120
+                else None,
                 "teams": ["acme/platform"] if number != 122 else [],
                 "author": "sara",
                 "labels": ["bug", "backend"] if number == 120 else [],
@@ -594,6 +601,12 @@ def test_request_filters_and_personal_tags(page: Page, monkeypatch: pytest.Monke
     rows = page.locator(".request-group li")
     expect(rows).to_have_count(3)
     expect(page.locator(".request-group")).to_have_count(2)
+    tools.get_by_role("button", name="Follow-ups").click()
+    expect(rows).to_have_count(1)
+    expect(rows).to_contain_text("Possible follow-up")
+    expect(rows.get_by_text("You commented", exact=False)).to_have_attribute(
+        "href", "https://github.com/acme/demo/pull/120#issuecomment-123"
+    )
     tools.get_by_role("button", name="For me").click()
     expect(rows).to_have_count(2)
     tools.get_by_role("button", name="My teams").click()

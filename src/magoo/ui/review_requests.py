@@ -33,6 +33,14 @@ query($endCursor: String) {
         createdAt
         updatedAt
         author { login }
+        comments(last: 100) {
+          pageInfo { hasPreviousPage }
+          nodes { viewerDidAuthor createdAt url }
+        }
+        reviews(last: 100) {
+          pageInfo { hasPreviousPage }
+          nodes { viewerDidAuthor submittedAt url state }
+        }
         labels(first: 50) {
           pageInfo { hasNextPage }
           nodes { name }
@@ -68,6 +76,7 @@ class ReviewRequest(TypedDict):
     updated: str
     labels: list[str]
     tags: list[str]
+    prior_activity: dict[str, str] | None
 
 
 def _api_pages(host: str, endpoint: str, *args: str) -> list[Any]:
@@ -101,6 +110,29 @@ def _team_handle(team: dict[str, Any]) -> str:
     return f"{team['organization']['login']}/{team['slug']}".casefold()
 
 
+def _prior_activity(node: dict[str, Any], url: str) -> dict[str, str] | None:
+    """Link to the viewer's latest published comment or review, including inline reviews."""
+    activity = []
+    for name, timestamp in (("comments", "createdAt"), ("reviews", "submittedAt")):
+        for entry in (node.get(name) or {}).get("nodes") or []:
+            if not entry or not entry["viewerDidAuthor"] or not entry.get(timestamp):
+                continue
+            if entry.get("state") == "PENDING":
+                continue
+            action = (
+                "commented" if name == "comments" or entry["state"] == "COMMENTED" else "reviewed"
+            )
+            link = entry["url"]
+            activity.append(
+                {
+                    "action": action,
+                    "at": entry[timestamp],
+                    "url": link if link.startswith(url + "#") else url,
+                }
+            )
+    return max(activity, key=lambda item: item["at"], default=None)
+
+
 def pending_review_requests() -> dict[str, Any]:
     """Find open requests and match team reviewers against the viewer's memberships."""
     host = os.environ.get("GH_HOST") or "github.com"
@@ -114,6 +146,7 @@ def pending_review_requests() -> dict[str, Any]:
     candidates: dict[str, ReviewRequest] = {}
     incomplete_reviewers = False
     incomplete_labels = False
+    incomplete_activity = False
     for search in searches:
         for node in search["nodes"] or []:
             if not node or node.get("state") != "OPEN":
@@ -133,7 +166,12 @@ def pending_review_requests() -> dict[str, Any]:
             ]
             labels = node.get("labels") or {}
             incomplete_labels |= bool(labels.get("pageInfo", {}).get("hasNextPage"))
+            incomplete_activity |= any(
+                not node.get(key) or node[key]["pageInfo"]["hasPreviousPage"]
+                for key in ("comments", "reviews")
+            )
             candidates[url] = {
+                "prior_activity": _prior_activity(node, url),
                 "author": (node.get("author") or {}).get("login") or "",
                 "draft": bool(node.get("isDraft")),
                 "decision": node.get("reviewDecision") or "",
@@ -149,6 +187,11 @@ def pending_review_requests() -> dict[str, Any]:
                 "teams": sorted({_team_handle(r) for r in reviewers if "slug" in r}),
             }
 
+    if incomplete_activity:
+        warnings.append(
+            "Some prior activity may be missing. Follow-ups check up to the latest 100 "
+            "conversation comments and 100 reviews per PR."
+        )
     if incomplete_labels:
         warnings.append("Only the first 50 labels are available for some PRs.")
     if incomplete_reviewers:

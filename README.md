@@ -131,7 +131,11 @@ magoo ui
 
 **Review requests** lists open PRs across repositories for your signed-in
 GitHub CLI account. Switch between **All**, **For me** and **My teams**.
-A PR requested both ways appears once with both badges. Search by title,
+A PR requested both ways appears once with both badges. **Follow-ups**
+shows requests where you already commented or submitted a review. The
+**Possible follow-up** indicator links to your latest activity among the
+last 100 conversation comments and 100 reviews, including inline reviews.
+It does not imply that the author has pushed changes since your review. Search by title,
 number or author, filter by repository, team, state, label or update date,
 and sort within repositories or across the whole list. **+ Tag** saves
 personal tags locally under `MAGOO_HOME/review-tags` for your account and

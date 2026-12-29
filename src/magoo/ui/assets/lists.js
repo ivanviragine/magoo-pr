@@ -154,9 +154,19 @@ function requestRow(row, grouped) {
   for (const button of [use, light]) {
     button.setAttribute("aria-label", button.textContent + " #" + row.number + " from " + row.repository);
   }
+  const summary = part("div", "list-summary", link, meta);
+  if (row.prior_activity) {
+    const {action, url, at} = row.prior_activity;
+    const date = new Date(at).toLocaleDateString(undefined, {month:"short", day:"numeric", year:"numeric"});
+    const prior = part("a", "prior-activity", "You " + action + " on " + date + " ↗");
+    prior.href = url;
+    prior.target = "_blank";
+    prior.rel = "noopener noreferrer";
+    summary.append(part("div", "list-meta", listTag("Possible follow-up", "warn"), prior));
+  }
   const tone = row.draft ? "" : ({APPROVED:"good", CHANGES_REQUESTED:"warn", REVIEW_REQUIRED:"accent"}[row.decision] || "good");
   return part("li", "request-cols list-row",
-    part("div", "list-summary", link, meta), statusTag(prState(row), tone),
+    summary, statusTag(prState(row), tone),
     listDate("Opened", row.created), listDate("Updated", row.updated),
     part("div", "list-actions", use, light));
 }
@@ -191,7 +201,8 @@ function requestResults(rows, selections) {
 const requestBrowser = createBrowser({
   tools:"request-tools", count:"review-requests-status", list:"review-requests-list", noun:"review requests",
   placeholder:"Title, #PR, author, team, tag or repository",
-  scopes:[["All", () => true], ["For me", r => r.direct], ["My teams", r => r.teams.length]],
+  scopes:[["All", () => true], ["For me", r => r.direct], ["My teams", r => r.teams.length],
+    ["Follow-ups", r => r.prior_activity]],
   facets:[
     ["Repository", rows => choicesFor("All repositories", rows.map(r => r.repository)), (r,v) => r.repository === v],
     ["Team", rows => choicesFor("All teams", rows.flatMap(r => r.teams), "@"), (r,v) => r.teams.includes(v)],
