@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.28.0](https://github.com/ivanviragine/magoo-pr/compare/v0.27.0...v0.28.0) (2026-12-29)
+
+
+### Features
+
+* add Ask Magoo chat for saved runs and lightweight skill reviews ([#123](https://github.com/ivanviragine/magoo-pr/issues/123)) ([f27b493](https://github.com/ivanviragine/magoo-pr/commit/f27b4937d05742b17480997d8d80713ba295f581))
+
 ## [0.27.0](https://github.com/ivanviragine/magoo-pr/compare/v0.26.0...v0.27.0) (2026-12-29)
 
 
