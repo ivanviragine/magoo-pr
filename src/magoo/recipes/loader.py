@@ -446,6 +446,7 @@ def resolve_run_config(
     repo_root: Path,
     trusted_source: TrustedSource | None = None,
     recipe_ref: str | None = None,
+    loaded_recipe: LoadedRecipe | None = None,
     expected_recipe_revision: str | None = None,
     overrides: dict[str, Any] | None = None,
     auto_context: bool = True,
@@ -488,10 +489,13 @@ def resolve_run_config(
         raise ConfigError("recipe in trusted project config must be a non-empty string.")
     user_recipe = user_cfg.get("recipe")
     chosen_ref = str(recipe_ref or project_recipe or user_recipe or DEFAULT_RECIPE)
-    project_selected = not recipe_ref and project_recipe is not None
+    project_selected = loaded_recipe is None and not recipe_ref and project_recipe is not None
 
+    loaded: LoadedRecipe | None
     try:
-        if project_selected and tree is not None and is_recipe_path(chosen_ref):
+        if loaded_recipe is not None:
+            loaded = loaded_recipe
+        elif project_selected and tree is not None and is_recipe_path(chosen_ref):
             loaded = _load_trusted_recipe(tree, chosen_ref)
             if loaded is None:
                 raise RecipeError(f"Recipe file not found at {tree.short_revision}: {chosen_ref}")

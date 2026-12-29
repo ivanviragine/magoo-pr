@@ -34,9 +34,9 @@ from magoo.method.lenses import LENSES
 from magoo.recipes import loader, starter_defaults
 from magoo.report import walk
 from magoo.review_events import ConversationEvent, EventType
-from magoo.targets import branch
+from magoo.targets import branch, pr
 from magoo.targets.base import PullRequestIdentity
-from magoo.ui import workspace
+from magoo.ui import review_requests, workspace
 from magoo.ui.execution import estimate
 from magoo.ui.server import ReviewServer
 
@@ -156,6 +156,75 @@ def _wait_for_worker(server: ReviewServer, tab: int = 1) -> None:
     assert not worker.is_alive()
 
 
+@pytest.mark.parametrize("team_access", [True, False])
+def test_review_requests_match_current_viewer_and_their_teams(
+    server: ReviewServer, monkeypatch: pytest.MonkeyPatch, team_access: bool
+) -> None:
+    def pull(repository: str, number: int, *reviewers: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "repository": {"nameWithOwner": repository},
+            "number": number,
+            "title": f"PR {number}",
+            "state": "OPEN",
+            "reviewRequests": {
+                "pageInfo": {"hasNextPage": False},
+                "nodes": [{"requestedReviewer": reviewer} for reviewer in reviewers],
+            },
+        }
+
+    def page(*nodes: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "data": {"viewer": {"login": "Reviewer"}, "search": {"issueCount": 5, "nodes": nodes}}
+        }
+
+    def team(slug: str) -> dict[str, Any]:
+        return {"slug": slug, "organization": {"login": "Acme"}}
+
+    calls = []
+
+    def api_pages(host: str, endpoint: str, *args: str) -> list[Any]:
+        calls.append(endpoint)
+        assert host == "github.example.com"
+        if endpoint == "graphql":
+            assert "review-requested:@me" in args[1]
+            return [
+                page(
+                    pull("Acme/demo", 12, {"login": "reviewer"}, team("platform")),
+                    pull("Acme/demo", 34, team("data")),
+                ),
+                page(
+                    pull("Acme/other", 12, {"login": "REVIEWER"}),
+                    pull("Acme/other", 56, team("unrelated")),
+                    {**pull("Acme/demo", 78, {"login": "Reviewer"}), "state": "CLOSED"},
+                ),
+            ]
+        if not team_access:
+            raise pr.GhError("Team memberships are unavailable")
+        return [[team("platform")], [team("data")]]
+
+    monkeypatch.setenv("GH_HOST", "github.example.com")
+    monkeypatch.setattr(review_requests, "_api_pages", api_pages)
+    assert _request(server, "/api/review-requests", token=False)[0] == 401
+    assert calls == []
+
+    status, payload = _request(server, "/api/review-requests")
+    assert status == 200
+    assert calls == ["graphql", "user/teams"]
+    assert payload["login"] == "Reviewer"
+    expected = [("Acme/demo", 12, True, []), ("Acme/other", 12, True, [])]
+    if team_access:
+        expected[:1] = [
+            ("Acme/demo", 12, True, ["acme/platform"]),
+            ("Acme/demo", 34, False, ["acme/data"]),
+        ]
+    assert [
+        (row["repository"], row["number"], row["direct"], row["teams"])
+        for row in payload["requests"]
+    ] == expected
+    assert payload["requests"][0]["url"] == "https://github.example.com/Acme/demo/pull/12"
+    assert bool(payload["warnings"]) == (not team_access)
+
+
 def test_recipe_library_and_repair_preserve_draft_revision(
     server: ReviewServer, repo_with_branch: Path
 ) -> None:
@@ -239,6 +308,36 @@ def test_save_and_check_previews_only_the_reviewed_yaml(
     assert tab.prepared is None
     assert "changed since saving" in tab.job["message"]
     assert not store.run_ids(repo_with_branch)
+
+
+def test_recipe_check_uses_unsaved_yaml_without_opening_a_review(
+    server: ReviewServer, repo_with_branch: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    resolve = workspace.pr.resolve
+    targets = []
+
+    def track_target(root: Path, ref: str) -> Any:
+        targets.append(ref)
+        return resolve(root, ref)
+
+    monkeypatch.setattr(workspace.pr, "resolve", track_target)
+    recipe = {
+        "name": "unsaved",
+        "text": "name: unsaved\nreviewers: [{id: draft-reviewer, lenses: [tests]}]\n",
+    }
+    assert _request(server, "/api/recipe-check", recipe) == (200, {"status": "valid"})
+    bad = {**recipe, "text": recipe["text"].replace("[tests]", "[missing-lens]")}
+    status, failure = _request(server, "/api/recipe-check", bad)
+    assert status == 400 and "Unknown lens(es): missing-lens" in failure["error"]
+    assert targets == []
+
+    status, result = _request(server, "/api/recipe-check", {**recipe, "target": "123"})
+    assert status == 200 and result["status"] == "ready"
+    assert "draft-reviewer [reviewer]" in result["plan"]
+    assert targets == ["123"]
+    assert server.workspace.review_tabs() == [{"tab": 1, "status": "idle"}]
+    assert not store.run_ids(repo_with_branch)
+    assert not (repo_with_branch / ".magoo/recipes/unsaved.yml").exists()
 
 
 def test_browser_preview_can_change_a_saved_backend(server: ReviewServer, magoo_home: Path) -> None:
@@ -334,6 +433,9 @@ def test_browser_recipe_review_and_exact_post_workflow(
     assert job["brief"]["estimate"]["usd"] is None
     assert any(seat["stage"] == "reviewer" for seat in job["brief"]["seats"])
     assert any(line.startswith("Companies on route:") for line in job["brief"]["access"])
+    planned = job["execution"]
+    assert planned["seconds"] is None
+    assert {step["state"] for step in planned["steps"]} == {"waiting"}
     assert server.workspace.runs() == []
     assert _request(server, "/api/start", {"tab": 1, "preview": "outdated"})[0] == 400
     assert _request(server, "/api/start", {"tab": 1, "preview": job["preview"]})[0] == 202
@@ -344,6 +446,9 @@ def test_browser_recipe_review_and_exact_post_workflow(
     assert job["exit_code"] == 1
     steps = job["execution"]["steps"]
     assert len(steps) == 7
+    assert [(step["phase"], step["id"]) for step in steps] == [
+        (step["phase"], step["id"]) for step in planned["steps"]
+    ]
     assert {s["state"] for s in steps} == {"passed"}
 
     ticket = _request(server, "/api/open-report", {"run": job["run"]})[1]["url"]

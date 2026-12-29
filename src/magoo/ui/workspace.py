@@ -21,7 +21,7 @@ from magoo.engine.runner import SeatUpdate
 from magoo.findings.evidence import FindingError, load_completed_outcome
 from magoo.recipes import form as recipe_form
 from magoo.recipes import loader
-from magoo.recipes.models import ResolvedRunConfig
+from magoo.recipes.models import LoadedRecipe, ResolvedRunConfig
 from magoo.report import post, summary, walk
 from magoo.report.browser import pr_url, render_html, review_gate_heading
 from magoo.report.markdown import render_markdown
@@ -158,6 +158,7 @@ def _plan_brief(plan: Plan) -> dict[str, Any]:
         ],
         "files": plan.target.files_changed,
         "label": plan.target.label,
+        "refusals": plan.refusals,
     }
 
 
@@ -290,6 +291,44 @@ class Workspace:
             "diff": list(lines),
             "revision": store.sha256(text.encode()),
             "legacy": recipe.combine_challenge_and_classify,
+        }
+
+    def check_recipe(self, name: str, text: str, target: str, reference: str) -> dict[str, Any]:
+        """Check the editor snapshot without creating a draft or review tab."""
+        name = name.strip() or "custom"
+        recipe = loader.parse_recipe(text, name=name)
+        if not target:
+            records, errors = project_lenses.read_project_lenses(
+                self.root, trusted_tree=loader.trusted_tree_for_head(self.root), include_drafts=True
+            )
+            if errors:
+                raise ValueError("Project lenses are invalid: " + " ".join(errors))
+            project_lenses.assigned_library_lenses(recipe, tuple(record.lens for record in records))
+            return {"status": "valid"}
+
+        if reference and not self._recipes_include(reference):
+            raise ValueError("Reopen the recipe from the library before checking it.")
+        recipe_ref = self._recipe_ref(reference) if reference else None
+        edited = None
+        if recipe_ref is None:
+            edited = LoadedRecipe(
+                name=name, source="recipe editor", path=None, text=text, recipe=recipe
+            )
+        pr_target = pr.resolve(self.root, pr.normalize_pr_reference(target))
+        config = self._pr_config(
+            pr_target,
+            recipe_ref=recipe_ref,
+            loaded_recipe=edited,
+            expected_recipe_revision=store.sha256(text.encode()) if reference else None,
+        )
+        if pr_target.is_empty():
+            return {"status": "empty", "label": pr_target.label}
+        plan, _ = build_plan(repo_root=self.root, target=pr_target, config=config)
+        return {
+            "status": "refused" if plan.refusals else "ready",
+            "label": plan.target.label,
+            "refusals": plan.refusals,
+            "plan": render_plan(plan),
         }
 
     def _draft_path(self, filename: str) -> Path:
@@ -558,7 +597,6 @@ class Workspace:
         if effort and (not capability or effort not in capability["efforts"]):
             raise ValueError("The selected tool does not support that effort.")
         overrides = {k: v for k, v in {"tool": tool, "model": model, "effort": effort}.items() if v}
-        overrides["post"] = "draft"
         with self.lock:
             review = self._tab(tab)
             if review.job["status"] in _BUSY:
@@ -589,6 +627,27 @@ class Workspace:
         tab.worker = Thread(target=task, daemon=False)
         tab.worker.start()
 
+    def _pr_config(
+        self,
+        target: ReviewTarget,
+        *,
+        recipe_ref: str | None = None,
+        overrides: dict[str, Any] | None = None,
+        expected_recipe_revision: str | None = None,
+        loaded_recipe: LoadedRecipe | None = None,
+    ) -> ResolvedRunConfig:
+        return loader.resolve_run_config(
+            repo_root=self.root,
+            trusted_source=target.trusted_source,
+            cross_repository=target.cross_repository,
+            include_launch_snapshot=True,
+            recipe_ref=recipe_ref,
+            loaded_recipe=loaded_recipe,
+            expected_recipe_revision=expected_recipe_revision,
+            overrides={**(overrides or {}), "post": "draft"},
+            lens_drafts=True,
+        )
+
     def _preflight(
         self,
         tab: ReviewTab,
@@ -604,15 +663,11 @@ class Workspace:
             message = ""
             if prior_identity is not None:
                 message = _follow_up_message(prior, prior_identity, target.pull_request)
-            config = loader.resolve_run_config(
-                repo_root=self.root,
-                trusted_source=target.trusted_source,
-                cross_repository=target.cross_repository,
-                include_launch_snapshot=True,
+            config = self._pr_config(
+                target,
                 recipe_ref=recipe or None,
                 expected_recipe_revision=expected_recipe_revision,
                 overrides=overrides,
-                lens_drafts=True,
             )
             # Like the CLI, a follow-up can still check earlier findings when the diff is empty.
             if target.is_empty() and prior is None:
@@ -628,6 +683,7 @@ class Workspace:
             if not plan.refusals:
                 brief["estimate"] = estimate(self.root, plan)
             with self.lock:
+                tab.execution = Execution(plan)
                 if plan.refusals:
                     tab.job.update(status="refused", plan=render_plan(plan), brief=brief)
                 else:
@@ -705,12 +761,13 @@ class Workspace:
         with self.lock:
             tab = self._tab(tab_id)
             prepared = tab.prepared
-            if prepared is None or tab.job.get("preview") != preview:
+            execution = tab.execution
+            if prepared is None or execution is None or tab.job.get("preview") != preview:
                 raise ValueError("Preview the review plan in this tab before starting.")
             tab.prepared = None
             tab.cancel = Event()
             tab.job.update(status="starting", progress="Preparing the reviewed snapshot")
-            tab.execution = Execution(prepared.plan)
+            execution.start()
             self._spawn(tab, lambda: self._review(tab, prepared))
             return tab.snapshot()
 
@@ -773,6 +830,7 @@ class Workspace:
                 "progress": f"Resuming run {run_id} from its completed stages",
             }
             tab.execution = Execution(saved_plan)
+            tab.execution.start()
             self._spawn(tab, lambda: self._execute(tab, run, resume=True))
             return tab.snapshot()
 

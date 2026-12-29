@@ -38,6 +38,7 @@
           <p id="rail-moved" class="rail-moved" hidden></p>
         </div>
         <div id="rail-actions" class="actions">
+          <button id="start" class="primary" type="button" disabled hidden>Start review</button>
           <button id="stop" type="button" hidden>Stop review</button>
           <button id="report-post" class="primary" type="button" hidden>Post to GitHub</button>
           <button id="report-resume" class="primary" type="button" hidden>Resume review</button>
@@ -46,27 +47,33 @@
           <button id="report-popout" type="button" hidden>Open in new tab</button>
         </div>
       </div>
+      <div id="plan-outcome" class="check-result" role="status" hidden>
+        <strong data-check-title></strong>
+        <ul data-check-reasons hidden></ul>
+        <p data-check-hint hidden></p>
+      </div>
       <div id="rail-sections" role="tablist" aria-label="Report sections" hidden></div>
       <div class="work">
         <details id="execution" hidden>
-          <summary>Execution map <span id="execution-summary"></span></summary>
+          <summary><span id="execution-title">Execution map</span> <span id="execution-summary"></span></summary>
           <div class="execution-layout">
             <div id="execution-map" role="group" aria-label="Review stages"></div>
-            <section id="execution-detail" aria-label="Stage details"></section>
+            <div class="execution-inspector">
+              <section id="execution-detail" aria-label="Stage details"></section>
+              <section id="brief" aria-label="Plan details" hidden>
+                <div id="estimate" hidden></div>
+                <div id="brief-access"></div>
+                <div id="brief-capacity"></div>
+                <details id="plan-details">
+                  <summary>Full plan details</summary>
+                  <pre id="plan" tabindex="0"></pre>
+                </details>
+              </section>
+            </div>
           </div>
         </details>
         <section id="review">
           <div id="review-panel" role="tabpanel">
-            <section id="job" class="panel job-panel" hidden aria-labelledby="job-status">
-              <div class="section-heading">
-                <div>
-                  <h2 id="job-status" aria-live="polite"></h2>
-                  <p id="job-context" class="muted"></p>
-                </div>
-              </div>
-              <p id="progress"></p>
-              <div id="job-actions" class="actions"></div>
-            </section>
             <form id="launch" class="panel">
               <div class="launch-fields">
                 <label>Pull request
@@ -82,13 +89,6 @@
               <div id="prior-note" class="prior-note" hidden>
                 <p id="prior-text"></p>
                 <button id="clear-prior" type="button">Remove</button>
-              </div>
-              <div id="brief" hidden>
-                <div id="estimate" hidden></div>
-                <h2>Seats</h2>
-                <ul id="seat-list"></ul>
-                <div id="brief-access"></div>
-                <div id="brief-capacity"></div>
               </div>
               <details id="customize">
                 <summary>Customize tool, model, and effort</summary>
@@ -106,16 +106,20 @@
                   </div>
                 </div>
               </details>
-              <details id="plan-details" hidden>
-                <summary>Review plan</summary>
-                <pre id="plan" tabindex="0"></pre>
-              </details>
               <div class="actions panel-actions">
                 <button id="preview" class="primary">Preview plan</button>
-                <button id="start" type="button" disabled>Start review</button>
               </div>
             </form>
           </div>
+          <section id="review-requests" class="panel" aria-labelledby="review-requests-title">
+            <div class="section-heading">
+              <h2 id="review-requests-title">Review requests</h2>
+              <button id="refresh-review-requests" type="button">Refresh</button>
+            </div>
+            <p id="review-requests-status" class="muted" role="status"></p>
+            <p id="review-requests-warning" class="muted" role="status" hidden></p>
+            <div id="review-requests-list"></div>
+          </section>
         </section>
         <section id="report" hidden>
           <div id="report-host"></div>
@@ -229,6 +233,30 @@
           </div>
         </div>
         <p id="recipe-form-error" class="inline-error" role="alert" hidden></p>
+        <div id="recipe-check">
+          <div class="actions">
+            <button id="check-recipe" type="button">Check recipe</button>
+            <button id="toggle-recipe-pr" type="button" aria-controls="recipe-pr-check"
+                    aria-expanded="false">Check against a PR</button>
+          </div>
+          <div id="recipe-pr-check" hidden>
+            <label>Pull request
+              <input id="check-target" placeholder="GitHub PR URL or number" maxlength="512" autocomplete="off">
+            </label>
+            <button id="check-pr" type="button">Check PR</button>
+          </div>
+          <div id="recipe-check-result" hidden>
+            <div id="recipe-check-outcome" class="check-result" role="status">
+              <strong data-check-title></strong>
+              <ul data-check-reasons hidden></ul>
+              <p data-check-hint hidden></p>
+            </div>
+            <details id="recipe-check-plan" hidden>
+              <summary>Full plan details</summary>
+              <pre id="recipe-check-text" tabindex="0"></pre>
+            </details>
+          </div>
+        </div>
         <p id="recipe-legacy" class="hint" hidden>Older recipe. New reviews always run a blind baseline and separate reconciliation, even when the YAML combines stages.</p>
         <div id="recipe-form">
           <div id="recipe-map">
@@ -347,14 +375,9 @@
         <p class="hint">Flow and Coverage edits regenerate YAML and may remove comments. Saving writes a local draft. Commit it on the base branch to use it by name in WADE.</p>
         <pre id="recipe-diff" tabindex="0"></pre>
         <p id="recipe-save-error" class="inline-error" role="alert" hidden></p>
-        <label>Pull request for plan preview
-          <input id="check-target" placeholder="GitHub PR URL or number" maxlength="512" autocomplete="off">
-        </label>
-        <p class="hint">Checking opens a new review tab and previews this recipe without starting any models.</p>
         <div class="actions">
           <button type="button" id="cancel-recipe">Back to editing</button>
-          <button type="button" id="save-recipe">Save project draft</button>
-          <button type="button" class="primary" id="save-check">Save and check</button>
+          <button type="button" class="primary" id="save-recipe">Save project draft</button>
         </div>
       </dialog>
     </section>

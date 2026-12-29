@@ -11,6 +11,7 @@ let validationTimer;
 let editorVersion = 0;
 let libraryVersion = 0;
 let pendingSave;
+let recipeCheckVersion = 0;
 const reviewerCards = () => [...$("reviewer-seats").children];
 
 const effortFallback = ["low", "medium", "high", "xhigh", "max"];
@@ -682,6 +683,9 @@ async function loadRecipe(ref, template) {
 function openRecipe(recipe, template) {
   ++editorVersion;
   clearTimeout(validationTimer);
+  clearRecipeCheck();
+  $("check-target").value = "";
+  toggleRecipePR(false);
   loadedRecipe = template ? {...recipe, draft: "", revision: "", ref: ""} : recipe;
   recipeEditable = template || Boolean(recipe.draft);
   formDirty = template;
@@ -757,10 +761,87 @@ function parseYaml() {
   return api("recipe-form", {name: recipeName(), text: $("recipe-yaml").value});
 }
 
+function recipeCheckBusy(busy) {
+  $("check-recipe").disabled = busy;
+  $("check-pr").disabled = busy;
+}
+
+function clearRecipeCheck() {
+  ++recipeCheckVersion;
+  $("recipe-check-result").hidden = true;
+  recipeCheckBusy(false);
+}
+
+function toggleRecipePR(open) {
+  $("recipe-pr-check").hidden = !open;
+  $("toggle-recipe-pr").setAttribute("aria-expanded", String(open));
+  if (open) $("check-target").focus();
+}
+
+async function checkRecipe(againstPR) {
+  const target = againstPR ? $("check-target").value.trim() : "";
+  const id = "recipe-check-outcome";
+  const ticket = ++recipeCheckVersion;
+  $("recipe-check-result").hidden = false;
+  $("recipe-check-plan").hidden = true;
+  if (againstPR && !target) {
+    renderCheckResult(id, "failed", "Check failed", ["Enter a PR number or GitHub PR URL."]);
+    $("check-target").focus();
+    return;
+  }
+  ++editorVersion;
+  clearTimeout(validationTimer);
+  showRecipeError("");
+  recipeCheckBusy(true);
+  renderCheckResult(id, "checking", againstPR ? "Checking PR" : "Checking recipe");
+  try {
+    const name = recipeName();
+    const text = await recipeText();
+    if (ticket !== recipeCheckVersion) return;
+    const reference = recipeEditable ? "" : loadedRecipe.ref;
+    const result = await api("recipe-check", {name, text, target, reference});
+    if (ticket !== recipeCheckVersion) return;
+    if (result.plan) {
+      $("recipe-check-text").textContent = result.plan;
+      $("recipe-check-plan").open = false;
+      $("recipe-check-plan").hidden = false;
+    }
+    if (result.status === "valid") {
+      renderCheckResult(id, "ready", "Recipe valid", [],
+        "Recipe fields and lenses passed. Check against a PR to verify the resolved plan.");
+    } else if (result.status === "ready") {
+      renderCheckResult(id, "ready", "Plan ready", [], result.label);
+    } else if (result.status === "refused") {
+      renderCheckResult(id, "refused", "Plan refused", result.refusals,
+        "Update the recipe or configuration and check the PR again.");
+    } else {
+      renderCheckResult(id, "empty", "No changes to review", [], result.label);
+    }
+  } catch (error) {
+    if (ticket === recipeCheckVersion) {
+      renderCheckResult(id, "failed", "Check failed", [error.message],
+        "Address the issue above and check again.");
+    }
+  } finally {
+    if (ticket === recipeCheckVersion) recipeCheckBusy(false);
+  }
+}
+
+$("check-recipe").onclick = () => checkRecipe(false);
+$("check-pr").onclick = () => checkRecipe(true);
+$("toggle-recipe-pr").onclick = () => toggleRecipePR($("recipe-pr-check").hidden);
+$("check-target").addEventListener("input", clearRecipeCheck);
+$("check-target").addEventListener("keydown", event => {
+  if (event.key !== "Enter") return;
+  event.preventDefault();
+  if (!$("check-pr").disabled) checkRecipe(true);
+});
+
 // Only the latest edit can publish a validation result. Validation never replaces inputs.
 function editRecipe() {
   const ticket = ++editorVersion;
   clearTimeout(validationTimer);
+  clearRecipeCheck();
   showRecipeError("");
   if (recipeMode === "yaml") {
     yamlDirty = true;
@@ -823,12 +904,12 @@ for (const tab of $("recipe-editor").querySelectorAll("[data-mode]")) {
   };
 }
 $("recipe-editor").addEventListener("input", event => {
-  if (event.target.closest("#coverage-grid")) return;
+  if (event.target.closest("#coverage-grid, #recipe-check")) return;
   if (event.target.type === "checkbox" || event.target.type === "radio" || event.target.tagName === "SELECT") return;
   editRecipe();
 });
 $("recipe-editor").addEventListener("change", event => {
-  if (event.target.closest("#coverage-grid")) return;
+  if (event.target.closest("#coverage-grid, #recipe-check")) return;
   if (event.target.type === "checkbox" || event.target.type === "radio" || event.target.tagName === "SELECT") editRecipe();
 });
 
@@ -836,6 +917,7 @@ $("back-recipes").onclick = () => {
   if (unsavedRecipe() && !confirm("Discard unsaved changes and return to Recipes?")) return;
   ++editorVersion;
   clearTimeout(validationTimer);
+  clearRecipeCheck();
   loadedRecipe = null;
   showRecipeLibrary();
 };
@@ -848,9 +930,9 @@ window.addEventListener("beforeunload", event => {
 command($("new-recipe"), () => loadRecipe("standard", true));
 $("copy-recipe").onclick = () => openRecipe(loadedRecipe, true);
 
-async function useRecipe(ref, target = "", revision = null) {
+async function useRecipe(ref) {
   const active = tabStates.get(activeTab);
-  if (target || !active || active.request || active.job.status !== "idle") {
+  if (!active || active.request || active.job.status !== "idle") {
     const job = await api("new-tab", {});
     generation++;
     readJob(job);
@@ -860,10 +942,8 @@ async function useRecipe(ref, target = "", revision = null) {
   }
   $("review-recipe").value = ref;
   if ($("review-recipe").value !== ref) throw new Error("Reload the recipe before previewing.");
-  if (target) launch.elements.target.value = target;
   captureOptions();
-  if (target) await tabAction("preview", {target, recipe: ref, expected_recipe_revision: revision});
-  else launch.elements.target.focus();
+  launch.elements.target.focus();
 }
 
 command($("use-recipe"), () => useRecipe(loadedRecipe.ref));
@@ -886,9 +966,7 @@ async function reviewRecipe() {
   }
   if (!result.diff.length) diff.textContent = text;
   if (result.legacy) diff.prepend(part("span", "legacy-note", "New reviews keep challenge and classification separate.\n"));
-  pendingSave = {name, text, draft: loadedRecipe.draft, revision: loadedRecipe.revision,
-    expected: result.revision};
-  $("check-target").value = "";
+  pendingSave = {name, text, draft: loadedRecipe.draft, revision: loadedRecipe.revision};
   $("recipe-changes").showModal();
 }
 
@@ -901,20 +979,12 @@ $("recipe-changes").oncancel = event => {
   if ($("recipe-changes").inert) event.preventDefault();
 };
 
-async function saveRecipe(check) {
+async function saveRecipe() {
   const dialog = $("recipe-changes");
   if (dialog.inert || !pendingSave) return;
-  const target = check ? $("check-target").value.trim() : "";
-  if (check && !target) {
-    $("recipe-save-error").textContent = "Enter a PR number or URL to check, or save the draft on its own.";
-    $("recipe-save-error").hidden = false;
-    $("check-target").focus();
-    return;
-  }
   dialog.inert = true;
-  const {expected, ...payload} = pendingSave;
   try {
-    const result = await api("recipe", payload);
+    const result = await api("recipe", pendingSave);
     for (const state of tabStates.values()) {
       if (state.job.options?.recipe === result.reference &&
           ["ready", "checking", "refused"].includes(state.job.status)) state.dirty = true;
@@ -930,7 +1000,6 @@ async function saveRecipe(check) {
     if (draft) await loadRecipe(result.reference, false);
     else await showRecipeLibrary();
     notify(draft ? "Project draft saved." : "Recipe saved. It now matches the committed version.");
-    if (check) await useRecipe(draft ? result.reference : payload.name, target, expected);
   } catch (error) {
     if (dialog.open) {
       $("recipe-save-error").textContent = error.message;
@@ -943,8 +1012,7 @@ async function saveRecipe(check) {
     dialog.inert = false;
   }
 }
-$("save-recipe").onclick = () => saveRecipe(false);
-$("save-check").onclick = () => saveRecipe(true);
+$("save-recipe").onclick = saveRecipe;
 
 // Compare the source configurations without loading either into the editable draft.
 let comparisonVersion = 0;

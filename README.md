@@ -129,13 +129,18 @@ coverage. New provider attempts also contribute usage metadata to
 magoo ui
 ```
 
+**Review requests** lists open PRs across repositories for your signed-in
+GitHub CLI account. Each repository shows direct and team requests, with
+team names on the matching PRs. Select **Use PR** to fill the review form
+or **Refresh** to update the list.
+
 Paste a PR link or enter its number, choose a recipe, preview the plan, and
 start the review. The preview shows planned sessions and estimates duration
 and cost from comparable local reviews when data is available.
-Use **New review** to run another PR in its own tab. Each tab can be stopped
-independently. Select a reviewer on the **Execution map** to see its model,
-lenses, elapsed time and retry details. **Follow active stage** resumes tracking
-the work in progress.
+Use **New review** to run another PR in its own tab. Each running tab shows its
+current phase and can be stopped independently. Select a reviewer on the
+**Execution map** to see its model, lenses, elapsed time and retry details.
+**Follow active stage** resumes tracking the work in progress.
 
 Open the report to trace a finding from its authors and source turns through
 the challenge notes, reported status and final verdict. To share findings,
@@ -154,8 +159,9 @@ divide coverage and set effort and reporting thresholds. To build your own,
 choose **Use as template** on `deep`.
 Select a reviewer in **Flow** to customize its model and checklists. Use
 **Coverage** to move lenses between reviewers, then **Review changes** to
-inspect the YAML diff. **Save and check** saves a local draft and previews
-the plan for a PR. You decide when to start the review.
+inspect the YAML diff and save a local draft. **Check recipe** validates the
+current fields and lenses. **Check against a PR** checks the resolved plan in
+the editor. Both checks work with unsaved edits.
 
 ## Optional coding-agent skills
 
