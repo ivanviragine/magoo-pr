@@ -225,6 +225,15 @@
 #recipe-diff .added { color: var(--success); background: var(--success-bg); }
 #recipe-diff .deleted { color: var(--error); background: var(--error-bg); }
 #recipe-changes .actions { justify-content: flex-end; }
+#recipe-check { display: grid; gap: .65rem; margin-bottom: .9rem; }
+#recipe-pr-check {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: .6rem;
+  max-width: 33rem;
+}
+#recipe-check-result { display: grid; gap: .45rem; max-width: 60rem; }
 @container recipes (max-width: 54rem) {
   .recipe-row { grid-template-columns: 1fr auto; }
   .recipe-info { grid-column: 1 / -1; }

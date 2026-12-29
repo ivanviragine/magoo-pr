@@ -14,6 +14,7 @@ from tests.test_pipeline_and_receipts import _ok_result, _reviewer_payload
 
 from magoo.engine import pipeline
 from magoo.recipes.loader import parse_recipe
+from magoo.ui import workspace
 from magoo.ui.server import ReviewServer
 
 services = test_browser_workspace.services
@@ -27,6 +28,10 @@ def page(server: ReviewServer) -> Iterator[Page]:
         web = browser.new_page(viewport={"width": 1440, "height": 960})
         web.set_default_timeout(5000)
         web.on("pageerror", lambda error: errors.append(str(error)))
+        web.route(
+            "**/api/review-requests",
+            lambda route: route.fulfill(json={"login": "reviewer", "requests": [], "warnings": []}),
+        )
         web.goto(server.url)
         web.get_by_role("button", name="Recipes", exact=True).click()
         expect(web.locator(".recipe-row")).to_have_count(5)
@@ -69,13 +74,29 @@ def test_build_review_and_check_draft(page: Page, repo_with_branch: Path) -> Non
     draft = repo_with_branch / ".magoo/recipes/team-deep.yml"
     page.locator("#cancel-recipe").click()
     assert not draft.exists()
-    page.locator("#review-changes").click()
+    page.locator("#check-recipe").click()
+    expect(page.locator("#recipe-check-outcome")).to_contain_text("Recipe valid")
+    expect(page.locator("#recipe-state")).to_have_text("Unsaved changes")
+    expect(page.locator("#check-target")).to_be_hidden()
+    page.locator("#toggle-recipe-pr").click()
     page.locator("#check-target").fill("123")
-    page.locator("#save-check").click()
-    expect(page.locator("#brief")).to_contain_text("qa · tests", timeout=12000)
+    page.locator("#check-pr").click()
+    expect(page.locator("#recipe-check-outcome")).to_contain_text("Plan ready", timeout=12000)
+    page.locator("#recipe-check-plan summary").click()
+    expect(page.locator("#recipe-check-text")).to_contain_text("qa [reviewer]")
+    expect(page.locator("#recipe-editor")).to_be_visible()
+    expect(page.locator("#review-workspace")).to_be_hidden()
+    expect(page.locator(".review-tab")).to_have_count(1)
+    assert not draft.exists()
+    page.locator("#review-changes").click()
+    page.locator("#save-recipe").click()
+    expect(page.locator("#recipe-state")).to_have_text("Saved draft")
+    page.locator("#use-recipe").click()
+    page.locator("#launch [name=target]").fill("123")
+    page.locator("#preview").click()
+    expect(page.locator("#plan-outcome")).to_contain_text("Ready to start", timeout=12000)
     expect(page.locator("#start")).to_be_enabled()
     expect(page.locator("#review-recipe")).to_have_value(".magoo/recipes/team-deep.yml")
-    expect(page.locator(".review-tab")).to_have_count(2)
     assert draft.read_text() == "# Keep this comment\n" + text
     saved = parse_recipe(draft.read_text(), name=draft.stem)
     assert saved.reviewers[-1].lenses == ("tests",)
@@ -85,8 +106,64 @@ def test_build_review_and_check_draft(page: Page, repo_with_branch: Path) -> Non
     page.locator("#save-recipe").click()
     expect(page.locator("#recipe-state")).to_have_text("Saved draft")
     page.locator(".review-tab").last.get_by_role("tab").click()
+    expect(page.locator("#plan-outcome")).to_contain_text("Settings changed")
     expect(page.locator("#start")).to_be_disabled()
     expect(page.locator("#brief")).to_be_hidden()
+    expect(page.locator("#execution")).to_be_hidden()
+
+
+def test_plan_outcome_keeps_refusals_and_errors_next_to_start(
+    page: Page, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page.locator(".review-tab").get_by_role("tab").click()
+    outcome = page.locator("#plan-outcome")
+    target = page.locator("#launch [name=target]")
+    preview = page.locator("#preview")
+    target.fill("invalid")
+    preview.click()
+    expect(outcome).to_contain_text("Check failed")
+    expect(outcome).to_contain_text("HTTPS GitHub PR link")
+    expect(page.locator("#start")).to_be_hidden()
+
+    resolve = workspace.pr.resolve
+
+    def unavailable(root: Path, ref: str) -> Any:
+        raise workspace.pr.GhError(f"Could not read PR #{ref}. Check GitHub access.")
+
+    monkeypatch.setattr(workspace.pr, "resolve", unavailable)
+    target.fill("123")
+    preview.click()
+    expect(outcome).to_contain_text("Check failed")
+    expect(outcome).to_contain_text("Could not read PR #123. Check GitHub access.")
+    expect(page.locator("#start")).to_be_hidden()
+    monkeypatch.setattr(workspace.pr, "resolve", resolve)
+
+    build = workspace.build_plan
+    checking = Event()
+    release = Event()
+
+    def refuse(**kwargs: Any) -> tuple[Any, Any]:
+        checking.set()
+        assert release.wait(20)
+        plan, inputs = build(**kwargs)
+        return plan.model_copy(
+            update={"refusals": ["Reviewer provider is outside the allowlist."]}
+        ), inputs
+
+    monkeypatch.setattr(workspace, "build_plan", refuse)
+    preview.click()
+    try:
+        assert checking.wait(10)
+        expect(outcome).to_contain_text("Checking")
+    finally:
+        release.set()
+    expect(outcome).to_contain_text("Plan refused")
+    expect(outcome).to_contain_text("Reviewer provider is outside the allowlist.")
+    expect(page.locator("#start")).to_be_hidden()
+    monkeypatch.setattr(workspace, "build_plan", build)
+    preview.click()
+    expect(outcome).to_contain_text("Ready to start")
+    expect(page.locator("#start")).to_be_enabled()
 
 
 def test_project_lens_updates_open_matrix_and_stale_save_keeps_edits(
@@ -254,10 +331,24 @@ def test_follow_retry_to_finding(page: Page, monkeypatch: pytest.MonkeyPatch) ->
     page.locator("#preview").click()
     expect(page.locator("#estimate")).to_contain_text("No history", timeout=12000)
     expect(page.locator("#estimate")).to_contain_text("Unavailable")
+    expect(page.locator("#execution-title")).to_have_text("Review plan")
+    expected_steps = page.locator(".step-node").evaluate_all(
+        "nodes => nodes.map(n => n.dataset.step)"
+    )
+    graph = page.locator("#execution-map")
+    preview_width = graph.evaluate("node => node.getBoundingClientRect().width")
+    assert preview_width < 450
     try:
         page.locator("#start").click()
         reviewer = page.locator(".step-node[data-state=retrying]")
         expect(reviewer).to_contain_text("Attempt 2", timeout=12000)
+        expect(page.locator(".review-tab-phase")).to_have_text("Lens review")
+        expect(page.locator("#execution-title")).to_have_text("Execution map")
+        assert (
+            page.locator(".step-node").evaluate_all("nodes => nodes.map(n => n.dataset.step)")
+            == expected_steps
+        )
+        assert graph.evaluate("node => node.getBoundingClientRect().width") == preview_width
         reviewer.click()
         detail = page.locator("#execution-detail")
         expect(detail).to_contain_text("Previous attempt")
@@ -287,7 +378,7 @@ def test_follow_retry_to_finding(page: Page, monkeypatch: pytest.MonkeyPatch) ->
     page.locator("#preview").click()
     expect(page.locator("#estimate")).to_contain_text("$0.30", timeout=12000)
     expect(page.locator("#estimate")).to_contain_text("1 review with full costs")
-    expect(page.locator("#execution")).to_be_hidden()
+    expect(page.locator("#execution-title")).to_have_text("Review plan")
 
 
 def test_stop_parallel_review(page: Page, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -310,6 +401,7 @@ def test_stop_parallel_review(page: Page, monkeypatch: pytest.MonkeyPatch) -> No
         page.locator("#start").click()
         group = page.locator(".step-group")
         expect(group.locator("[data-state=running]")).to_have_count(3, timeout=12000)
+        expect(page.locator(".review-tab-phase")).to_have_text("Parallel review")
         expect(group.locator("[data-state=passed]")).to_contain_text("Security")
         group.locator('[data-step="reviewer/operations"]').click()
         expect(page.locator("#execution-detail")).to_contain_text("Tests")
@@ -317,4 +409,5 @@ def test_stop_parallel_review(page: Page, monkeypatch: pytest.MonkeyPatch) -> No
     finally:
         release.set()
     expect(group.locator("[data-state=stopped]")).to_have_count(3, timeout=12000)
+    expect(page.locator(".review-tab-phase")).to_have_count(0)
     expect(page.locator(".step-node[data-state=skipped]")).to_have_count(4)

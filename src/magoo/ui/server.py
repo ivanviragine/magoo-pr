@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from magoo.recipes.form import company_choices, lens_choices
 from magoo.report.markdown import render_markdown
 from magoo.report.walk import ReviewEvent
+from magoo.ui.review_requests import pending_review_requests
 from magoo.ui.workspace import Workspace
 
 
@@ -66,6 +67,11 @@ class _RecipeText(_Input):
 
 class _RecipeChanges(_RecipeText):
     original: str
+
+
+class _RecipeCheck(_RecipeText):
+    target: str = Field(default="", max_length=512)
+    reference: str = ""
 
 
 class _Lens(_Input):
@@ -277,6 +283,8 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json(workspace.lens_catalog())
             elif path == "/api/status":
                 self._json({"tabs": workspace.review_tabs(), "runs": workspace.runs()})
+            elif path == "/api/review-requests":
+                self._json(pending_review_requests())
             elif path == "/api/recipes":
                 self._json(workspace.recipe_catalog())
             elif path == "/api/recipe":
@@ -358,6 +366,9 @@ class _Handler(BaseHTTPRequestHandler):
             elif self.path == "/api/recipe-changes":
                 changes = _RecipeChanges.model_validate_json(body)
                 self._json(workspace.recipe_changes(**changes.model_dump()))
+            elif self.path == "/api/recipe-check":
+                check = _RecipeCheck.model_validate_json(body)
+                self._json(workspace.check_recipe(**check.model_dump()))
             elif self.path == "/api/recipe-yaml":
                 recipe_yaml = _RecipeYaml.model_validate_json(body)
                 text = workspace.render_recipe_form(recipe_yaml.name, recipe_yaml.form)

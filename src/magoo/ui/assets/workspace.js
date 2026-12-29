@@ -62,6 +62,23 @@ $("notice-close").onclick = () => {
   $("notice").hidden = true;
 };
 
+function renderCheckResult(id, status, title = "", reasons = [], hint = "") {
+  const panel = $(id);
+  panel.hidden = !status;
+  if (!status) return;
+  const key = JSON.stringify([status, title, reasons, hint]);
+  if (panel.dataset.result === key) return;
+  panel.dataset.result = key;
+  panel.dataset.state = status;
+  panel.querySelector("[data-check-title]").textContent = title;
+  const list = panel.querySelector("[data-check-reasons]");
+  list.replaceChildren(...reasons.map(reason => part("li", "", reason)));
+  list.hidden = !reasons.length;
+  const note = panel.querySelector("[data-check-hint]");
+  note.textContent = hint;
+  note.hidden = !hint;
+}
+
 function command(button, action) {
   button.addEventListener("click", async () => {
     button.disabled = true;
@@ -87,15 +104,21 @@ function makeButton(label, action, primary = false) {
 let shownSurface = "";
 
 function showSurface(name) {
-  const form = name === "form";
+  const state = tabStates.get(activeTab);
+  const preview = name === "preview";
+  const form = name === "form" || preview;
   const running = name === "running";
   const reading = name === "report" || name === "comments";
   $("review").hidden = !form && !running;
   $("launch").hidden = !form;
+  $("review-requests").hidden = name !== "form";
+  $("start").hidden = !preview || state.job.status !== "ready";
   $("report").hidden = name !== "report";
   $("comments").hidden = name !== "comments";
   shownSurface = name;
-  renderExecution(tabStates.get(activeTab), name);
+  renderPlanOutcome(state, name);
+  renderExecution(state, name);
+  renderBrief(preview ? state.job : null);
   renderReportTabs();
   $("report-popout").hidden = !reading;
   $("rail-findings").hidden = name !== "comments";
@@ -200,9 +223,6 @@ $("tool").addEventListener("change", toolControls);
 $("model").addEventListener("input", () => effortControls());
 
 const statuses = {
-  checking: "Checking the PR and recipe",
-  ready: "Plan ready",
-  refused: "Plan refused",
   starting: "Starting review",
   stopping: "Stopping review",
   running: "Review running",
@@ -210,15 +230,22 @@ const statuses = {
   partial: "Review partially completed",
   stopped: "Review stopped",
   done: "Review complete",
-  empty: "No changes to review",
 };
 
 const tabBadges = {
   checking: "Checking", ready: "Ready", refused: "Refused", starting: "Starting",
   running: "Running", stopping: "Stopping", failed: "Incomplete", partial: "Partial",
   stopped: "Stopped",
-  done: "Complete", empty: "No changes",
+  done: "Complete", empty: "No changes", changed: "Settings changed", "check-failed": "Check failed",
 };
+
+function reviewStatus({job, dirty, request, previewError}) {
+  if (request === "preview" || job.status === "checking") return "checking";
+  if (previewError) return "check-failed";
+  const checkFailed = job.status === "failed" && job.preview && !job.execution;
+  if (dirty && (checkFailed || ["ready", "refused", "empty"].includes(job.status))) return "changed";
+  return checkFailed ? "check-failed" : job.status;
+}
 
 function tabLabel(job) {
   const reference = job.options?.target;
@@ -228,9 +255,14 @@ function tabLabel(job) {
 }
 
 function renderTabs() {
-  const jobs = [...tabStates.values()].map(state => state.job);
-  const key = JSON.stringify([activeTab, jobs.map(job => [
-    job.tab, tabLabel(job), job.status, job.gate_heading, job.delivery?.state,
+  const tabs = [...tabStates.values()].map(state => {
+    const {job} = state;
+    const status = reviewStatus(state);
+    const phase = status === "running" ? activeExecutionPhase(job.execution) : "";
+    return {job, status, phase};
+  });
+  const key = JSON.stringify([activeTab, tabs.map(({job, phase, status}) => [
+    job.tab, tabLabel(job), job.status, job.gate_heading, status, phase, job.delivery?.state,
   ])]);
   if (key === tabKey) return;
   tabKey = key;
@@ -238,10 +270,10 @@ function renderTabs() {
   const strip = $("review-tabs");
   const restoreFocus = strip.contains(document.activeElement);
   strip.replaceChildren();
-  for (const job of jobs) {
+  for (const {job, phase, status} of tabs) {
     const selected = job.tab === activeTab;
     const label = tabLabel(job);
-    const status = job.gate_heading ? "Gate failed" : (tabBadges[job.status] || "");
+    const badgeLabel = job.gate_heading ? "Gate failed" : tabBadges[status] || "";
     const wrapper = document.createElement("div");
     wrapper.className = "review-tab";
     wrapper.setAttribute("role", "presentation");
@@ -254,16 +286,17 @@ function renderTabs() {
     button.setAttribute("aria-selected", String(selected));
     const posted = job.delivery?.state === "unconfirmed" ? "Check GitHub"
       : job.delivery?.state === "posted" ? "Posted" : "";
-    button.setAttribute("aria-label", [label, status, posted, "tab " + job.tab].filter(Boolean).join(", "));
+    button.setAttribute("aria-label", [label, badgeLabel, phase, posted, "tab " + job.tab].filter(Boolean).join(", "));
     button.tabIndex = selected ? 0 : -1;
     const title = document.createElement("span");
     title.className = "review-tab-label";
     title.textContent = label;
     const badge = document.createElement("span");
     badge.className = "review-tab-status";
-    badge.dataset.state = job.status;
-    badge.textContent = status;
+    badge.dataset.state = status;
+    badge.textContent = badgeLabel;
     button.append(title, badge);
+    if (phase) button.append(part("span", "review-tab-phase", phase));
     if (posted) {
       const mark = document.createElement("span");
       mark.className = "review-tab-status";
@@ -309,43 +342,55 @@ function targetLabel(target) {
   return target;
 }
 
-function surfaceFor(job) {
+function surfaceFor({job, dirty, request, previewError}) {
   if (["starting", "running", "stopping"].includes(job.status)) return "running";
   if (job.run && ["done", "failed", "partial", "stopped"].includes(job.status)) return "report";
+  if (!dirty && !previewError && request !== "preview" && job.execution?.seconds === null) return "preview";
   return "form";
 }
 
+function renderPlanOutcome(state, surface) {
+  const id = "plan-outcome";
+  if (!state || (surface !== "form" && surface !== "preview")) {
+    renderCheckResult(id, "");
+    return;
+  }
+  const {job, previewError} = state;
+  const status = reviewStatus(state);
+  if (status === "checking") {
+    renderCheckResult(id, "checking", "Checking", [], "Reading the PR and checking the recipe.");
+  } else if (status === "check-failed") {
+    renderCheckResult(id, "failed", "Check failed", [previewError || job.message || "The plan could not be checked."],
+      "Address the issue above and select Preview plan to try again.");
+  } else if (status === "failed") {
+    renderCheckResult(id, "failed", "Review incomplete", job.message ? [job.message] : []);
+  } else if (status === "changed") {
+    renderCheckResult(id, "changed", "Settings changed", [], "Preview the plan again to check these settings.");
+  } else if (status === "ready") {
+    renderCheckResult(id, "ready", "Ready to start", [], job.message);
+  } else if (status === "refused") {
+    renderCheckResult(id, "refused", "Plan refused", job.brief.refusals,
+      "Update the recipe or configuration and preview again.");
+  } else if (status === "empty") {
+    renderCheckResult(id, "empty", "No changes to review", [], "Choose a PR with changes to preview a plan.");
+  } else {
+    renderCheckResult(id, "");
+  }
+}
+
 function renderBrief(job) {
-  const brief = job.brief;
-  const show = Boolean(brief && ["ready", "refused"].includes(job.status));
-  $("brief").hidden = !show;
-  if (!show) return;
-  const key = JSON.stringify(brief);
-  if ($("seat-list").dataset.key === key) return;
-  $("seat-list").dataset.key = key;
+  const brief = job?.brief;
+  const panel = $("brief");
+  panel.hidden = !brief;
+  if (!brief || panel.dataset.preview === job.preview) return;
+  panel.dataset.preview = job.preview;
   renderEstimate(brief.estimate);
-  $("seat-list").replaceChildren(...brief.seats.map(seat => {
-    const item = document.createElement("li");
-    const name = document.createElement("strong");
-    name.textContent = seat.lenses?.length ? seat.id + " · " + seat.lenses.join(", ")
-      : stepLabels[seat.stage.replace(" ", "-")] || seat.id;
-    const meta = document.createElement("div");
-    meta.className = "seat-meta";
-    meta.textContent = `${seat.tool} / ${seat.model} · ${seat.effort}`;
-    item.append(name, meta);
-    return item;
-  }));
-  $("brief-access").replaceChildren(...brief.access.map(line => {
-    const paragraph = document.createElement("p");
-    paragraph.textContent = line;
-    return paragraph;
-  }));
-  $("brief-capacity").replaceChildren(...(brief.capacity || []).map(choice => {
-    const paragraph = document.createElement("p");
-    paragraph.textContent =
-      `${choice.candidate} · ${choice.eligible ? "eligible" : "ineligible"} · ${choice.reason}`;
-    return paragraph;
-  }));
+  $("brief-access").replaceChildren(...brief.access.map(line => part("p", "", line)));
+  $("brief-capacity").replaceChildren(...brief.capacity.map(choice => part("p", "",
+    `${choice.candidate} · ${choice.eligible ? "eligible" : "ineligible"} · ${choice.reason}`
+  )));
+  $("plan").textContent = job.plan;
+  $("plan-details").open = false;
 }
 
 const reportTabs = [
@@ -476,7 +521,7 @@ function renderToolbar(surface) {
     $("report-follow-up").hidden = !facts.follow_up;
   } else {
     $("rail-title").textContent = target || "Review a pull request";
-    $("rail-status").textContent = statuses[job.status] || "";
+    $("rail-status").textContent = "";
     $("rail-recipe").textContent = "";
   }
 }
@@ -548,39 +593,16 @@ async function loadFindings(id) {
 function renderActive() {
   const state = tabStates.get(activeTab);
   if (!state) return;
-  const {job, dirty, request} = state;
+  const {job, dirty, request, previewError} = state;
   const busy = busyStatuses.has(job.status) || Boolean(request);
-  const surface = surfaceFor(job);
+  const surface = surfaceFor(state);
   for (const input of launch.querySelectorAll("input, select")) input.disabled = busy;
   $("clear-prior").disabled = busy;
   $("preview").disabled = busy;
-  $("start").disabled = busy || dirty || job.status !== "ready";
+  $("start").disabled = busy || dirty || Boolean(previewError) || job.status !== "ready";
   $("preview").classList.toggle("primary", $("start").disabled);
-  $("start").classList.toggle("primary", !$("start").disabled);
   $("stop").hidden = !["running", "starting"].includes(job.status);
   $("stop").disabled = Boolean(request);
-  const label = job.gate_heading || statuses[job.status] || job.status;
-  if ($("job-status").textContent !== label) $("job-status").textContent = label;
-  const progress = dirty && job.status === "ready"
-    ? "Settings changed. Preview the new plan."
-    : (job.message || "");
-  $("progress").textContent = progress || "";
-  $("progress").hidden = !progress;
-  $("job").dataset.state = job.status;
-  $("job").hidden = surface !== "form" || job.status === "idle" || (job.status === "ready" && !progress);
-  $("job-context").textContent = [
-    job.run ? "Run " + job.run : "",
-    job.options?.target ? targetLabel(job.options.target) : "",
-  ].filter(Boolean).join(" · ");
-  $("plan").textContent = job.plan || "";
-  $("plan-details").hidden = dirty || !job.plan || busyStatuses.has(job.status);
-  const planKey = `${job.preview || ""}:${job.status}`;
-  if ($("plan-details").dataset.key !== planKey && ["ready", "refused"].includes(job.status)) {
-    $("plan-details").dataset.key = planKey;
-    $("plan-details").open = true;
-  }
-  renderBrief(dirty ? {} : job);
-
   let shown = surface;
   if (!$("review-workspace").hidden) {
     if (pinnedRun) {
@@ -648,6 +670,7 @@ function readJob(job) {
       state.selectedStep = undefined;
     }
     if (job.preview !== state.job.preview && !state.dirty && !state.request) {
+      state.previewError = undefined;
       state.options = job.options || {};
       if (job.tab === activeTab) restoreOptions(state);
     }
@@ -679,6 +702,8 @@ function captureOptions() {
       .map(name => [name, launch.elements[name].value])
   );
   state.dirty = true;
+  state.previewError = undefined;
+  renderTabs();
   renderActive();
 }
 
@@ -701,19 +726,111 @@ $("review-tabs").addEventListener("keydown", event => {
   $("review-tab-" + activeTab).focus();
 });
 
-command($("new-tab"), async () => {
+async function newReviewTab() {
   const job = await api("new-tab", {});
   generation++;
   readJob(job);
   activateTab(job.tab);
   launch.elements.target.focus();
-});
+}
+
+command($("new-tab"), newReviewTab);
+
+async function useRequestedPR(url) {
+  const state = tabStates.get(activeTab);
+  if (state?.job.status !== "idle" || state.dirty || state.request) await newReviewTab();
+  launch.elements.target.value = url;
+  captureOptions();
+  launch.elements.target.focus();
+}
+
+function renderReviewRequestGroup(label, requests) {
+  const group = document.createDocumentFragment();
+  const heading = document.createElement("h4");
+  heading.textContent = label;
+  const list = document.createElement("ul");
+  list.className = "request-group";
+  for (const request of requests) {
+    const row = document.createElement("li");
+    const detail = document.createElement("div");
+    detail.className = "request-detail";
+    const link = document.createElement("a");
+    link.textContent = `#${request.number} ${request.title}`;
+    link.href = request.url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    detail.append(link);
+    if (request.teams.length) {
+      const teams = document.createElement("p");
+      teams.className = "muted";
+      teams.textContent = request.teams.map(team => "@" + team).join(", ");
+      detail.append(teams);
+    }
+    const use = makeButton("Use PR", () => useRequestedPR(request.url));
+    use.setAttribute("aria-label", `Use PR #${request.number} from ${request.repository}`);
+    row.append(detail, use);
+    list.append(row);
+  }
+  group.append(heading, list);
+  return group;
+}
+
+function renderReviewRequests(requests) {
+  const repos = new Map();
+  for (const request of requests) {
+    if (!repos.has(request.repository)) repos.set(request.repository, []);
+    repos.get(request.repository).push(request);
+  }
+  const groups = document.createDocumentFragment();
+  for (const [repository, rows] of repos) {
+    const section = document.createElement("section");
+    section.className = "request-repo";
+    const name = document.createElement("h3");
+    name.textContent = repository;
+    section.append(name);
+    const direct = rows.filter(row => row.direct);
+    const teams = rows.filter(row => !row.direct);
+    if (direct.length) section.append(renderReviewRequestGroup("Requested directly", direct));
+    if (teams.length) section.append(renderReviewRequestGroup("Requested via teams", teams));
+    groups.append(section);
+  }
+  $("review-requests-list").replaceChildren(groups);
+}
+
+async function loadReviewRequests() {
+  const refresh = $("refresh-review-requests");
+  const status = $("review-requests-status");
+  const warning = $("review-requests-warning");
+  if (refresh.disabled) return;
+  refresh.disabled = true;
+  status.textContent = "Loading GitHub review requests…";
+  warning.hidden = true;
+  try {
+    const {login, requests, warnings} = await api("review-requests");
+    renderReviewRequests(requests);
+    const count = requests.length;
+    status.textContent = count
+      ? `${count} open ${count === 1 ? "PR" : "PRs"} for @${login}`
+      : `No open review requests found for @${login}.`;
+    warning.textContent = warnings.join(" ");
+    warning.hidden = !warnings.length;
+  } catch (error) {
+    renderReviewRequests([]);
+    status.textContent = error.message;
+  } finally {
+    refresh.disabled = false;
+  }
+}
+
+$("refresh-review-requests").addEventListener("click", loadReviewRequests);
 
 async function tabAction(action, body = {}) {
   const id = activeTab;
   const state = tabStates.get(id);
   if (!state || state.request) return;
+  if (action === "preview") state.previewError = undefined;
   state.request = action;
+  renderTabs();
   renderActive();
   try {
     const result = await api(action, {tab: id, ...body});
@@ -723,7 +840,8 @@ async function tabAction(action, body = {}) {
       if (action === "preview") state.dirty = false;
     }
   } catch (error) {
-    notify(error.message);
+    if (action === "preview") state.previewError = error.message;
+    else notify(error.message);
   } finally {
     state.request = undefined;
     renderTabs();
@@ -741,7 +859,7 @@ launch.addEventListener("submit", event => {
 
 $("start").onclick = () => {
   const state = tabStates.get(activeTab);
-  if (state?.job.status === "ready" && !state.dirty) {
+  if (state?.job.status === "ready" && !state.dirty && !state.previewError) {
     tabAction("start", {preview: state.job.preview});
   }
 };
@@ -1844,6 +1962,7 @@ async function connect() {
     toolControls();
     $("startup").hidden = true;
     await poll();
+    loadReviewRequests();
     setInterval(poll, 1100);
   } catch (error) {
     $("startup").hidden = false;

@@ -151,16 +151,19 @@ class Step:
 
 
 class Execution:
-    """One tab's live progress. All access is serialized by the workspace lock."""
+    """One tab's planned stages and live progress, serialized by the workspace lock."""
 
     def __init__(self, plan: Plan):
-        self.started = monotonic()
+        self.started: float | None = None
         self.ended: float | None = None
         self.recipe = plan.recipe
         self.setup = Step("snapshot")
-        self.setup.mark("running")
         self.seats = {(s.stage, s.id): Step(s.stage, s) for s in plan_seats(plan)}
         self.report = Step("reporting")
+
+    def start(self) -> None:
+        self.started = monotonic()
+        self.setup.mark("running")
 
     def update(self, event: SeatUpdate) -> None:
         phase = "challenger" if event.phase == "quick_challenge" else event.phase
@@ -207,6 +210,6 @@ class Execution:
         now = self.ended or monotonic()
         return {
             "recipe": self.recipe,
-            "seconds": int(now - self.started),
+            "seconds": int(now - self.started) if self.started is not None else None,
             "steps": [s.view(now) for s in [self.setup, *self.seats.values(), self.report]],
         }

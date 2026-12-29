@@ -36,14 +36,30 @@ const stepKey = step => step.phase + "/" + step.id;
 const stepName = step => stepLabels[step.phase] || reviewerTitle(step.id);
 const stepTime = step => step.seconds == null ? "" : " · " + elapsed(step.seconds);
 
+function activeExecutionSteps(execution) {
+  return execution?.steps.filter(step => ["running", "retrying"].includes(step.state)) || [];
+}
+
+function activeExecutionPhase(execution) {
+  if (!execution) return "";
+  const active = activeExecutionSteps(execution);
+  if (active.length > 1) return "Parallel review";
+  const step = active[0];
+  if (!step) return "Between stages";
+  if (step.phase !== "reviewer") return stepName(step);
+  return step.id === "reviewer" ? "Lens review" : stepName(step) + " review";
+}
+
 function renderExecution(state, surface) {
   const box = $("execution");
   const job = state?.job;
   const run = job?.execution;
-  box.hidden = !run || surface === "comments" || (pinnedRun != null && pinnedRun !== job.run);
+  const preview = surface === "preview";
+  box.hidden = !run || (run.seconds === null && !preview) || surface === "comments"
+    || (pinnedRun != null && pinnedRun !== job.run);
   if (box.hidden) return;
   const live = surface === "running";
-  const identity = [job.tab, job.run, job.preview, live].join("/");
+  const identity = [job.tab, job.run, job.preview, surface].join("/");
   if (box.dataset.job !== identity) {
     box.dataset.job = identity;
     box.open = live || job.status !== "done";
@@ -51,19 +67,22 @@ function renderExecution(state, surface) {
   const steps = run.steps;
   const done = steps.filter(s => ["passed", "reused"].includes(s.state)).length;
   const failed = steps.filter(s => s.state === "failed").length;
-  const running = steps.filter(s => ["running", "retrying"].includes(s.state));
-  const summary = [run.recipe, done + "/" + steps.length + " complete",
-    failed ? failed + " failed" : "", running.length ? running.length + " active" : "", elapsed(run.seconds)];
+  const running = activeExecutionSteps(run);
+  const summary = preview ? [run.recipe, steps.length + " stages"] :
+    [run.recipe, done + "/" + steps.length + " complete",
+      failed ? failed + " failed" : "", running.length ? running.length + " active" : "", elapsed(run.seconds)];
+  $("execution-title").textContent = preview ? "Review plan" : "Execution map";
   $("execution-summary").textContent = summary.filter(Boolean).join(" · ");
   const selected = steps.find(s => stepKey(s) === state.selectedStep)
     || steps.find(s => ["failed", "retrying", "stopped"].includes(s.state))
-    || running[0] || steps.at(-1);
+    || running[0] || (preview ? steps[0] : steps.at(-1));
   const map = $("execution-map");
   const detail = $("execution-detail");
   // A clock tick must not replace buttons under the pointer or steal keyboard focus.
   const stamp = JSON.stringify([identity, job.status, state.selectedStep, steps],
     (key, value) => key === "seconds" ? undefined : value);
   if (box.dataset.stamp === stamp) {
+    if (preview) return;
     const byKey = new Map(steps.map(step => [stepKey(step), step]));
     for (const button of map.querySelectorAll("button")) {
       const step = byKey.get(button.dataset.step);
@@ -82,6 +101,7 @@ function renderExecution(state, surface) {
     const copy = part("span", "step-text", part("strong", "", stepName(s)));
     if (meta) copy.append(part("small", "", meta));
     const badge = part("span", "step-state", stepStates[s.state] + stepTime(s));
+    badge.hidden = preview;
     const button = part("button", "step-node", stageIcon(icon), copy, badge);
     button.type = "button";
     button.dataset.step = stepKey(s);
@@ -107,6 +127,7 @@ function renderExecution(state, surface) {
   if (focused) [...map.querySelectorAll("button")].find(b => b.dataset.step === focused)?.focus({preventScroll: true});
   const status = part("p", "step-state", stepStates[selected.state] + stepTime(selected));
   status.dataset.state = selected.state;
+  status.hidden = preview;
   detail.replaceChildren(status, part("h2", "", stepName(selected)));
   const item = (label, value) => detail.append(part("div", "step-fact",
     part("small", "", label), value instanceof Node ? value : part("p", "", value)));

@@ -1,15 +1,16 @@
+#execution, #context-rail:has(#start:not([hidden]), #stop:not([hidden])) { max-width: 60rem; }
 #execution { margin: .8rem 0 1.3rem; container: execution / inline-size; }
 #execution > summary { font-size: .95rem; }
 #execution-summary { color: var(--muted); font-weight: 500; font-size: .8rem; margin-left: .5rem; overflow-wrap: anywhere; }
 .execution-layout {
-  display: grid; grid-template-columns: minmax(0, 2.15fr) minmax(15rem, 1fr);
+  display: grid; grid-template-columns: minmax(0, 24rem) minmax(0, 1fr);
   background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
   box-shadow: var(--shadow); margin-top: .7rem;
 }
 #execution-map {
   background: radial-gradient(color-mix(in srgb, var(--border) 75%, transparent) 1px, transparent 1px)
     0 0 / 16px 16px var(--canvas);
-  display: grid; align-content: center; gap: .86rem; border-radius: 14px 0 0 14px;
+  display: grid; align-content: start; gap: .86rem; border-radius: 14px 0 0 14px;
   padding: 1rem; min-width: 0; grid-template-columns: minmax(0,1fr);
 }
 #execution-map > * {position: relative}
@@ -43,16 +44,27 @@
 #execution :is([data-state=running],[data-state=failed],[data-state=retrying]) :is(.step-state, svg) {color: inherit}
 #execution :is([data-state=passed],[data-state=reused]) :is(.step-state, svg),
 #execution .step-state:is([data-state=passed],[data-state=reused]) {color: var(--success)}
-#execution-detail {display: grid; align-content: start; gap: .85rem; padding: 1rem; border-left: 1px solid var(--border); font-size: .85rem; min-width: 0}
+.execution-inspector {
+  display: grid; align-content: start; gap: 1rem; min-width: 0;
+  padding: 1rem; border-left: 1px solid var(--border); font-size: .85rem;
+}
+#execution-detail {display: grid; gap: .85rem; min-width: 0}
 #execution-detail .step-state {border-radius: .4rem; padding: .15rem .42rem;}
 .step-lenses {display: flex; flex-wrap:wrap; gap:.32rem; margin-top:.4rem}
-#estimate {display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,13rem),1fr)); gap:.55rem; margin-bottom: 1rem}
+#brief { display: grid; gap: .8rem; padding-top: 1rem; border-top: 1px solid var(--border); }
+#brief-access, #brief-capacity { color: var(--muted); }
+#brief-capacity:empty { display: none; }
+#estimate {display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,10rem),1fr)); gap:.55rem}
 #estimate > p {grid-column: 1/-1; font-size: .78rem}
 .estimate-item {display:grid; gap:.24rem; color:var(--muted); background:var(--subtle); padding:.72rem; border-radius:9px; font-size:.76rem}
 .estimate-item strong {color:var(--ink); font-size:1.12rem; font-variant-numeric: tabular-nums}
-@container execution (max-width: 49rem) {
-  .execution-layout {grid-template-columns:minmax(0,1fr)}
-  #execution-detail {border:0; border-top:1px solid var(--border)}
+@container execution (max-width: 47rem) {
+  .execution-layout { grid-template-columns: minmax(0, 1fr); max-width: 34rem; }
+  #execution-map {
+    grid-template-columns: minmax(0, 24rem); justify-content: center;
+    border-radius: 14px 14px 0 0;
+  }
+  .execution-inspector { border: 0; border-top: 1px solid var(--border); }
 }
 @container execution (max-width: 27rem) {
   #execution-map {padding: .6rem}
