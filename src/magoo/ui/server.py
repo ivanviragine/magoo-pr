@@ -10,7 +10,7 @@ from importlib import resources
 from pathlib import Path
 from threading import Lock
 from time import monotonic
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import parse_qs, urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -40,7 +40,9 @@ class _Tab(_Input):
 
 
 class _Review(_Tab):
-    target: str = Field(min_length=1, max_length=512)
+    target: str = Field(max_length=512)
+    kind: Literal["pr", "local", "staged", "branch", "stash"] = "pr"
+    base: str = Field(default="", max_length=512)
     recipe: str = ""
     expected_recipe_revision: str | None = None
     tool: str = ""

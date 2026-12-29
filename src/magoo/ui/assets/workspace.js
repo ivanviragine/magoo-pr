@@ -358,7 +358,7 @@ function renderPlanOutcome(state, surface) {
   const {job, previewError} = state;
   const status = reviewStatus(state);
   if (status === "checking") {
-    renderCheckResult(id, "checking", "Checking", [], "Reading the PR and checking the recipe.");
+    renderCheckResult(id, "checking", "Checking", [], "Reading the target and checking the recipe.");
   } else if (status === "check-failed") {
     renderCheckResult(id, "failed", "Check failed", [previewError || job.message || "The plan could not be checked."],
       "Address the issue above and select Preview plan to try again.");
@@ -372,7 +372,7 @@ function renderPlanOutcome(state, surface) {
     renderCheckResult(id, "refused", "Plan refused", job.brief.refusals,
       "Update the recipe or configuration and preview again.");
   } else if (status === "empty") {
-    renderCheckResult(id, "empty", "No changes to review", [], "Choose a PR with changes to preview a plan.");
+    renderCheckResult(id, "empty", "No changes to review", [], "Choose a target with changes to preview a plan.");
   } else {
     renderCheckResult(id, "");
   }
@@ -499,8 +499,8 @@ function renderToolbar(surface) {
   const facts = reading && runId ? factsFor(runId) : {};
   const target = targetLabel((reading && facts.target) || job.options?.target || "");
   if (!target && job.status === "idle") {
-    $("rail-title").textContent = "Review a pull request";
-    $("rail-status").textContent = "Choose a pull request and a recipe.";
+    $("rail-title").textContent = "Review a change";
+    $("rail-status").textContent = "Choose a target and a recipe.";
     $("rail-recipe").textContent = "";
   } else if (surface === "running") {
     $("rail-title").textContent = target || (statuses[job.status] || "Review");
@@ -620,9 +620,33 @@ function renderActive() {
   renderToolbar(shown);
 }
 
+function targetFields(kind) {
+  const local = kind === "local" || kind === "staged";
+  const branch = kind === "branch";
+  launch.elements.kind.value = kind;
+  $("target-reference").hidden = local;
+  launch.elements.target.required = !local;
+  launch.elements.target.readOnly = local;
+  $("target-base").hidden = !branch;
+  launch.elements.base.disabled = !branch;
+  $("target-label").textContent = branch ? "Branch" : kind === "stash" ? "Stash" : "Pull request";
+  launch.elements.target.placeholder = branch ? "feature" : kind === "stash" ? "stash@{0}" : "GitHub PR URL or number";
+  if (local) launch.elements.target.value = kind;
+}
+
+$("target-kind").addEventListener("change", event => {
+  launch.elements.target.value = "";
+  launch.elements.base.value = "";
+  launch.elements.prior.value = "";
+  showPrior();
+  targetFields(event.target.value);
+});
+
 function restoreOptions(state) {
   const options = state.options;
   launch.elements.target.value = options.target || "";
+  launch.elements.base.value = options.base || "";
+  targetFields(options.kind || "pr");
   $("review-recipe").value = options.recipe || "";
   $("tool").value = options.tool || "";
   toolControls();
@@ -698,7 +722,7 @@ function captureOptions() {
   const state = tabStates.get(activeTab);
   if (!state) return;
   state.options = Object.fromEntries(
-    ["target", "recipe", "tool", "model", "effort", "prior"]
+    ["kind", "base", "target", "recipe", "tool", "model", "effort", "prior"]
       .map(name => [name, launch.elements[name].value])
   );
   state.dirty = true;
@@ -739,6 +763,7 @@ command($("new-tab"), newReviewTab);
 async function useRequestedPR(url) {
   const state = tabStates.get(activeTab);
   if (state?.job.status !== "idle" || state.dirty || state.request) await newReviewTab();
+  targetFields("pr");
   launch.elements.target.value = url;
   captureOptions();
   launch.elements.target.focus();
@@ -1965,6 +1990,9 @@ async function connect() {
     toolControls();
     $("startup").hidden = true;
     await poll();
+    const run = Number(parameters.get("run"));
+    if (Number.isSafeInteger(run) && run > 0) await readReport(run);
+    else if (parameters.get("pr")) await useRequestedPR(parameters.get("pr"));
     loadReviewRequests();
     setInterval(poll, 1100);
   } catch (error) {

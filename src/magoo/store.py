@@ -196,7 +196,11 @@ def create_run(root: Path) -> RunFolder:
             candidate.mkdir(mode=0o700)
             with contextlib.suppress(OSError):
                 candidate.chmod(0o700)
-            return RunFolder(root, number)
+            from magoo import archive
+
+            run = RunFolder(root, number)
+            archive.remember(run)
+            return run
         except FileExistsError:
             number += 1
 

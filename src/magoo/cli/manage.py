@@ -51,7 +51,46 @@ def _repo_root(repo: Path) -> Path:
         return repo.resolve()
 
 
+def _linked_runs(root: Path, as_json: bool) -> None:
+    from magoo import archive, store
+    from magoo.report import post
+
+    rows = []
+    for run in archive.associated(root):
+        try:
+            state = run.read_state()
+            if state.get("status") != "done":
+                continue
+            pending = False
+            plan = store.read_json(run.plan)
+            if (
+                plan.get("post") == "draft"
+                and plan["target"]["kind"] == "pr"
+                and not run.posts.exists()
+                and not state.get("delivery")
+            ):
+                with contextlib.suppress(RuntimeError, OSError, ValueError, KeyError, TypeError):
+                    pending = bool(post.load_draft_review(run)[1])
+            rows.append(
+                {
+                    "run": run.id,
+                    "store": archive.key_for(run),
+                    "status": "draft" if pending else "done",
+                }
+            )
+        except (store.StoreError, OSError, KeyError, TypeError, AttributeError):
+            continue
+    if as_json:
+        console.raw(json.dumps({"runs": rows}))
+        return
+    if not rows:
+        console.info("No linked reviews.")
+    for row in rows:
+        console.info(f"{row['status']} · magoo report {row['run']} --store {row['store']}")
+
+
 def cmd_runs(
+    worktrees: Annotated[bool, typer.Option("--worktrees", help="Include linked reports.")] = False,
     repo: opt.RepoOpt = Path("."),
     as_json: opt.Json = False,
 ) -> None:
@@ -60,6 +99,9 @@ def cmd_runs(
     from magoo.findings.evidence import FindingError, load_outcome
 
     root = _repo_root(repo)
+    if worktrees:
+        _linked_runs(root, as_json)
+        return
     rows = []
     for run_id in store.run_ids(root):
         folder = store.RunFolder(root, run_id)
@@ -99,6 +141,7 @@ def cmd_runs(
 
 def cmd_report(
     run_ref: Annotated[str, typer.Argument(help="Run number or `last`.")] = "last",
+    store_id: Annotated[str | None, typer.Option("--store", help="Linked report store.")] = None,
     open_browser: Annotated[
         bool, typer.Option("--open", help="Open report.html in the default browser.")
     ] = False,
@@ -129,7 +172,14 @@ def cmd_report(
     plan: Plan | None = None
     receipts: RunReceipts | None = None
     try:
-        folder = store.find_run(root, run_ref)
+        if store_id is None:
+            folder = store.find_run(root, run_ref)
+        else:
+            from magoo import archive
+
+            folder = archive.find(root, store_id, run_ref)
+            if open_browser or folder.read_state().get("status") != "done":
+                raise store.StoreError("Linked reports are read-only. Choose a finished run.")
     except store.StoreError as exc:
         console.error(str(exc))
         raise typer.Exit(1) from exc
@@ -172,6 +222,8 @@ def cmd_report(
 
         data = html_report.build_report_data(folder, plan, receipts, outcome)
         data.update(evidence(folder, data, members=usage_members))
+    elif store_id is not None:
+        data = html_report.build_report_data(folder, plan, receipts, outcome)
     else:
         data = html_report.write_reports(folder, plan, receipts, outcome)
     if as_json:
@@ -614,7 +666,10 @@ def recipe_new(
     console.hint(f"Inspect resolved seats with: magoo explain -r {shlex.quote(str(written))}")
 
 
-def cmd_tools(as_json: opt.Json = False) -> None:
+def cmd_tools(
+    as_json: opt.Json = False,
+    show_all: Annotated[bool, typer.Option("--all", help="Expand models for absent CLIs.")] = False,
+) -> None:
     """List installed headless Crossby AI tools, known models, and supported efforts."""
     from magoo.engine import catalog
     from magoo.engine.runner import supports_response_schema
@@ -630,7 +685,9 @@ def cmd_tools(as_json: opt.Json = False) -> None:
         console.warn("No headless Crossby AI tools discovered.")
         return
     console.rule("Crossby AI Tools")
-    for item in entries:
+    for item in sorted(entries, key=lambda item: not item["installed"]):
+        if not show_all and not item["installed"]:
+            continue
         status = "installed" if item["installed"] else "not installed"
         schema_note = "native JSON schema" if item["supports_response_schema"] else "JSON-from-text"
         header = f"{item['name']} ({item['id']}) · {status} · {schema_note}"
@@ -648,6 +705,9 @@ def cmd_tools(as_json: opt.Json = False) -> None:
             console.detail(f"models : {', '.join(model_strs)}")
         elif item["takes_model"]:
             console.detail("models : explicit model ID required (no built-in list)")
+    missing = [entry["id"] for entry in entries if not entry["installed"]]
+    if missing and not show_all:
+        console.info(f"Not installed · {', '.join(missing)}. Use magoo tools --all for models.")
 
 
 def cmd_setup(
@@ -702,6 +762,8 @@ def cmd_setup(
     roots_map = _GLOBAL_SKILL_ROOTS if global_install else _PROJECT_SKILL_ROOTS
     base = Path.home() if global_install else _repo_root(repo)
     choice = tool.strip().lower()
+    if choice == "antigravity-cli":
+        choice = "antigravity"
     if choice == "all":
         skill_roots = list(dict.fromkeys(roots_map.values()))
     elif choice in roots_map:

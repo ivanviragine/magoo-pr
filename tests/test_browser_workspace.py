@@ -1697,3 +1697,27 @@ def test_lens_library_api_validates_edits_and_deletes(
     assert removed["lenses"] == []
     assert _request(server, "/api/lenses", token=False)[0] == 401
     assert _request(server, "/api/lens", lens, token=False)[0] == 401
+
+
+@pytest.mark.parametrize("kind", ["branch", "local", "staged", "stash"])
+def test_managed_target_preview(server: ReviewServer, repo_with_branch: Path, kind: str) -> None:
+    ref = "feature"
+    if kind != "branch":
+        (repo_with_branch / "proposal.md").write_text("New content")
+        git("add", "proposal.md", cwd=repo_with_branch)
+        if kind == "stash":
+            git("stash", "push", cwd=repo_with_branch)
+            ref = "stash@{0}"
+        else:
+            ref = kind
+    body = {"tab": 1, "target": ref, "kind": kind, "recipe": "quick", "tool": "claude"}
+    if kind == "branch":
+        body["base"] = "main"
+    status, _ = _request(server, "/api/preview", body)
+    assert status == 202
+    _wait_for_worker(server)
+    review = server.workspace.tabs[1]
+    assert review.prepared, review.snapshot()
+    assert review.prepared.plan.post == "never"
+    assert review.prepared.target.kind == ("local" if kind == "staged" else kind)
+    assert not store.run_ids(repo_with_branch)

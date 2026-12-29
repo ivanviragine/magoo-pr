@@ -293,3 +293,20 @@ A different scope can explain fewer findings. A resolution is a recorded
 outcome, not proof that review caused the fix. Unsuccessful calls and retries
 with a recorded attempt number are overlapping subsets of review spend.
 Later discussion stays separate. Missing prices remain unknown.
+
+### Open a specific review
+
+Use `magoo ui --pr https://github.com/OWNER/REPO/pull/123` to fill the form without
+starting a review. Use `magoo ui --run 7` to read a report in its checkout.
+The managed form also previews local changes (including untracked files),
+staged changes, a branch against a base, or a stash. These reviews stay local.
+
+Run `magoo runs --worktrees` to find completed reports recorded by this version
+in linked worktrees. Use the printed `magoo report N --store KEY` to read one
+after checkout removal. A draft indicates open comments without a recorded
+delivery. Resume, prior reviews and posting still use the original checkout.
+Older runs without a recorded association stay local to their checkout.
+
+`magoo tools` lists installed tools first. Use `--all` for every model or
+`--json` for the complete catalog. For plans and group decisions, see
+[Comitia](https://github.com/ivanviragine/comitia).
