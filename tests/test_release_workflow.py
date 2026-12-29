@@ -24,7 +24,11 @@ def test_upload_authority_is_isolated_from_checked_out_code() -> None:
     assert jobs["publish"]["environment"] == "pypi"
     assert all("run" not in step for step in jobs["publish"]["steps"])
     assert all("checkout" not in step.get("uses", "") for step in jobs["publish"]["steps"])
-    assert "permissions" not in jobs["build"]
+    assert jobs["build"]["permissions"] == {
+        "contents": "read",
+        "actions": "read",
+        "pull-requests": "read",
+    }
     assert "permissions" not in jobs["verify"]
     assert jobs["release-notes"]["permissions"] == {"contents": "write"}
 
