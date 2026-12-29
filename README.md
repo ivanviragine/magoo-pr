@@ -235,3 +235,12 @@ The browser report includes a breakdown of costs and outcomes. Use
 private. The default report retains its whole-run totals. Use `magoo stats`
 for grouped usage across projects, including warnings for unreadable journals
 and calls whose start date had to be approximated.
+
+Use `magoo report 7 --insights` or expand **Review costs and outcomes** in
+the browser. The JSON usage projection adds `insights_v1`. It counts new open
+findings separately from previously open findings revisited in this run,
+and compares file counts and input digests when the prior plan is available.
+A different scope can explain fewer findings. A resolution is a recorded
+outcome, not proof that review caused the fix. Unsuccessful calls and retries
+with a recorded attempt number are overlapping subsets of review spend.
+Later discussion stays separate. Missing prices remain unknown.
