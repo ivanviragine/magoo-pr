@@ -163,6 +163,43 @@ inspect the YAML diff and save a local draft. **Check recipe** validates the
 current fields and lenses. **Check against a PR** checks the resolved plan in
 the editor. Both checks work with unsaved edits.
 
+## Ask Magoo
+
+Open **Ask Magoo** in `magoo ui` with **⌘K** or **Ctrl+K**. Choose an installed
+AI tool and optionally a model and reasoning effort. Opening the drawer
+starts no model. Close with **Esc** and reopen to continue. **Stop** cancels a
+reply. **New chat** clears this conversation and lets you change scope.
+
+- **Discuss runs** opens with the current review or a recent run. Attach up to
+  three runs from this checkout. Ask which blockers remain, why a finding
+  survived the challenge, or what changed between revisions. Each turn reads
+  current run status and reviewer details. Only completed reviews with passing
+  receipts supply findings. Chat cannot revise findings or post to GitHub.
+- **Skill review** sends a PR, staged or local diff to one agent using
+  `magoo-light`. Open it directly from **Review requests**, or enter a target
+  in the drawer. The skill checks nine lenses, challenges possible regressions
+  and prioritizes supported findings. Each answer uses one call. A changed diff
+  requires a new chat. Use a managed review for independent challenges,
+  repository inspection, a saved report or posting.
+
+The CLI uses the same assistant. With no target it opens the last run.
+Pass a question for one answer or add `-i` to continue. Use `/exit` to finish.
+If several tools are installed, choose one at the terminal or pass `--tool`.
+
+```bash
+magoo ask --tool codex
+magoo ask --run 7 --run 8 --tool claude "Which blockers remain?"
+magoo ask --pr 123 --tool codex -i
+magoo ask --staged --tool claude "Check the retry logic"
+magoo ask --local --tool codex
+```
+
+The selected tool receives your question, up to six recent exchanges and
+the selected evidence. Local changes include untracked files. Use `--staged`
+to restrict the diff. Lightweight reviews accept text diffs up to 80 KB.
+Magoo keeps the conversation in memory until reload or exit. Provider and
+tool retention policies still apply. [Access and limits](docs/trust-and-isolation.md)
+
 ## Optional coding-agent skills
 
 Install the bundled skills to start a Magoo review or configure a recipe
@@ -179,7 +216,8 @@ session. Ask it to recheck your fixes or preview comments before posting to
 GitHub.
 
 Use `$magoo` in Codex, `/magoo` in Claude Code or Antigravity CLI, or name the
-skill in your prompt. `magoo-recipe` helps you customize reviewer roles, models,
+skill in your prompt. Use `magoo-light` with a supplied diff for a single-agent
+assessment in your existing session. `magoo-recipe` helps you customize reviewer roles, models,
 and provider limits. To install for one host, add `--tool codex` (or
 `claude`, `antigravity`, `cursor`, `grok`, or `copilot`). Add `--global` to install
 into your account’s skill directories or `--force` to replace installed skill
@@ -192,7 +230,7 @@ lists each tool with its own models and effort options. Crossby also supports
 GitHub Copilot CLI and OpenCode as Magoo review backends.
 [Crossby](https://github.com/ivanviragine/crossby)
 
-Every review starts with a blind, diff-only baseline and a lens-focused pass.
+Every managed review starts with a blind, diff-only baseline and a lens-focused pass.
 A fresh challenger tries to refute draft findings, then a second challenge
 checks the proposed final report. Magoo reports findings only after receipts
 verify that the required stages completed and every candidate was accounted for.

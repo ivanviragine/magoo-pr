@@ -37,6 +37,7 @@ _GLOBAL_SKILL_ROOTS: dict[str, Path] = {
 
 _BUNDLED_SKILLS: tuple[tuple[str, str], ...] = (
     ("magoo", "SKILL.md"),
+    ("magoo-light", "magoo-light/SKILL.md"),
     ("magoo-recipe", "magoo-recipe/SKILL.md"),
 )
 

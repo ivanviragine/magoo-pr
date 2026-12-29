@@ -13,8 +13,9 @@ from time import monotonic
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from magoo.ask import Turn
 from magoo.recipes.form import company_choices, lens_choices
 from magoo.report.markdown import render_markdown
 from magoo.report.walk import ReviewEvent
@@ -24,6 +25,14 @@ from magoo.ui.workspace import Workspace
 
 class _Input(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class _ChatRequest(_Input):
+    request_id: str = Field(pattern="^[a-f0-9-]{36}$")
+
+
+class _Ask(_ChatRequest):
+    turn: Turn
 
 
 class _Tab(_Input):
@@ -134,6 +143,8 @@ class _Resume(_Input):
 
 _ASSETS = {
     "/": ("magoo.ui", "index.html", "text/html"),
+    "/ask.css": ("magoo.ui", "ask.css", "text/css"),
+    "/ask.js": ("magoo.ui", "ask.js", "text/javascript"),
     "/workspace.css": ("magoo.ui", "workspace.css", "text/css"),
     "/workspace.js": ("magoo.ui", "workspace.js", "text/javascript"),
     "/recipes.js": ("magoo.ui", "recipes.js", "text/javascript"),
@@ -330,7 +341,17 @@ class _Handler(BaseHTTPRequestHandler):
         workspace = self.server.workspace
         try:
             body = self._body()
-            if self.path == "/api/preview":
+            if self.path == "/api/ask":
+                try:
+                    chat = _Ask.model_validate_json(body)
+                    reply = workspace.ask(chat.request_id, chat.turn)
+                except ValidationError as exc:
+                    raise ValueError(exc.errors(include_input=False)[0]["msg"]) from None
+                self._json(reply.model_dump())
+            elif self.path == "/api/ask-stop":
+                workspace.stop_answer(_ChatRequest.model_validate_json(body).request_id)
+                self._json({"stopping": True})
+            elif self.path == "/api/preview":
                 state = workspace.preview(**_Review.model_validate_json(body).model_dump())
                 self._json(state, HTTPStatus.ACCEPTED)
             elif self.path == "/api/start":

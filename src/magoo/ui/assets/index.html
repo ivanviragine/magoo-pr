@@ -9,16 +9,19 @@
   <link rel="stylesheet" href="/recipes.css">
   <link rel="stylesheet" href="/execution.css">
   <link rel="stylesheet" href="/markdown.css">
+  <link rel="stylesheet" href="/ask.css">
   <script src="/report.js" defer></script>
   <script src="/execution.js" defer></script>
   <script src="/workspace.js" defer></script>
   <script src="/recipes.js" defer></script>
+  <script src="/ask.js" defer></script>
 </head>
 <body>
   <div class="app">
     <aside class="sidebar">
       <div class="brand"><img class="brand-mark" src="/magoo-logo.png" alt="" width="32" height="32"><strong>Magoo PR</strong></div>
       <span id="project" class="repo-context"></span>
+      <button id="ask-open" type="button" aria-haspopup="dialog" aria-controls="ask-panel" aria-keyshortcuts="Meta+k Control+k">Ask Magoo <kbd aria-hidden="true">⌘ K</kbd></button>
       <button id="new-tab" type="button">+ New review</button>
       <p class="side-label">Reviews</p>
       <div id="review-tabs" role="tablist" aria-label="Reviews"></div>
@@ -451,6 +454,56 @@
     <p>Press Ctrl+C or ⌘C to copy the selected text.</p>
     <textarea readonly aria-label="Text to copy" rows="8"></textarea>
     <button id="close-copy" type="button">Close</button>
+  </dialog>
+  <dialog id="ask-panel" aria-labelledby="ask-title">
+    <header class="actions">
+      <img src="/magoo-logo.png" width="30" height="30" alt="">
+      <h2 id="ask-title">Ask Magoo</h2>
+      <button id="ask-new" type="button">New chat</button>
+      <button id="ask-close" type="button" aria-label="Close Ask Magoo">×</button>
+    </header>
+    <div id="ask-scroll">
+      <fieldset id="ask-settings">
+        <div id="ask-options">
+          <label>AI tool<select id="ask-tool"></select></label>
+          <label>Model<select id="ask-model"></select></label>
+          <label>Effort<select id="ask-effort"></select></label>
+        </div>
+        <div class="ask-modes">
+          <button id="ask-discuss" type="button" aria-pressed="true">Discuss runs</button>
+          <button id="ask-light" type="button" aria-pressed="false">Skill review</button>
+        </div>
+        <div id="ask-run-context">
+          <label for="ask-select">Attach up to three runs</label>
+          <select id="ask-select"></select>
+          <div class="actions" id="ask-chips"></div>
+        </div>
+        <div id="ask-diff-context" hidden>
+          <label>Review target
+            <select id="ask-mode">
+              <option value="pr">Pull request</option>
+              <option value="staged">Staged changes</option>
+              <option value="local">All local changes, including untracked files</option>
+            </select>
+          </label>
+          <input id="ask-pr" aria-label="PR number or URL" placeholder="PR number or URL" maxlength="512">
+        </div>
+        <p class="hint" id="ask-privacy"></p>
+        <div id="ask-suggestions"></div>
+      </fieldset>
+      <p id="ask-context" class="hint" hidden></p>
+      <div id="ask-log" role="log" aria-label="Conversation"></div>
+    </div>
+    <form id="ask-form">
+      <p role="status" id="ask-progress"></p>
+      <p role="alert" id="ask-error"></p>
+      <textarea id="ask-question" aria-label="Message Ask Magoo" rows="3" maxlength="4000"></textarea>
+      <div class="section-heading">
+        <span class="hint">Enter to send · Shift+Enter for a new line</span>
+        <button id="ask-stop" type="button" hidden>Stop</button>
+        <button id="ask-send" class="primary" type="submit">Send</button>
+      </div>
+    </form>
   </dialog>
 </body>
 </html>

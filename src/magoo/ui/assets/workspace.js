@@ -768,7 +768,9 @@ function renderReviewRequestGroup(label, requests) {
     }
     const use = makeButton("Use PR", () => useRequestedPR(request.url));
     use.setAttribute("aria-label", `Use PR #${request.number} from ${request.repository}`);
-    row.append(detail, use);
+    const light = makeButton("Skill review", () => askMagoo.open({pr: request.url}));
+    light.setAttribute("aria-label", `Skill review #${request.number} from ${request.repository}`);
+    row.append(detail, part("div", "actions", use, light));
     list.append(row);
   }
   group.append(heading, list);
@@ -1001,6 +1003,7 @@ function showRuns(runs) {
   const key = JSON.stringify(runs);
   if (key === runKey) return;
   runKey = key;
+  if (window.askMagoo) askMagoo.refresh();
   const container = $("run-list");
   container.replaceChildren();
   if (!runs.length) container.textContent = "No saved runs for this repository.";
@@ -1022,7 +1025,7 @@ function showRuns(runs) {
     info.append(heading, detail);
     const actions = document.createElement("div");
     actions.className = "actions";
-    actions.append(...runActions(run));
+    actions.append(...runActions(run), makeButton("Ask Magoo", () => askMagoo.open({run: run.id})));
     row.append(info, actions);
     container.append(row);
   }

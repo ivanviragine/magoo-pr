@@ -75,6 +75,24 @@ restrictions for each seat, including the final challenger. Use
 `--providers openai,anthropic` or a recipe allowlist to refuse any route outside
 those companies. Provider routing and restrictions are recorded in `plan.json`.
 
+## Ask Magoo
+
+Ask Magoo uses a fresh temporary directory per answer. It requests the same
+read-only protections as the baseline, with no checkout or additional
+readable directories granted. Outside reads depend on the selected adapter's
+isolation support. The saved plan or the lightweight target's resolved default
+configuration supplies the provider limits and baseline isolation requirement.
+Comparisons must satisfy every attached plan. Run questions use a selection of
+saved review fields, which can include code excerpts and dismissal reasons.
+The workspace also supplies active phases when available.
+
+A lightweight review sends the diff and the bundled skill with Magoo's lens
+checklists and classification rules. The agent has one turn to assess and
+challenge its own findings. These answers are advisory. They create no
+review receipts, report, posting approval or changes to a saved run.
+Crossby records usage separately under `magoo.review.ask` and
+`magoo.review.light`. Chat history stays out of review journals.
+
 ## What the receipts verify
 
 | Phase | Check |

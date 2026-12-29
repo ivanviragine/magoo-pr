@@ -23,8 +23,11 @@ the session.
 
 ## Set up review defaults
 
-`magoo setup` installs both skills and opens the built-in recipe configurator in a
-terminal. The editor can assign one backend to all seats in a recipe or edit
+For a single-agent assessment of a supplied diff use `magoo-light`. To ask
+about existing runs in a terminal, use `magoo ask --run last`.
+
+`magoo setup` installs the bundled skills and opens the built-in recipe
+configurator in a terminal. The editor can assign one backend to all seats in a recipe or edit
 individual stages and reviewers. For agent-assisted setup, run
 `magoo setup --preview` to see installed tools, available model IDs, proposed
 seats, and provider routes. Check the selected
