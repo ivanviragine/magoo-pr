@@ -1,8 +1,7 @@
 name: CI
+run-name: "CI #${{ github.event.pull_request.number || 'manual' }} at ${{ github.sha }}"
 
 on:
-  push:
-    branches: [main]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -15,6 +14,31 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  prior:
+    if: >-
+      github.event_name == 'pull_request' && github.base_ref == 'main' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.head_ref, 'release-please--')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      reuse: ${{ steps.proof.outputs.reuse }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # Test merge, base and the base's parent.
+          fetch-depth: 3
+      - name: Verify release edits and CI on the base
+        id: proof
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci_reuse.py release-pr
+
   lint:
     runs-on: ubuntu-latest
     steps:
@@ -48,6 +72,9 @@ jobs:
         run: ./scripts/check.sh --types
 
   test:
+    needs: prior
+    # Ordinary PRs skip the lookup and always run the full matrix.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -64,8 +91,19 @@ jobs:
         run: uv python install ${{ matrix.python-version }}
       - name: Install dependencies
         run: uv sync --all-extras --locked --python ${{ matrix.python-version }}
-      - name: Run tests
+      - name: Run the full suite
+        if: needs.prior.outputs.reuse != 'true'
         run: ./scripts/test.sh
+      - name: Test the release metadata and package
+        if: needs.prior.outputs.reuse == 'true'
+        run: >-
+          ./scripts/test.sh tests/test_distribution.py
+          tests/test_versioning.py
+          tests/test_release_contract.py
+          tests/test_release_preflight.py
+          tests/test_release_package.py
+          tests/test_release_workflow.py
+          tests/test_ci_reuse.py
 
   packaging:
     runs-on: ubuntu-latest
