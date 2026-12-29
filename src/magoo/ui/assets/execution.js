@@ -21,7 +21,7 @@ function renderEstimate(estimate) {
     metric("Estimated duration", estimate.samples ? (estimate.seconds < 1 ? "< 1s" : elapsed(estimate.seconds)) : "No history",
       estimate.samples ? sample(estimate.samples) : elapsed(estimate.timeout) + " limit per turn"),
     metric("Estimated cost", money, estimate.cost_samples
-      ? sample(estimate.cost_samples) + " with full costs" : "No complete USD data"),
+      ? sample(estimate.cost_samples) + " with full costs [Calculated · history]" : "No complete USD data"),
     part("p", "hint", "Medians from recent local reviews with matching seats and similar file counts. Costs use only provider-reported charges, including retries.")
   );
 }

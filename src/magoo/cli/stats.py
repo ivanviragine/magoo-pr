@@ -64,7 +64,7 @@ def stats(
         "Input tokens",
         "Output tokens",
         "Total tokens",
-        "USD",
+        "Provider USD",
     ):
         table.add_column(label)
     for group in groups:

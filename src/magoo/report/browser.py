@@ -479,7 +479,7 @@ def _review_evidence(
         ]
         if usage and usage.get("count"):
             cost = usage.get("reported_cost_usd")
-            cost_text = f" · ${cost:.2f} reported" if cost is not None else ""
+            cost_text = f" · ${cost:.2f} reported [Provider]" if cost is not None else ""
             facts.append(
                 _fact(
                     "Model usage",
@@ -920,7 +920,7 @@ def render_html(
         )
     if usage and usage.get("count"):
         cost = usage.get("reported_cost_usd")
-        cost_text = f" · ${cost:.2f} reported" if cost is not None else ""
+        cost_text = f" · ${cost:.2f} reported [Provider]" if cost is not None else ""
         parts.append(
             f"<p class='muted'>{_esc(usage['count'])} sessions · "
             f"{_esc(usage['session_seconds'])}s model time{cost_text}</p>"

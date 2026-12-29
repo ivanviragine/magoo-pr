@@ -377,7 +377,9 @@ def test_follow_retry_to_finding(page: Page, monkeypatch: pytest.MonkeyPatch) ->
     page.locator("#customize summary").click()
     page.locator("#preview").click()
     expect(page.locator("#estimate")).to_contain_text("$0.30", timeout=12000)
-    expect(page.locator("#estimate")).to_contain_text("1 review with full costs")
+    expect(page.locator("#estimate")).to_contain_text(
+        "1 review with full costs [Calculated · history]"
+    )
     expect(page.locator("#execution-title")).to_have_text("Review plan")
 
 
