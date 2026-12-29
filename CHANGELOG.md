@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.27.0](https://github.com/ivanviragine/magoo-pr/compare/v0.26.0...v0.27.0) (2026-12-29)
+
+
+### Features
+
+* **stats:** label provider costs and historical estimates with Crossby 0.95.0 ([#121](https://github.com/ivanviragine/magoo-pr/issues/121)) ([d5c9c2d](https://github.com/ivanviragine/magoo-pr/commit/d5c9c2d2dda29263735ada19701ac811116fb1a9))
+
 ## [0.26.0](https://github.com/ivanviragine/magoo-pr/compare/v0.25.0...v0.26.0) (2026-12-29)
 
 
