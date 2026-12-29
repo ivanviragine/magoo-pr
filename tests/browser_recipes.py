@@ -14,7 +14,7 @@ from tests.test_pipeline_and_receipts import _ok_result, _reviewer_payload
 
 from magoo.engine import pipeline
 from magoo.recipes.loader import parse_recipe
-from magoo.ui import workspace
+from magoo.ui import review_requests, workspace
 from magoo.ui.server import ReviewServer
 
 services = test_browser_workspace.services
@@ -427,7 +427,13 @@ def test_ask_magoo(
     def reply(request: AskRequest, **kwargs: Any) -> AskResult:
         calls.append(request.prompt)
         return _ok_result(request, {}).model_copy(
-            update={"output": api.TextOutput(text="Consider F1. <script>unexpected()</script>")}
+            update={
+                "output": api.TextOutput(
+                    text="**Consider F1.** "
+                    "[Thread](https://github.com/acme/demo/pull/123#discussion_r42)"
+                    "\n\n- `app.py` <script>unexpected()</script>"
+                )
+            }
         )
 
     monkeypatch.setattr(api, "ask", reply)
@@ -436,6 +442,16 @@ def test_ask_magoo(
     panel = page.locator("#ask-panel")
     expect(panel).to_be_visible()
     expect(panel.locator("#ask-light")).to_have_attribute("aria-pressed", "true")
+    if width > 680:
+        grip = panel.locator("#ask-resize")
+        grip.press("Home")
+        expect(grip).to_have_attribute("aria-valuenow", "410")
+        grip.press("ArrowLeft")
+        expect(grip).to_have_attribute("aria-valuenow", "442")
+        panel.locator("#ask-expand").click()
+        expect(grip).to_have_attribute("aria-valuenow", str(width))
+        panel.locator("#ask-expand").click()
+        expect(grip).to_have_attribute("aria-valuenow", "442")
     page.locator("#ask-pr").fill("123")
     page.locator("#ask-effort").select_option("high")
     assert not calls
@@ -443,6 +459,10 @@ def test_ask_magoo(
     page.locator("#ask-send").click()
     expect(page.locator("#ask-log")).to_contain_text("Consider F1.")
     expect(page.locator("#ask-log script")).to_have_count(0)
+    expect(panel.locator(".markdown strong")).to_have_text("Consider F1.")
+    expect(panel.locator(".markdown li code")).to_have_text("app.py")
+    expect(panel.locator(".markdown a")).to_have_attribute("rel", "noopener noreferrer")
+    assert "Live GitHub discussion" not in calls[0]
     expect(page.locator("#ask-settings")).to_be_hidden()
     page.locator("#ask-question").fill("Why?")
     page.keyboard.press("Escape")
@@ -451,11 +471,26 @@ def test_ask_magoo(
     expect(page.locator("#ask-question")).to_have_value("Why?")
     page.locator("#ask-question").press("Enter")
     expect(page.locator("#ask-log article")).to_have_count(4)
+    assert "Live GitHub discussion" in calls[-1]
     assert "Consider F1." in calls[-1] and "magoo-light" in calls[0]
     page.locator("#ask-new").click()
     page.locator("#ask-close").click()
     first, second = review(server), review(server)
     page.locator('[data-page="runs"]').click()
+    tools = page.locator("#run-tools")
+    expect(page.locator(".run-row .list-status").filter(has_text="Complete")).to_have_count(2)
+    assert tools.evaluate("e => e.scrollWidth <= e.clientWidth")
+    tools.get_by_role("button", name="Running").click()
+    expect(page.locator(".run-row")).to_have_count(0)
+    tools.get_by_text("Clear filters").click()
+    if width < 680:
+        tools.locator(".browse-expand").click()
+    tools.get_by_label("Target", exact=True).select_option("pr")
+    tools.get_by_label("Started", exact=True).select_option("1")
+    tools.get_by_label("Sort by").select_option("old")
+    expect(page.locator(".run-row").first).to_contain_text(f"Run {first} ·")
+    tools.locator("input").fill(f"Run {first}")
+    expect(page.locator(".run-row")).to_have_count(1)
     page.locator(".run-row").filter(has_text=f"Run {first} ·").get_by_text("Ask Magoo").click(
         timeout=10000
     )
@@ -464,6 +499,7 @@ def test_ask_magoo(
     page.locator("#ask-suggestions button").first.click()
     page.locator("#ask-send").click()
     expect(page.locator("#ask-log")).to_contain_text("Consider F1.")
+    expect(panel.locator(".ask-source")).to_contain_text("acme/demo#123")
     assert "magoo-light" not in calls[-1] and calls[-1].count('"id": "F1"') == 2
 
 
@@ -517,5 +553,74 @@ def test_ask_inbox_to_live_review(page: Page, monkeypatch: pytest.MonkeyPatch) -
         page.locator("#ask-send").click()
         expect(page.locator("#ask-log")).to_contain_text("Running")
         assert '"active_phases": ["reviewer"]' in prompts[-1]
+        assert "Live GitHub discussion" in prompts[-1]
     finally:
         release.set()
+
+
+def test_request_filters_and_personal_tags(page: Page, monkeypatch: pytest.MonkeyPatch) -> None:
+    def pending() -> dict[str, Any]:
+        def item(number: int, title: str, repository: str = "acme/demo") -> dict[str, Any]:
+            return {
+                "title": title,
+                "url": f"https://github.com/{repository}/pull/{number}",
+                "repository": repository,
+                "number": number,
+                "direct": number != 121,
+                "teams": ["acme/platform"] if number != 122 else [],
+                "author": "sara",
+                "labels": ["bug", "backend"] if number == 120 else [],
+                "draft": number == 121,
+                "decision": "CHANGES_REQUESTED" if number == 120 else "",
+                "created": "2026-11-23T03:00:00Z",
+                "updated": "2026-11-26T09:00:00Z",
+            }
+
+        return {
+            "login": "reviewer",
+            "warnings": [],
+            "requests": [
+                item(120, "Prevent duplicate events when a session is retried"),
+                item(121, "Handle missing credentials on startup"),
+                item(122, "Add workspace filters to the dashboard", "acme/web"),
+            ],
+        }
+
+    monkeypatch.setattr(review_requests, "pending_review_requests", pending)
+    page.unroute("**/api/review-requests")
+    page.locator(".review-tab").get_by_role("tab").click()
+    page.locator("#refresh-review-requests").click()
+    tools = page.locator("#request-tools")
+    rows = page.locator(".request-group li")
+    expect(rows).to_have_count(3)
+    expect(page.locator(".request-group")).to_have_count(2)
+    tools.get_by_role("button", name="For me").click()
+    expect(rows).to_have_count(2)
+    tools.get_by_role("button", name="My teams").click()
+    expect(rows).to_have_count(2)
+    tools.get_by_label("State", exact=True).select_option("draft")
+    expect(rows).to_have_count(1)
+    expect(rows).to_contain_text("Draft")
+    tools.get_by_text("Clear filters").click()
+    rows.first.locator(".edit-tags").click()
+    page.locator("#tag-suggestions").get_by_text("Urgent").click()
+    page.locator("#tag-save").click()
+    expect(rows.first.locator(".personal")).to_have_text("Urgent")
+    tools.get_by_label("Label or tag").select_option("tag:Urgent")
+    expect(rows).to_have_count(1)
+    with page.expect_response("**/api/review-requests"):
+        page.locator("#refresh-review-requests").click()
+    expect(page.locator("#refresh-review-requests")).to_be_enabled()
+    expect(rows.first.locator(".personal")).to_have_text("Urgent")
+    expect(rows).to_have_count(1)
+    tools.get_by_label("Label or tag").select_option("label:bug")
+    expect(rows).to_have_count(1)
+    tools.get_by_text("Clear filters").click()
+    page.set_viewport_size({"width": 390, "height": 844})
+    tools.scroll_into_view_if_needed()
+    tools.locator(".browse-expand").click()
+    tools.get_by_label("Group by").select_option("flat")
+    expect(page.locator(".request-group")).to_have_count(1)
+    tools.locator("input").fill("acme/web")
+    expect(rows).to_have_count(1)
+    assert page.locator("#review-requests").evaluate("e => e.scrollWidth <= e.clientWidth")

@@ -8,6 +8,45 @@ window.askMagoo = (() => {
   let light = false, initialized = false, pending = "", scope = "";
   let runs = [], history = [], openedRun;
 
+  const grip = $("ask-resize"), expand = $("ask-expand");
+  let previousWidth, dragStart;
+  function resize(width) {
+    panel.style.setProperty("--chat-width", Math.max(410, Math.min(innerWidth, width)) + "px");
+  }
+  function describeSize() {
+    if (!panel.open) return;
+    const width = panel.offsetWidth;
+    const action = width >= innerWidth ? "Restore chat width" : "Expand chat";
+    expand.title = action;
+    expand.setAttribute("aria-label", action);
+    expand.textContent = width >= innerWidth ? "⤡" : "⤢";
+    grip.setAttribute("aria-valuemin", Math.min(410, innerWidth));
+    grip.setAttribute("aria-valuemax", innerWidth);
+    grip.setAttribute("aria-valuenow", width);
+    grip.setAttribute("aria-valuetext", width + " pixels wide");
+  }
+  expand.onclick = () => {
+    if (panel.offsetWidth >= innerWidth) resize(previousWidth || 680);
+    else { previousWidth = panel.offsetWidth; resize(innerWidth); }
+  };
+  grip.onpointerdown = event => {
+    if (event.button !== 0) return;
+    dragStart = panel.offsetWidth + event.clientX;
+    grip.setPointerCapture(event.pointerId);
+  };
+  grip.onpointermove = event => {
+    if (grip.hasPointerCapture(event.pointerId)) resize(dragStart - event.clientX);
+  };
+  grip.onkeydown = event => {
+    const widths = {ArrowLeft: panel.offsetWidth + 32, ArrowRight: panel.offsetWidth - 32,
+      Home: 410, End: innerWidth};
+    if (!Object.hasOwn(widths, event.key)) return;
+    event.preventDefault();
+    resize(widths[event.key]);
+  };
+  new ResizeObserver(describeSize).observe(panel);
+  window.addEventListener("resize", describeSize);
+
   function efforts() {
     const levels = effortsFor(tool.value, model.value);
     effort.replaceChildren(new Option("Default", ""), ...levels.map(v => new Option(v, v)));
@@ -55,14 +94,23 @@ window.askMagoo = (() => {
     $("ask-discuss").setAttribute("aria-pressed", String(!light));
     $("ask-light").setAttribute("aria-pressed", String(light));
     pr.hidden = mode.value !== "pr";
+    $("ask-github-option").hidden = light ? mode.value !== "pr" :
+      !runs.some(id => {
+        const run = latestRuns.find(r => r.id === id);
+        return !run || run.target?.startsWith("pr:");
+      });
+    const github = !$("ask-github-option").hidden && $("ask-github").checked;
     $("ask-privacy").textContent = light
       ? "One agent uses the Magoo skill on the diff only. No managed run or GitHub post. " +
         (mode.value === "local" ? "Includes untracked files. " : "") +
-        "The selected tool receives the diff and recent chat."
-      : "The selected tool receives recent chat and the attached runs’ status, reviewer details and recorded findings. Chat stays in this tab until reload.";
+        "The selected tool receives the diff and recent chat." +
+        (github ? " Follow-ups also include GitHub comments, reviews and threads." : "")
+      : "The selected tool receives recent chat and the attached runs’ status, reviewer details and recorded findings." +
+        (github ? " Each reply checks GitHub comments, reviews and inline threads." : "");
     const suggestions = light ? ["Look for regressions and suggest tests.", "Which changes could block merging?"]
       : runs.length > 1 ? ["What changed between these runs?", "Which findings are still open?"]
       : ["Summarize the blockers and next steps.", "What evidence supports the top finding?"];
+    if (github && !light) suggestions.push("Do any GitHub comments already cover these findings? Link the matching threads.");
     $("ask-suggestions").replaceChildren(...suggestions.map(text => {
       const button = part("button", "", text);
       button.type = "button";
@@ -114,7 +162,7 @@ window.askMagoo = (() => {
   function message(who, text, css = "") {
     const item = part("article", css, part("strong", "", who), text);
     log.append(item);
-    item.scrollIntoView({block: "nearest"});
+    item.scrollIntoView({block: css === "ask-user" ? "nearest" : "start"});
     return item;
   }
 
@@ -133,6 +181,7 @@ window.askMagoo = (() => {
       tool: tool.value, model: model.value, effort: effort.value,
       mode: light ? mode.value : "runs", runs: light ? [] : runs,
       target: light && mode.value === "pr" ? pr.value.trim() : "",
+      github: !$("ask-github-option").hidden && $("ask-github").checked,
       question: text, history, scope,
     };
     pending = crypto.randomUUID();
@@ -144,9 +193,13 @@ window.askMagoo = (() => {
       const reply = await api("ask", {request_id: pending, turn});
       scope = reply.scope;
       history = [...history, {question: text, answer: reply.answer}].slice(-6);
-      $("ask-context").textContent = (light ? "Skill review · Diff only · " : "") + reply.label;
+      $("ask-context").textContent = (light ? "Skill review · " : "") + reply.label;
       controls();
-      message(tool.value + " · " + reply.model, reply.answer);
+      const body = part("div", "ask-reply");
+      // Only the server's sanitized review Markdown renderer supplies HTML.
+      body.innerHTML = reply.html;
+      for (const source of reply.sources) body.append(part("p", "ask-source", "GitHub · " + source));
+      message(tool.value + " · " + reply.model, body);
     } catch (err) {
       item.remove();
       question.value = text;
@@ -169,6 +222,7 @@ window.askMagoo = (() => {
   tool.onchange = models;
   model.onchange = efforts;
   mode.onchange = refresh;
+  $("ask-github").onchange = refresh;
   $("ask-form").onsubmit = send;
   $("ask-stop").onclick = async () => {
     const id = pending;

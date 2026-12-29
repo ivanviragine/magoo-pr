@@ -86,6 +86,17 @@ Comparisons must satisfy every attached plan. Run questions use a selection of
 saved review fields, which can include code excerpts and dismissal reasons.
 The workspace also supplies active phases when available.
 
+For PR runs and PR skill follow-ups, the UI and CLI default to including
+live GitHub discussion. Magoo queries the linked base repository and PR via
+the signed-in GitHub CLI. The selected AI tool receives comment text,
+authors, timestamps, links, thread locations and resolution status as
+untrusted evidence. Magoo reads up to 50 conversation comments, 50 reviews
+and 50 threads with up to 20 comments each. It limits each comment to 2,400
+characters and shares a content budget of up to 40 KB across attached PRs.
+Check the coverage notice before concluding that a finding has no prior
+discussion. Disable **Include live GitHub discussion** or use
+`--no-github` to omit this data. Chat cannot post replies or resolve threads.
+
 A lightweight review sends the diff and the bundled skill with Magoo's lens
 checklists and classification rules. The agent has one turn to assess and
 challenge its own findings. These answers are advisory. They create no

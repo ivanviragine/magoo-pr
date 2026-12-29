@@ -15,6 +15,7 @@ from typer.testing import CliRunner
 from magoo import store
 from magoo.ask import Exchange, Turn, answer
 from magoo.cli.main import app
+from magoo.targets import discussion
 from magoo.ui.server import ReviewServer
 
 services = browser.services
@@ -205,6 +206,9 @@ def test_ask_cli_latest_and_incomplete_run(
     assert result.exit_code == 0 and "Check F1." in result.output
     assert '"status": "stopped"' in calls[0].prompt
     assert "challenge_summary" not in calls[0].prompt
+    assert "Live GitHub discussion" in calls[0].prompt
+    offline = CliRunner().invoke(app, ["ask", "-C", str(root), "--no-github", "How did it end?"])
+    assert offline.exit_code == 0 and "Live GitHub discussion" not in calls[-1].prompt
 
 
 def test_lightweight_binary_and_text(repo_with_branch: Path, calls: list[api.AskRequest]) -> None:
@@ -262,3 +266,68 @@ def test_lightweight_applies_provider_limits_after_switching_tools(
     with pytest.raises(ValueError, match="Provider policy"):
         answer(repo_with_branch, turn, Event())
     assert len(calls) == 1
+
+
+def test_live_pr_discussion(
+    server: ReviewServer, calls: list[api.AskRequest], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = server.workspace.root
+    seen = []
+
+    def read(url: str) -> dict[str, Any]:
+        seen.append(url)
+
+        def comment(text: str) -> dict[str, Any]:
+            return {"author": {"login": "reader"}, "url": url + "#discussion_r42", "body": text}
+
+        return {
+            "state": "OPEN",
+            "headRefOid": "new-head",
+            "comments": {"nodes": [comment("Top level")], "totalCount": 2},
+            "reviews": {
+                "nodes": [{**comment("Review summary"), "state": "COMMENTED"}],
+                "totalCount": 1,
+            },
+            "reviewThreads": {
+                "nodes": [
+                    {
+                        "path": "app.py",
+                        "line": None,
+                        "originalLine": 34,
+                        "isResolved": True,
+                        "isOutdated": True,
+                        "comments": {"nodes": [comment("Already discussed")], "totalCount": 1},
+                    }
+                ],
+                "totalCount": 1,
+            },
+        }
+
+    monkeypatch.setattr(discussion, "_read", read)
+    turn = Turn(tool="claude", runs=[review(server), review(server)], question="Similar comments?")
+    assert not answer(root, turn, Event()).sources and not seen
+    online = turn.model_copy(update={"github": True})
+    reply = answer(root, online, Event())
+    assert seen == ["https://github.com/acme/demo/pull/123"]
+    assert "(partial)" in reply.sources[0]
+    for text in (
+        "Already discussed",
+        "Review summary",
+        "Top level",
+        "#discussion_r42",
+        '"resolved": true',
+        '"outdated": true',
+        '"line": 34',
+        '"coverage": "partial"',
+    ):
+        assert text in calls[-1].prompt
+    assert '"threads": []' in discussion.discussion(seen[0], 1)[0]
+
+    def denied(url: str) -> dict[str, Any]:
+        raise OSError("private details")
+
+    monkeypatch.setattr(discussion, "_read", denied)
+    failed = answer(root, online, Event())
+    assert "unavailable" in failed.sources[0]
+    assert '"coverage": "unavailable"' in calls[-1].prompt
+    assert "private details" not in calls[-1].prompt

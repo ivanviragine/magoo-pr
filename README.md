@@ -130,9 +130,18 @@ magoo ui
 ```
 
 **Review requests** lists open PRs across repositories for your signed-in
-GitHub CLI account. Each repository shows direct and team requests, with
-team names on the matching PRs. Select **Use PR** to fill the review form
-or **Refresh** to update the list.
+GitHub CLI account. Switch between **All**, **For me** and **My teams**.
+A PR requested both ways appears once with both badges. Search by title,
+number or author, filter by repository, team, state, label or update date,
+and sort within repositories or across the whole list. **+ Tag** saves
+personal tags locally under `MAGOO_HOME/review-tags` for your account and
+PR URL. GitHub labels stay unchanged. Select **Use PR** to fill the review
+form or **Refresh** to update the list.
+
+**Runs** shows the last 30 runs in this checkout. Search by PR or run ID,
+switch to running reviews, blockers or resumable runs, and filter by
+status, recipe, target, findings, GitHub posting status and start date.
+Open **•••** for additional actions such as posting or resuming a review.
 
 Paste a PR link or enter its number, choose a recipe, preview the plan, and
 start the review. The preview shows planned sessions and estimates duration
@@ -169,6 +178,9 @@ Open **Ask Magoo** in `magoo ui` with **⌘K** or **Ctrl+K**. Choose an installe
 AI tool and optionally a model and reasoning effort. Opening the drawer
 starts no model. Close with **Esc** and reopen to continue. **Stop** cancels a
 reply. **New chat** clears this conversation and lets you change scope.
+Replies render Markdown, including code, tables and links. On desktop,
+select **Expand chat** to fill the window. Drag the left edge or focus it
+and use the arrow keys, Home or End to adjust the width.
 
 - **Discuss runs** opens with the current review or a recent run. Attach up to
   three runs from this checkout. Ask which blockers remain, why a finding
@@ -181,6 +193,15 @@ reply. **New chat** clears this conversation and lets you change scope.
   and prioritizes supported findings. Each answer uses one call. A changed diff
   requires a new chat. Use a managed review for independent challenges,
   repository inspection, a saved report or posting.
+
+For PR runs, try “Do any comments already cover F1? Link the threads.”
+With **Include live GitHub discussion** enabled (the default), Magoo uses
+`gh` to read conversation comments, reviews and inline threads on each
+turn, including resolved and outdated threads. Skill reviews of PRs
+include discussion starting with the first follow-up. Each reply shows
+the counts supplied to the tool and flags partial or unavailable results.
+Turn this off before starting a chat or pass `--no-github` to skip reading
+discussion. A PR skill review still needs GitHub to resolve the diff.
 
 The CLI uses the same assistant. With no target it opens the last run.
 Pass a question for one answer or add `-i` to continue. Use `/exit` to finish.

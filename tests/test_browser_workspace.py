@@ -34,7 +34,7 @@ from magoo.method.lenses import LENSES
 from magoo.recipes import loader, starter_defaults
 from magoo.report import walk
 from magoo.review_events import ConversationEvent, EventType
-from magoo.targets import branch, pr
+from magoo.targets import branch, discussion, pr
 from magoo.targets.base import PullRequestIdentity
 from magoo.ui import review_requests, workspace
 from magoo.ui.execution import estimate
@@ -61,6 +61,17 @@ def _ask(request: AskRequest, **kwargs: Any) -> AskResult:
 def services(
     repo_with_branch: Path, magoo_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[dict[str, str], list[dict[str, object]]]:
+    monkeypatch.setattr(
+        discussion,
+        "_read",
+        lambda url: {
+            "state": "OPEN",
+            "headRefOid": "abc",
+            "reviewThreads": {"nodes": [], "totalCount": 0},
+            "reviews": {"nodes": [], "totalCount": 0},
+            "comments": {"nodes": [], "totalCount": 0},
+        },
+    )
     target = branch.resolve(repo_with_branch, "feature")
     target.kind = "pr"
     target.label = "#123 Add div"
@@ -165,6 +176,12 @@ def test_review_requests_match_current_viewer_and_their_teams(
             "repository": {"nameWithOwner": repository},
             "number": number,
             "title": f"PR {number}",
+            "author": {"login": "writer"},
+            "createdAt": "2026-09-01T01:23:45Z",
+            "updatedAt": "2026-09-02T01:23:45Z",
+            "isDraft": True,
+            "reviewDecision": "REVIEW_REQUIRED",
+            "labels": {"nodes": [{"name": "bugs"}]},
             "state": "OPEN",
             "reviewRequests": {
                 "pageInfo": {"hasNextPage": False},
@@ -223,6 +240,24 @@ def test_review_requests_match_current_viewer_and_their_teams(
     ] == expected
     assert payload["requests"][0]["url"] == "https://github.example.com/Acme/demo/pull/12"
     assert bool(payload["warnings"]) == (not team_access)
+    row = payload["requests"][0]
+    assert row["author"] == "writer" and row["draft"]
+    assert row["created"].startswith("2026-09-01") and row["updated"].startswith("2026-09-02")
+    assert row["decision"] == "REVIEW_REQUIRED" and row["labels"] == ["bugs"]
+    edit = {"login": payload["login"], "url": row["url"], "tags": [" Follow  up ", "follow UP"]}
+    endpoint = "/api/review-tags"
+    assert _request(server, endpoint, edit, token=False)[0] == 401
+    for invalid in (
+        {"login": "other"},
+        {"url": row["url"] + "0"},
+        {"tags": ["a"] * 13},
+        {"tags": ["a" * 33]},
+    ):
+        assert _request(server, endpoint, {**edit, **invalid})[0] == 400
+    assert _request(server, endpoint, edit) == (200, {"tags": ["Follow up"]})
+    rows = _request(server, "/api/review-requests")[1]["requests"]
+    assert rows[0]["tags"] == ["Follow up"] and rows[-1]["tags"] == []
+    assert _request(server, endpoint, {**edit, "tags": []}) == (200, {"tags": []})
 
 
 def test_recipe_library_and_repair_preserve_draft_revision(
