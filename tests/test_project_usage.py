@@ -239,5 +239,7 @@ def test_insights_reconcile_direct_parent_and_exclude_discussion(repo, magoo_hom
     assert stats["unsuccessful"]["amount"] == "2" and stats["retries"]["amount"] == "4"
     assert "100 → 5" in insight_lines(stats)[1] and stats["material_changed"]
     assert "members" not in report["usage_summary_v1"]
+    data["held_back"] = [{"finding": rows.pop(2)}]
+    assert evidence(run, data)["insights_v1"] == stats
     first.plan.unlink()
     assert evidence(run, data)["insights_v1"]["material_changed"] is None

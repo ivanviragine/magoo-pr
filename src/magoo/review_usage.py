@@ -112,7 +112,12 @@ def impact(receipts: Row, findings: list[Row], held: list[Row], prior: int | Non
 
 
 def insights(
-    run: store.RunFolder, report: Row, target: Row, findings: list[Row], prior: int | None
+    run: store.RunFolder,
+    report: Row,
+    target: Row,
+    findings: list[Row],
+    prior: int | None,
+    held: list[Row],
 ) -> Row:
     """Compare only findings open in the direct parent with a current history entry."""
     summary = report["usage_summary_v1"]
@@ -127,7 +132,9 @@ def insights(
             pass
     current = {f["id"]: f for f in findings}
     transitions: Counter[str] = Counter()
-    for f in current.values():
+    revisited = {item["finding"]["id"]: item["finding"] for item in held}
+    revisited.update(current)
+    for f in revisited.values():
         history = {entry["run"]: entry["status"] for entry in f["history"]}
         if prior is not None and history.get(prior) == "open" and run.id in history:
             transitions[f["status"]] += 1
@@ -174,7 +181,9 @@ def insight_lines(info: Row) -> list[str]:
 
 def evidence(run: store.RunFolder, data: Row, *, members: bool = False) -> Row:
     result = segments(run, members=members)
-    result["insights_v1"] = insights(run, result, data["target"], data["findings"], data["prior"])
+    result["insights_v1"] = insights(
+        run, result, data["target"], data["findings"], data["prior"], data["held_back"]
+    )
     del result["unsuccessful"], result["retries"]
     result["impact"] = impact(data["receipts"], data["findings"], data["held_back"], data["prior"])
     return result

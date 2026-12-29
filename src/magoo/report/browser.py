@@ -942,6 +942,7 @@ def render_html(
             plan.target.model_dump(),
             [f.model_dump() for f in outcome.findings],
             plan.prior,
+            [h.model_dump() for h in outcome.held_back],
         )
         for detail in lines(review) + insight_lines(info):
             parts.append(f"<p>{_esc(detail)}</p>")
