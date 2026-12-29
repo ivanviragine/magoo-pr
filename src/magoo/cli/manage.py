@@ -53,6 +53,8 @@ def _repo_root(repo: Path) -> Path:
 
 def _linked_runs(root: Path, as_json: bool) -> None:
     from magoo import archive, store
+    from magoo.engine.plan import Plan
+    from magoo.findings.evidence import FindingError, load_completed_outcome, load_outcome
     from magoo.report import post
 
     rows = []
@@ -62,15 +64,18 @@ def _linked_runs(root: Path, as_json: bool) -> None:
             if state.get("status") != "done":
                 continue
             pending = False
-            plan = store.read_json(run.plan)
+            plan = Plan.model_validate(store.read_json(run.plan))
+            if plan.requires_full_phases:
+                load_completed_outcome(run)
+            else:
+                load_outcome(run)
             if (
-                plan.get("post") == "draft"
-                and plan["target"]["kind"] == "pr"
+                plan.post == "draft"
+                and plan.target.kind == "pr"
                 and not run.posts.exists()
                 and not state.get("delivery")
             ):
-                with contextlib.suppress(RuntimeError, OSError, ValueError, KeyError, TypeError):
-                    pending = bool(post.load_draft_review(run)[1])
+                pending = bool(post.load_draft_review(run)[1])
             rows.append(
                 {
                     "run": run.id,
@@ -78,8 +83,17 @@ def _linked_runs(root: Path, as_json: bool) -> None:
                     "status": "draft" if pending else "done",
                 }
             )
-        except (store.StoreError, OSError, KeyError, TypeError, AttributeError):
+        except (
+            FindingError,
+            RuntimeError,
+            OSError,
+            KeyError,
+            ValueError,
+            TypeError,
+            AttributeError,
+        ):
             continue
+    rows.sort(key=lambda item: (str(item["store"]), int(str(item["run"]))))
     if as_json:
         console.raw(json.dumps({"runs": rows}))
         return
@@ -90,11 +104,13 @@ def _linked_runs(root: Path, as_json: bool) -> None:
 
 
 def cmd_runs(
-    worktrees: Annotated[bool, typer.Option("--worktrees", help="Include linked reports.")] = False,
+    worktrees: Annotated[
+        bool, typer.Option("--worktrees", help="Index completed reports across linked worktrees.")
+    ] = False,
     repo: opt.RepoOpt = Path("."),
     as_json: opt.Json = False,
 ) -> None:
-    """List Magoo runs recorded for this repository."""
+    """List checkout history. With --worktrees, return a separate store/run/status index."""
     from magoo import store
     from magoo.findings.evidence import FindingError, load_outcome
 

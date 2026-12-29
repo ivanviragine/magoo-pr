@@ -307,6 +307,12 @@ after checkout removal. A draft indicates open comments without a recorded
 delivery. Resume, prior reviews and posting still use the original checkout.
 Older runs without a recorded association stay local to their checkout.
 
+`magoo runs --json` keeps its full checkout-local history, including
+unfinished runs. The separate `magoo runs --worktrees --json` index returns
+only `store`, `run` and `status` under `runs`. Use the store and run together.
+A `draft` is an unposted PR review with open findings. `done` includes
+non-posting reviews. Neither status authorizes publication.
+
 `magoo tools` lists installed tools first. Use `--all` for every model or
 `--json` for the complete catalog. For plans and group decisions, see
 [Comitia](https://github.com/ivanviragine/comitia).

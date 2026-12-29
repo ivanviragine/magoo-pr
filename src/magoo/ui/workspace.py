@@ -582,6 +582,8 @@ class Workspace:
         if prior is not None and kind != "pr":
             raise ValueError("A pull request follow-up requires a PR target.")
         reference = pr.normalize_pr_reference(target) if kind == "pr" else target.strip()
+        if kind in ("local", "staged"):
+            reference = kind
         if kind in ("branch", "stash") and not reference:
             raise ValueError("Specify the branch or stash to review.")
         if base and kind != "branch":
@@ -822,8 +824,17 @@ class Workspace:
         pull_request = target.get("pull_request") if isinstance(target, dict) else None
         number = pull_request.get("number") if isinstance(pull_request, dict) else None
         recipe = str(plan.get("recipe") or "")
+        summary = saved_plan.target
+        kind = summary.kind
+        if kind == "local" and summary.label.startswith("staged changes on "):
+            kind = "staged"
         options = {
-            "target": str(number) if number else "",
+            "target": str(number) if number else summary.label,
+            **(
+                {"kind": kind, "base": summary.base if kind == "branch" else ""}
+                if not number
+                else {}
+            ),
             "recipe": recipe if recipe and self._recipes_include(recipe) else "",
             "tool": "",
             "model": "",

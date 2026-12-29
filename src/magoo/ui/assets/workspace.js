@@ -250,8 +250,7 @@ function reviewStatus({job, dirty, request, previewError}) {
 function tabLabel(job) {
   const reference = job.options?.target;
   if (!reference) return "Review " + job.tab;
-  const number = reference.split("/").at(-1);
-  return "PR #" + number + (job.run ? " · Run " + job.run : "");
+  return targetLabel(reference, job.options?.kind) + (job.run ? " · Run " + job.run : "");
 }
 
 function renderTabs() {
@@ -336,8 +335,12 @@ function deliveryText(delivery) {
   return ["Posted", delivery.action, when].filter(Boolean).join(" · ");
 }
 
-function targetLabel(target) {
+function targetLabel(target, kind) {
   if (!target) return "";
+  if (kind === "branch") return "Branch " + target;
+  if (kind === "stash") return "Stash " + target;
+  if (kind === "staged") return "Staged changes";
+  if (kind === "local") return "Local changes";
   if (/^https?:\/\//.test(target) || /^\d+$/.test(target)) return "PR #" + target.split("/").at(-1);
   return target;
 }
@@ -497,7 +500,8 @@ function renderToolbar(surface) {
   const runId = pinnedRun || job.run;
   const reading = surface === "report" || surface === "comments";
   const facts = reading && runId ? factsFor(runId) : {};
-  const target = targetLabel((reading && facts.target) || job.options?.target || "");
+  const target = targetLabel((reading && facts.target) || job.options?.target || "",
+    reading ? facts.options?.kind : job.options?.kind);
   if (!target && job.status === "idle") {
     $("rail-title").textContent = "Review a change";
     $("rail-status").textContent = "Choose a target and a recipe.";
@@ -1990,11 +1994,16 @@ async function connect() {
     toolControls();
     $("startup").hidden = true;
     await poll();
-    const run = Number(parameters.get("run"));
-    if (Number.isSafeInteger(run) && run > 0) await readReport(run);
-    else if (parameters.get("pr")) await useRequestedPR(parameters.get("pr"));
     loadReviewRequests();
     setInterval(poll, 1100);
+    const run = Number(parameters.get("run"));
+    try {
+      if (Number.isSafeInteger(run) && run > 0) await readReport(run);
+      else if (parameters.get("pr")) await useRequestedPR(parameters.get("pr"));
+    } catch (error) {
+      if (pinnedRun === run) pinnedRun = null;
+      notify(error.message);
+    }
   } catch (error) {
     $("startup").hidden = false;
     $("startup").textContent = error.message;
