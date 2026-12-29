@@ -27,7 +27,7 @@ from magoo.recipes.models import LoadedRecipe, ResolvedRunConfig
 from magoo.report import post, summary, walk
 from magoo.report.browser import pr_url, render_html, review_gate_heading
 from magoo.report.markdown import render_markdown
-from magoo.targets import pr
+from magoo.targets import branch, local, pr, stash
 from magoo.targets.base import PullRequestIdentity, ReviewTarget
 from magoo.ui.execution import Execution, estimate, plan_seats
 
@@ -569,6 +569,8 @@ class Workspace:
         *,
         tab: int,
         target: str,
+        kind: str = "pr",
+        base: str = "",
         recipe: str,
         tool: str,
         model: str,
@@ -576,7 +578,17 @@ class Workspace:
         prior: int | None = None,
         expected_recipe_revision: str | None = None,
     ) -> dict[str, Any]:
-        reference = pr.normalize_pr_reference(target)
+        if kind not in {"pr", "local", "staged", "branch", "stash"}:
+            raise ValueError("Unknown review target.")
+        if prior is not None and kind != "pr":
+            raise ValueError("A pull request follow-up requires a PR target.")
+        reference = pr.normalize_pr_reference(target) if kind == "pr" else target.strip()
+        if kind in ("local", "staged"):
+            reference = kind
+        if kind in ("branch", "stash") and not reference:
+            raise ValueError("Specify the branch or stash to review.")
+        if base and kind != "branch":
+            raise ValueError("A base can only be selected for a branch review.")
         if recipe and not self._recipes_include(recipe):
             raise ValueError("Choose a recipe from this repository's list.")
         prior_identity = None
@@ -586,6 +598,7 @@ class Workspace:
                 raise ValueError(f"Run {prior} is not a completed pull request review.")
         options = {
             "target": reference,
+            **({"kind": kind, "base": base} if kind != "pr" else {}),
             "recipe": recipe,
             "tool": tool,
             "model": model,
@@ -622,6 +635,8 @@ class Workspace:
                     prior,
                     prior_identity,
                     expected_recipe_revision,
+                    kind,
+                    base,
                 ),
             )
             return review.snapshot()
@@ -648,7 +663,7 @@ class Workspace:
             recipe_ref=recipe_ref,
             loaded_recipe=loaded_recipe,
             expected_recipe_revision=expected_recipe_revision,
-            overrides={**(overrides or {}), "post": "draft"},
+            overrides={**(overrides or {}), "post": "draft" if target.kind == "pr" else "never"},
             lens_drafts=True,
         )
 
@@ -661,9 +676,18 @@ class Workspace:
         prior: int | None = None,
         prior_identity: PullRequestIdentity | None = None,
         expected_recipe_revision: str | None = None,
+        kind: str = "pr",
+        base: str = "",
     ) -> None:
         try:
-            target = pr.resolve(self.root, reference)
+            if kind in ("local", "staged"):
+                target = local.resolve(self.root, staged_only=kind == "staged")
+            elif kind == "branch":
+                target = branch.resolve(self.root, reference, base or None)
+            elif kind == "stash":
+                target = stash.resolve(self.root, reference)
+            else:
+                target = pr.resolve(self.root, reference)
             message = ""
             if prior_identity is not None:
                 message = _follow_up_message(prior, prior_identity, target.pull_request)
@@ -801,8 +825,17 @@ class Workspace:
         pull_request = target.get("pull_request") if isinstance(target, dict) else None
         number = pull_request.get("number") if isinstance(pull_request, dict) else None
         recipe = str(plan.get("recipe") or "")
+        summary = saved_plan.target
+        kind = summary.kind
+        if kind == "local" and summary.label.startswith("staged changes on "):
+            kind = "staged"
         options = {
-            "target": str(number) if number else "",
+            "target": str(number) if number else summary.label,
+            **(
+                {"kind": kind, "base": summary.base if kind == "branch" else ""}
+                if not number
+                else {}
+            ),
             "recipe": recipe if recipe and self._recipes_include(recipe) else "",
             "tool": "",
             "model": "",

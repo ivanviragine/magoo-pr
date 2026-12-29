@@ -81,9 +81,21 @@
           <div id="review-panel" role="tabpanel">
             <form id="launch" class="panel">
               <div class="launch-fields">
-                <label>Pull request
+                <label>Review target
+                  <select name="kind" id="target-kind">
+                    <option value="pr">Pull request</option>
+                    <option value="local">All local changes</option>
+                    <option value="staged">Staged changes</option>
+                    <option value="branch">Branch</option>
+                    <option value="stash">Stash</option>
+                  </select>
+                </label>
+                <label id="target-reference"><span id="target-label">Pull request</span>
                   <input name="target" placeholder="GitHub PR URL or number"
                          required maxlength="512" autocomplete="off">
+                </label>
+                <label id="target-base" hidden>Base branch
+                  <input name="base" placeholder="Auto-detect" maxlength="512" autocomplete="off" disabled>
                 </label>
                 <div class="field">
                   <label for="review-recipe">Recipe</label>

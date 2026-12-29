@@ -134,10 +134,11 @@ window.askMagoo = (() => {
     openedRun = currentRun();
     const run = context.run || openedRun || latestRuns[0]?.id;
     runs = run ? [run] : [];
-    pr.value = context.pr || launch.elements.target.value.trim();
+    const kind = context.pr ? "pr" : launch.elements.kind.value;
+    pr.value = context.pr || (kind === "pr" ? launch.elements.target.value.trim() : "");
     light = Boolean(context.pr) || !run || Boolean(!context.run && !openedRun &&
-      !$("review-workspace").hidden && pr.value);
-    mode.value = "pr";
+      !$("review-workspace").hidden && (pr.value || ["local", "staged"].includes(kind)));
+    mode.value = ["local", "staged"].includes(kind) ? kind : "pr";
     refresh();
     if (!tool.value) error.textContent = "No installed AI tools found. Check magoo tools and restart the workspace.";
   }

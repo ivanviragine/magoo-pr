@@ -403,6 +403,18 @@ def test_runs_report_note_dismiss_explain_recipe_and_setup(
     assert runs_res.exit_code == 0
     assert json.loads(runs_res.stdout)["runs"][0]["run"] == folder.id
 
+    linked = runner.invoke(app, ["runs", "--worktrees", "-C", str(repo_with_branch), "--json"])
+    assert linked.exit_code == 0, linked.output
+    [row] = json.loads(linked.stdout)["runs"]
+    assert row["run"] == folder.id
+    args = ["report", str(folder.id), "--store", row["store"], "-C", str(repo_with_branch)]
+    original = folder.report_html.stat().st_mtime_ns if folder.report_html.exists() else None
+    linked_report = runner.invoke(app, [*args, "--json"])
+    assert linked_report.exit_code == 0, linked_report.output
+    assert json.loads(linked_report.stdout)["counts"]["P1"] == 1
+    current = folder.report_html.stat().st_mtime_ns if folder.report_html.exists() else None
+    assert current == original
+    assert runner.invoke(app, [*args, "--open"]).exit_code == 1
     rep_res = runner.invoke(app, ["report", "last", "-C", str(repo_with_branch), "--json"])
     assert rep_res.exit_code == 0
     assert json.loads(rep_res.stdout)["counts"]["P1"] == 1
