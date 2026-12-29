@@ -24,6 +24,11 @@ def ask(
         bool, typer.Option("--local", help="Review uncommitted changes including untracked files.")
     ] = False,
     staged: Annotated[bool, typer.Option("--staged", help="Review only the staged diff.")] = False,
+    github: bool = typer.Option(
+        True,
+        "--github/--no-github",
+        help="Include live GitHub discussion for PR runs and follow-ups.",
+    ),
     tool: str = typer.Option("", help="Installed AI tool for the conversation."),
     model: str = typer.Option("", help="Model for that tool."),
     effort: str = typer.Option("", help="Reasoning effort."),
@@ -85,6 +90,7 @@ def ask(
                 effort=effort,
                 mode=mode,
                 runs=ids,
+                github=github,
                 target=pr or "",
                 history=history,
                 scope=scope,
@@ -96,6 +102,8 @@ def ask(
             except KeyboardInterrupt:
                 cancel.set()
                 raise
+            for source in reply.sources:
+                typer.echo(f"GitHub · {source}", err=True)
             typer.echo(re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", reply.answer))
             if not chat:
                 return

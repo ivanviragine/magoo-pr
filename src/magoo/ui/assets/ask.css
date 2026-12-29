@@ -10,7 +10,7 @@
 #ask-panel {
   position: fixed;
   inset: 0 0 0 auto;
-  width: min(31rem, 100vw);
+  width: min(var(--chat-width, 680px), 100vw);
   max-width: 100vw;
   height: 100dvh;
   max-height: 100dvh;
@@ -40,7 +40,7 @@
 #ask-suggestions button { text-align: left; font-weight: 500; }
 #ask-context { position: sticky; top: -1rem; background: var(--surface); border-bottom: 1px solid var(--border); padding: .75rem 0; }
 #ask-log article { margin-top: 1rem; font-size: .92rem; white-space: pre-wrap; overflow-wrap: anywhere; }
-#ask-log strong { display: block; color: var(--accent); font-size: .8rem; margin-bottom: .3rem; }
+#ask-log article > strong { display: block; color: var(--accent); font-size: .8rem; margin-bottom: .3rem; }
 #ask-log .ask-user { background: var(--subtle); padding: .7rem .9rem; border-radius: .8rem; margin-left: 8%; }
 #ask-form { border-top: 1px solid var(--border); }
 #ask-form p:not(:empty) { margin-bottom: .5rem; font-size: .85rem; max-height: 15dvh; overflow: auto; }
@@ -48,12 +48,27 @@
 #ask-error { color: var(--error); }
 #ask-question { font: .93rem/1.45 var(--sans); resize: none; min-height: 0; max-height: 18dvh; }
 #ask-form .hint { font-size: .75rem; }
-.request-group .actions { flex-shrink: 0; }
-@media (max-width: 950px) { .request-group .actions { flex-direction: column; } }
 @media (max-width: 520px) {
   #ask-options { grid-template-columns: 1fr 1fr; }
   #ask-options label:first-child { grid-column: 1/-1; }
   #ask-form .hint { display: none; }
   #ask-form .section-heading { justify-content: flex-end; }
   #ask-panel > * { padding: .7rem; }
+}
+#ask-panel #ask-resize {
+  position: absolute; inset: 0 auto 0 0; width: 14px; z-index: 2;
+  padding: 0; cursor: ew-resize; touch-action: none; display: grid; place-items: center;
+}
+#ask-resize::after { content: ""; width: 4px; height: 56px; border-radius: 4px; background: var(--border); }
+#ask-resize:is(:hover,:focus-visible,:active)::after { background: var(--accent); }
+#ask-panel label.check { display: flex; align-items: center; }
+#ask-panel #ask-expand { font-size: 1.1rem; line-height: 1; }
+#ask-log .ask-reply { white-space: normal; min-width: 0; }
+#ask-log .ask-source { font-size: .76rem; color: var(--muted); margin-top: 10px; }
+#ask-log article { scroll-margin-top: 4rem; }
+#ask-scroll > *, #ask-form > * { max-width: 58rem; margin-inline: auto; }
+#ask-form textarea { display: block; margin-bottom: .5rem; }
+@media (max-width: 680px) {
+  #ask-panel { width: 100vw; }
+  #ask-panel #ask-resize, #ask-expand { display: none; }
 }
