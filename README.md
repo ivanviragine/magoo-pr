@@ -201,6 +201,11 @@ Findings include the location, trigger, impact, and suggested action.
 
 ## More ways to use Magoo
 
+**Provider** marks reported invocation costs. **Calculated · history** marks an
+estimate from comparable reviews. To allocate subscription fees separately,
+use `crossby stats --all-projects --insights --plans ~/plans.json`. Subscription
+estimates stay outside review receipts and approval decisions.
+
 Review reports show provider-reported input, output, cache, and total token counts
 by tool. Each metric shows how many turns reported it, including failed attempts.
 Missing counts are unavailable and reported zeros stay zero. Cache counts retain

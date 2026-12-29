@@ -97,7 +97,7 @@ def test_model_usage_is_a_workspace_only_row(run: store.RunFolder) -> None:
     }
     shown = browser._review_evidence(run, _receipts(), None, usage=usage)
     assert "<div class='fact tab-only'><dt>Model usage</dt>" in shown
-    assert "5 sessions · 6s model time · $0.25 reported" in shown
+    assert "5 sessions · 6s model time · $0.25 reported [Provider]" in shown
     # An incomplete run keeps its own summary, which already carries the usage.
     assert "Model usage" not in browser._review_evidence(run, _receipts(), None)
 

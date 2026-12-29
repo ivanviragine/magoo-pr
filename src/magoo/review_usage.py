@@ -200,10 +200,14 @@ def lines(report: Row) -> list[str]:
         if name == "Follow-up" and not n and not row["returned"]:
             continue
         price = row["metrics"]["reported_cost_usd"]
-        usd = "$" + price["amount"] if price["amount"] is not None else "—"
+        usd = (
+            f"${price['amount']} reported [Provider]"
+            if price["amount"] is not None
+            else "Cost unknown"
+        )
         failures = sum(x for s, x in row["outcomes"].items() if s != "succeeded")
         result.append(
-            f"{name} · {usd} reported · {price['reported']}/{n if n is not None else '?'} priced · "
+            f"{name} · {usd} · {price['reported']}/{n if n is not None else '?'} priced · "
             f"{failures} unsuccessful · {row['refused']} refused · "
             f"{row['uncertain'] if row['uncertain'] is not None else '?'} uncertain"
         )
@@ -217,7 +221,7 @@ def lines(report: Row) -> list[str]:
             ):
                 result.append(
                     f"Historical median ${preview['usd']:.4f} across "
-                    f"{preview['cost_samples']} priced reviews"
+                    f"{preview['cost_samples']} priced reviews [Calculated · history]"
                 )
             for metric, item in row["metrics"].items():
                 if metric != "reported_cost_usd" and item["reported"]:
