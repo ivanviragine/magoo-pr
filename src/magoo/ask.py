@@ -208,7 +208,8 @@ def _context(
         )
         skill = (
             resources.files("magoo.skill")
-            .joinpath("magoo-light", "SKILL.md")
+            .joinpath("magoo-light")
+            .joinpath("SKILL.md")
             .read_text(encoding="utf-8")
         )
         instructions = "\n\n".join((skill, render_lenses(LENSES), CLASSIFICATION_RUBRIC))
