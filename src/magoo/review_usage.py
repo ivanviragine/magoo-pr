@@ -59,7 +59,24 @@ def segments(run: store.RunFolder, *, members: bool = False) -> Row:
             or (not events and not follow),
         )
 
+    def subset(name: str, items: list[Row]) -> Row:
+        summary = build(items, name)
+        return {
+            "returned": summary["returned"],
+            "uncertain": summary["uncertain"],
+            "basis": summary["basis"],
+            **summary["metrics"]["reported_cost_usd"],
+        }
+
     return {
+        "unsuccessful": subset(
+            "failed_calls",
+            [c for c in original if c["status"] not in {"succeeded", "refused", "uncertain"}],
+        ),
+        "retries": subset(
+            "retry_calls",
+            [c for c in original if isinstance(c.get("attempt"), int) and c["attempt"] > 1],
+        ),
         "usage_summary_v1": build(original, "review"),
         "follow_up": build(later, "follow_up", True),
         "phases": {name: build(items, name) for name, items in phases.items()},
@@ -94,8 +111,80 @@ def impact(receipts: Row, findings: list[Row], held: list[Row], prior: int | Non
     }
 
 
+def insights(
+    run: store.RunFolder,
+    report: Row,
+    target: Row,
+    findings: list[Row],
+    prior: int | None,
+    held: list[Row],
+) -> Row:
+    """Compare only findings open in the direct parent with a current history entry."""
+    summary = report["usage_summary_v1"]
+    old: Row = {}
+    if prior is not None and 0 < prior < run.id:
+        from magoo.engine.plan import PlanTargetSummary
+
+        try:
+            previous = store.read_json(store.RunFolder(run.root, prior).plan)
+            old = PlanTargetSummary.model_validate(previous["target"]).model_dump()
+        except (store.StoreError, ValueError, TypeError, KeyError):
+            pass
+    current = {f["id"]: f for f in findings}
+    transitions: Counter[str] = Counter()
+    revisited = {item["finding"]["id"]: item["finding"] for item in held}
+    revisited.update(current)
+    for f in revisited.values():
+        history = {entry["run"]: entry["status"] for entry in f["history"]}
+        if prior is not None and history.get(prior) == "open" and run.id in history:
+            transitions[f["status"]] += 1
+    digest = target.get("material_digest")
+    return {
+        "version": 1,
+        "owner": "magoo",
+        "run": run.id,
+        "revision": summary["revision"],
+        "files": target["files_changed"],
+        "prior_files": old.get("files_changed"),
+        "material_changed": digest != old["material_digest"]
+        if digest and old.get("material_digest")
+        else None,
+        "new_open": sum(
+            f["first_run"] == run.id and f["status"] == "open" for f in current.values()
+        ),
+        "rechecked": sum(transitions.values()),
+        "resolved": transitions["resolved"],
+        "still_open": transitions["open"],
+        "unsuccessful": report["unsuccessful"],
+        "retries": report["retries"],
+    }
+
+
+def insight_lines(info: Row) -> list[str]:
+    result = [
+        f"{info['new_open']} new open · {info['rechecked']} previously open revisited · "
+        f"{info['resolved']} resolved · {info['still_open']} still open"
+    ]
+    if info["prior_files"] is not None:
+        note = " · inputs changed, compare with care" if info["material_changed"] else ""
+        result.append(f"Files reviewed {info['prior_files']} → {info['files']}{note}")
+    for label, key in (("Unsuccessful", "unsuccessful"), ("Retry", "retries")):
+        item = info[key]
+        if item["returned"] or item["uncertain"]:
+            price = "$" + item["amount"] if item["amount"] is not None else "—"
+            result.append(
+                f"{label} calls · {price} reported · "
+                f"{item['reported']}/{item['returned']} returned priced · included in review"
+            )
+    return result
+
+
 def evidence(run: store.RunFolder, data: Row, *, members: bool = False) -> Row:
     result = segments(run, members=members)
+    result["insights_v1"] = insights(
+        run, result, data["target"], data["findings"], data["prior"], data["held_back"]
+    )
+    del result["unsuccessful"], result["retries"]
     result["impact"] = impact(data["receipts"], data["findings"], data["held_back"], data["prior"])
     return result
 

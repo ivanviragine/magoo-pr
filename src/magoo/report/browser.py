@@ -926,7 +926,7 @@ def render_html(
             f"{_esc(usage['session_seconds'])}s model time{cost_text}</p>"
         )
     if usage and outcome and receipts:
-        from magoo.review_usage import impact, lines, segments
+        from magoo.review_usage import impact, insight_lines, insights, lines, segments
 
         review = segments(run)
         stats = impact(
@@ -936,7 +936,15 @@ def render_html(
             plan.prior,
         )
         parts.append("<details><summary>Review costs and outcomes</summary>")
-        for detail in lines(review):
+        info = insights(
+            run,
+            review,
+            plan.target.model_dump(),
+            [f.model_dump() for f in outcome.findings],
+            plan.prior,
+            [h.model_dump() for h in outcome.held_back],
+        )
+        for detail in lines(review) + insight_lines(info):
             parts.append(f"<p>{_esc(detail)}</p>")
         parts.append(
             f"<p>{stats['claims']} claims · {stats['confirmed_claims']} confirmed claims · "

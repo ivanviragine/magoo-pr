@@ -181,3 +181,65 @@ def test_review_usage_seals_original_and_prices_fields_independently(repo, magoo
     assert detail["follow_up"]["metrics"]["reported_cost_usd"]["amount"] == "0.25"
     receipts = {"reviewers": [{"draft_ids": ["F1"]}, {"claim_ids": ["F1", "F2"]}]}
     assert impact(receipts, [], [], None)["claims"] == 2
+
+
+def test_insights_reconcile_direct_parent_and_exclude_discussion(repo, magoo_home):
+    from magoo.review_usage import evidence, insight_lines
+
+    first = _journal(repo)
+    target = dict(
+        kind="diff",
+        label="diff",
+        slug="diff",
+        base="main",
+        files_changed=100,
+        diff_sha256="old",
+        material_digest="a",
+    )
+    store.write_json(first.plan, {"target": target})
+    run = _journal(repo)
+    log = store.EventLog(run.events, str(run.id))
+    for key, status, cost in (("a", "failed", 2), ("b", "succeeded", 4)):
+        log.emit(EventType.TURN_STARTED, attempt_id=key, attempt=1 if key == "a" else 2)
+        log.emit(
+            EventType.TURN_FINISHED,
+            attempt_id=key,
+            status=status,
+            usage={"reported_cost_usd": cost},
+        )
+    log.emit(EventType.CONVERSATION_FINISHED, status="done")
+    log.emit(
+        EventType.TURN_FINISHED, attempt_id="c", status="failed", usage={"reported_cost_usd": 10}
+    )
+    rows = [
+        dict(
+            id=f"F{i}",
+            first_run=1,
+            status=status,
+            history=[{"run": 1, "status": then}, {"run": 2, "status": status}],
+        )
+        for i, (then, status) in enumerate(
+            [("open", "resolved"), ("resolved", "resolved"), ("open", "open")]
+        )
+    ]
+    rows.extend([rows[0], dict(id="F9", first_run=2, status="open", history=[])])
+    data = dict(
+        target=dict(target, files_changed=5, material_digest="b"),
+        prior=1,
+        receipts={},
+        held_back=[],
+        findings=rows,
+    )
+    report = evidence(run, data)
+    stats = report["insights_v1"]
+    assert (
+        stats["rechecked"] == 2
+        and stats["resolved"] == stats["new_open"] == stats["still_open"] == 1
+    )
+    assert stats["unsuccessful"]["amount"] == "2" and stats["retries"]["amount"] == "4"
+    assert "100 → 5" in insight_lines(stats)[1] and stats["material_changed"]
+    assert "members" not in report["usage_summary_v1"]
+    data["held_back"] = [{"finding": rows.pop(2)}]
+    assert evidence(run, data)["insights_v1"] == stats
+    first.plan.unlink()
+    assert evidence(run, data)["insights_v1"]["material_changed"] is None

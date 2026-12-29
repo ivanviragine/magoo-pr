@@ -103,6 +103,9 @@ def cmd_report(
     ] = False,
     repo: opt.RepoOpt = Path("."),
     as_json: opt.Json = False,
+    insights: Annotated[
+        bool, typer.Option("--insights", help="Explain costs and finding changes.")
+    ] = False,
     usage_summary: Annotated[
         bool, typer.Option("--usage-summary", help="Include review and follow-up usage.")
     ] = False,
@@ -161,7 +164,9 @@ def cmd_report(
         console.error(str(exc))
         raise typer.Exit(1) from exc
 
-    if usage_summary or usage_members:
+    if insights and open_browser and not as_json:
+        html_report.write_reports(folder, plan, receipts, outcome)
+    if usage_summary or usage_members or insights:
         from magoo.review_usage import evidence
 
         data = html_report.build_report_data(folder, plan, receipts, outcome)
@@ -171,6 +176,11 @@ def cmd_report(
     if as_json:
         console.raw(json.dumps(data, indent=2, ensure_ascii=False))
         return
+    if insights:
+        from magoo.review_usage import insight_lines, lines
+
+        for line in lines(data) + insight_lines(data["insights_v1"]):
+            console.info(line)
     render_receipt_summary(receipts)
     render_outcome(outcome, run_id=folder.id, run_dir=str(folder.path))
     if open_browser:
