@@ -198,6 +198,7 @@ def _context(
             repo_root=root,
             trusted_source=target.trusted_source,
             cross_repository=target.cross_repository,
+            overrides={"tool": turn.tool, "model": turn.model or None},
             auto_context=False,
         )
         _check_route(companies, config.recipe.providers)

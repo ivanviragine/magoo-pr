@@ -217,3 +217,21 @@ def test_lightweight_binary_and_text(repo_with_branch: Path, calls: list[api.Ask
     path.write_text("example text")
     answer(repo_with_branch, turn, Event())
     assert "example text" in calls[0].prompt and "Reportability Gate" in calls[0].prompt
+
+
+def test_lightweight_uses_explicit_model_without_managed_defaults(
+    repo_with_branch: Path, calls: list[api.AskRequest], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from magoo.engine import catalog
+
+    model = "opencode/muse-ember-1.1"
+    monkeypatch.setattr(
+        catalog,
+        "tools",
+        lambda: [{"id": "opencode", "installed": True, "models": [{"id": model}], "efforts": []}],
+    )
+    turn = Turn(tool="opencode", model=model, mode="pr", target="123", question="Review")
+    answer(repo_with_branch, turn, Event())
+    (request,) = calls
+    assert request.backend.model == model
+    assert request.backend.tool == api.AIToolID.OPENCODE
