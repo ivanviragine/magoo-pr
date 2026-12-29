@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.30.0](https://github.com/ivanviragine/magoo-pr/compare/v0.29.0...v0.30.0) (2026-12-29)
+
+
+### Features
+
+* open specific reviews, preview local changes and discover linked reports ([#125](https://github.com/ivanviragine/magoo-pr/issues/125)) ([2c2e0e1](https://github.com/ivanviragine/magoo-pr/commit/2c2e0e1a06ac138f97b8aa9d093dec2f1fa699ff))
+
 ## [0.29.0](https://github.com/ivanviragine/magoo-pr/compare/v0.28.0...v0.29.0) (2026-12-29)
 
 
