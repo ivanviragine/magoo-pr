@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.25.0](https://github.com/ivanviragine/magoo-pr/compare/v0.24.0...v0.25.0) (2026-12-29)
+
+
+### Features
+
+* **stats:** explain review costs and finding changes across revisions ([#116](https://github.com/ivanviragine/magoo-pr/issues/116)) ([1266c34](https://github.com/ivanviragine/magoo-pr/commit/1266c3473e8c853d7454f9a10d8fd4b038fdf3e0))
+
+
+### Dependencies
+
+* Require [Crossby 0.94.0](https://pypi.org/project/crossby/0.94.0/) for usage insights and subscription cost estimates ([#118](https://github.com/ivanviragine/magoo-pr/pull/118)).
+
 ## [0.24.0](https://github.com/ivanviragine/magoo-pr/compare/v0.23.0...v0.24.0) (2026-12-28)
 
 
