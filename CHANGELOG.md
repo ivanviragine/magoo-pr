@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.29.0](https://github.com/ivanviragine/magoo-pr/compare/v0.28.0...v0.29.0) (2026-12-29)
+
+
+### Features
+
+* filter review requests and runs, flag follow-ups and add GitHub discussion to Ask Magoo ([#126](https://github.com/ivanviragine/magoo-pr/issues/126)) ([f6e0e9c](https://github.com/ivanviragine/magoo-pr/commit/f6e0e9ca2407a709099cbc3d4306b2b5f39bb95f))
+
 ## [0.28.0](https://github.com/ivanviragine/magoo-pr/compare/v0.27.0...v0.28.0) (2026-12-29)
 
 
