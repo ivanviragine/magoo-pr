@@ -235,3 +235,30 @@ def test_lightweight_uses_explicit_model_without_managed_defaults(
     (request,) = calls
     assert request.backend.model == model
     assert request.backend.tool == api.AIToolID.OPENCODE
+
+
+def test_lightweight_applies_provider_limits_after_switching_tools(
+    repo_with_branch: Path, magoo_home: Path, calls: list[api.AskRequest]
+) -> None:
+    from magoo.recipes import loader, starter_defaults
+
+    recipe = loader.parse_recipe(loader.starters()["standard"], name="standard")
+    choice = starter_defaults.BackendChoice(tool=api.AIToolID.CURSOR, model="composer-2.5")
+    defaults = starter_defaults.StarterDefaults(
+        seats=dict.fromkeys(starter_defaults.seats_for(recipe), choice), providers=("cursor",)
+    )
+    store.write_json(
+        starter_defaults.path(magoo_home), {"standard": defaults.model_dump(mode="json")}
+    )
+    (magoo_home / "config.yml").write_text("providers: [cursor, anthropic]\n")
+    (repo_with_branch / "example.py").write_text("print(42)")
+    turn = Turn(tool="claude", mode="local", question="Review")
+    answer(repo_with_branch, turn, Event())
+    assert len(calls) == 1
+
+    (repo_with_branch / ".magoo.yml").write_text("providers: [cursor]\n")
+    git("add", ".magoo.yml", cwd=repo_with_branch)
+    git("commit", "-qm", "Restrict providers", cwd=repo_with_branch)
+    with pytest.raises(ValueError, match="Provider policy"):
+        answer(repo_with_branch, turn, Event())
+    assert len(calls) == 1

@@ -21,7 +21,7 @@ from magoo.engine.workspaces import review_directory
 from magoo.findings.evidence import FindingError, load_completed_outcome
 from magoo.method.lenses import LENSES, render_lenses
 from magoo.method.rubric import CLASSIFICATION_RUBRIC
-from magoo.recipes import loader
+from magoo.recipes import loader, starter_defaults
 from magoo.targets import local, pr
 from magoo.usage import record_provider_attempt
 
@@ -97,9 +97,11 @@ def _run_context(
     ):
         raise ValueError("Choose a run stored in this repository's run folder.")
     plan = Plan.model_validate(store.read_json(run.plan))
-    _check_route(companies, plan.providers)
-    for limit in plan.provider_overrides.values():
-        _check_route(companies, limit)
+    # Every seat contributing to a saved report must allow this route.
+    if not plan.seats:
+        _check_route(companies, plan.providers)
+    for seat in plan.seats:
+        _check_route(companies, plan.providers_for(seat.id))
     state = store.listed_run_state(run)
     facts: dict[str, Any] = {
         "run": number,
@@ -201,7 +203,11 @@ def _context(
             overrides={"tool": turn.tool, "model": turn.model or None},
             auto_context=False,
         )
-        _check_route(companies, config.recipe.providers)
+        # The chosen assistant overrides the managed seats. Respect the effective
+        # limits for each one, including any unchanged saved selections.
+        for seat_id in starter_defaults.seats_for(config.recipe):
+            allowed = config.audit.provider_overrides.get(seat_id, config.recipe.providers)
+            _check_route(companies, allowed)
         isolate = config.require_baseline_isolation
         label = f"{target.label} · {target.checkout_ref[:8]}"
         identity.extend(
