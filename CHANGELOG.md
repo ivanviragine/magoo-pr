@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.26.0](https://github.com/ivanviragine/magoo-pr/compare/v0.25.0...v0.26.0) (2026-12-29)
+
+
+### Features
+
+* **ui:** add review requests and streamline review checks ([#119](https://github.com/ivanviragine/magoo-pr/issues/119)) ([3e2cb5e](https://github.com/ivanviragine/magoo-pr/commit/3e2cb5e041c538efc78b0c837e60ddf59b9d8843))
+
 ## [0.25.0](https://github.com/ivanviragine/magoo-pr/compare/v0.24.0...v0.25.0) (2026-12-29)
 
 
