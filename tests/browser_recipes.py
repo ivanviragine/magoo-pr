@@ -413,3 +413,109 @@ def test_stop_parallel_review(page: Page, monkeypatch: pytest.MonkeyPatch) -> No
     expect(group.locator("[data-state=stopped]")).to_have_count(3, timeout=12000)
     expect(page.locator(".review-tab-phase")).to_have_count(0)
     expect(page.locator(".step-node[data-state=skipped]")).to_have_count(4)
+
+
+@pytest.mark.parametrize("width", [390, 1440])
+def test_ask_magoo(
+    page: Page, server: ReviewServer, monkeypatch: pytest.MonkeyPatch, width: int
+) -> None:
+    from crossby import api
+    from tests.test_ask import review
+
+    calls = []
+
+    def reply(request: AskRequest, **kwargs: Any) -> AskResult:
+        calls.append(request.prompt)
+        return _ok_result(request, {}).model_copy(
+            update={"output": api.TextOutput(text="Consider F1. <script>unexpected()</script>")}
+        )
+
+    monkeypatch.setattr(api, "ask", reply)
+    page.set_viewport_size({"width": width, "height": 800})
+    page.keyboard.press("Control+k")
+    panel = page.locator("#ask-panel")
+    expect(panel).to_be_visible()
+    expect(panel.locator("#ask-light")).to_have_attribute("aria-pressed", "true")
+    page.locator("#ask-pr").fill("123")
+    page.locator("#ask-effort").select_option("high")
+    assert not calls
+    assert panel.evaluate("e => e.scrollWidth <= e.clientWidth")
+    page.locator("#ask-send").click()
+    expect(page.locator("#ask-log")).to_contain_text("Consider F1.")
+    expect(page.locator("#ask-log script")).to_have_count(0)
+    expect(page.locator("#ask-settings")).to_be_hidden()
+    page.locator("#ask-question").fill("Why?")
+    page.keyboard.press("Escape")
+    expect(panel).to_be_hidden()
+    page.locator("#ask-open").click()
+    expect(page.locator("#ask-question")).to_have_value("Why?")
+    page.locator("#ask-question").press("Enter")
+    expect(page.locator("#ask-log article")).to_have_count(4)
+    assert "Consider F1." in calls[-1] and "magoo-light" in calls[0]
+    page.locator("#ask-new").click()
+    page.locator("#ask-close").click()
+    first, second = review(server), review(server)
+    page.locator('[data-page="runs"]').click()
+    page.locator(".run-row").filter(has_text=f"Run {first} ·").get_by_text("Ask Magoo").click(
+        timeout=10000
+    )
+    expect(page.locator("#ask-chips")).to_contain_text(f"Run {first}")
+    page.locator("#ask-select").select_option(str(second))
+    page.locator("#ask-suggestions button").first.click()
+    page.locator("#ask-send").click()
+    expect(page.locator("#ask-log")).to_contain_text("Consider F1.")
+    assert "magoo-light" not in calls[-1] and calls[-1].count('"id": "F1"') == 2
+
+
+def test_ask_inbox_to_live_review(page: Page, monkeypatch: pytest.MonkeyPatch) -> None:
+    from crossby import api
+
+    release = Event()
+    prompts: list[str] = []
+
+    def slow(request: AskRequest, **kwargs: Any) -> AskResult:
+        if "Phases 2-4" in request.prompt:
+            assert release.wait(25)
+        return test_browser_workspace._ask(request, **kwargs)
+
+    def reply(request: AskRequest, **kwargs: Any) -> AskResult:
+        prompts.append(request.prompt)
+        return _ok_result(request, {}).model_copy(update={"output": api.TextOutput(text="Running")})
+
+    monkeypatch.setattr(pipeline, "execute_run", partial(pipeline.execute_run, ask=slow))
+    monkeypatch.setattr(api, "ask", reply)
+    page.locator(".review-tab").get_by_role("tab").click()
+    url = "https://github.com/acme/demo/pull/123"
+    pull = {
+        "direct": True,
+        "teams": [],
+        "number": 123,
+        "url": url,
+        "title": "Division",
+        "repository": "acme/demo",
+    }
+    page.route(
+        "**/api/review-requests",
+        lambda route: route.fulfill(json={"login": "reviewer", "requests": [pull], "warnings": []}),
+    )
+    page.locator("#refresh-review-requests").click()
+    page.locator(".request-group").get_by_text("Skill review").click()
+    expect(page.locator("#ask-pr")).to_have_value(url)
+    assert not prompts
+    page.locator("#ask-close").click()
+    page.locator(".request-group").get_by_text("Use PR").click()
+    page.locator("#preview").click()
+    expect(page.locator("#start")).to_be_enabled(timeout=12000)
+    try:
+        page.locator("#start").click()
+        expect(page.locator('[data-step="reviewer/reviewer"][data-state=running]')).to_be_visible(
+            timeout=12000
+        )
+        page.locator("#ask-open").click()
+        expect(page.locator("#ask-chips")).to_contain_text("Run 1")
+        page.locator("#ask-question").fill("What is running?")
+        page.locator("#ask-send").click()
+        expect(page.locator("#ask-log")).to_contain_text("Running")
+        assert '"active_phases": ["reviewer"]' in prompts[-1]
+    finally:
+        release.set()

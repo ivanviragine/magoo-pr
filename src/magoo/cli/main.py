@@ -5,6 +5,7 @@ from __future__ import annotations
 import typer
 
 from magoo import __version__
+from magoo.cli.ask import ask
 from magoo.cli.check import check_app
 from magoo.cli.explain import explain
 from magoo.cli.manage import (
@@ -40,6 +41,7 @@ app.add_typer(check_app, name="check")
 app.add_typer(recipe_app, name="recipe")
 app.command("explain")(explain)
 app.command("start")(start)
+app.command("ask")(ask)
 app.command("ui")(ui)
 app.command("resume")(cmd_resume)
 app.command("report")(cmd_report)

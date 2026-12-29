@@ -13,7 +13,9 @@ from pathlib import Path
 from threading import Event, Lock, Thread
 from typing import Any
 
-from magoo import project_lenses, store
+from crossby import api
+
+from magoo import ask, project_lenses, store
 from magoo.engine import catalog, pipeline, routes
 from magoo.engine.plan import Plan, PlanInputs, build_plan, render_plan
 from magoo.engine.receipts import RunReceipts
@@ -199,6 +201,7 @@ class Workspace:
         self.recipe_lock = Lock()
         self.lens_lock = Lock()
         self.closed = False
+        self.answers: dict[str, Event] = {}
         self.tabs = {1: ReviewTab(1)}
         self.next_tab = 2
         self.pending: dict[int, PostPreview] = {}
@@ -866,9 +869,39 @@ class Workspace:
             tab.job.update(status="stopping", progress="Waiting for the review to stop")
             return tab.snapshot()
 
+    def ask(self, request_id: str, turn: ask.Turn) -> ask.Reply:
+        cancel = Event()
+        with self.lock:
+            if self.closed or request_id in self.answers or len(self.answers) >= 4:
+                raise ValueError("Cannot start another answer. Try again shortly.")
+            phases = {
+                tab.job["run"]: [
+                    step["phase"]
+                    for step in tab.execution.view()["steps"]
+                    if step["state"] in {"running", "retrying"}
+                ]
+                for tab in self.tabs.values()
+                if tab.execution and tab.job.get("run") in turn.runs
+            }
+            self.answers[request_id] = cancel
+        try:
+            return ask.answer(self.root, turn, cancel, phases=phases)
+        except api.WorkspaceError as exc:
+            raise ValueError(str(exc)) from exc
+        finally:
+            with self.lock:
+                self.answers.pop(request_id, None)
+
+    def stop_answer(self, request_id: str) -> None:
+        with self.lock:
+            if cancel := self.answers.get(request_id):
+                cancel.set()
+
     def close(self) -> None:
         with self.lock:
             self.closed = True
+            for cancel in self.answers.values():
+                cancel.set()
             tabs = list(self.tabs.values())
             for tab in tabs:
                 tab.cancel.set()
