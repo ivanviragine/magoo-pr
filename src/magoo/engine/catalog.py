@@ -31,24 +31,9 @@ def model_supports_effort(tool: str | None, model: str | None) -> bool:
 @lru_cache(maxsize=512)
 def model_efforts(tool: str, model: str) -> tuple[str, ...]:
     """Return the effort levels accepted by the adapter's static model validation."""
-    from crossby.ai_tools import AbstractAITool
-    from crossby.ai_tools.headless import HeadlessRequestError
-    from crossby.models.ai import HeadlessSessionRequest
+    from crossby import api
 
-    adapter = AbstractAITool.get(tool)
-    caps = adapter.capabilities()
-    if not caps.supports_effort:
-        return ()
-    request = HeadlessSessionRequest(prompt="preflight", working_dir=Path.cwd(), model=model)
-    efforts = []
-    for effort in caps.supported_efforts:
-        try:
-            # Use the same static validation as Crossby preflight.
-            adapter._validate_headless_requirements(request.model_copy(update={"effort": effort}))
-        except HeadlessRequestError:
-            continue
-        efforts.append(effort.value)
-    return tuple(efforts)
+    return tuple(e.value for e in api.model_efforts(api.AIToolID(tool), model))
 
 
 def tools() -> list[dict[str, Any]]:
