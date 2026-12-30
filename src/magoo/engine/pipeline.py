@@ -365,8 +365,11 @@ def execute_run(
                         checkout_revision,
                         "--",
                         cwd=repo_root,
+                        text=False,
                     )
-                    touched.extend(filter(None, changed.stdout.split("\0")))
+                    touched.extend(
+                        os.fsdecode(path) for path in changed.stdout.split(b"\0") if path
+                    )
             missing = set(touched).difference(prior_files)
             if missing:
                 prior_files.update(_recover_files(prior_folder, missing))

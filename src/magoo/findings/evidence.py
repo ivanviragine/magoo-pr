@@ -60,12 +60,9 @@ def check_evidence(
             before, after = after, before
         if before == after:
             continue
-        old = [part for line in before.splitlines() if (part := normalise(line))]
-        numbers = {
-            i: part for i, line in enumerate(after.splitlines(), 1) if (part := normalise(line))
-        }
-        new = list(numbers.values())
-        haystack = " ".join(new)
+        old = [normalise(line) for line in before.splitlines()]
+        new = [normalise(line) for line in after.splitlines()]
+        haystack = normalise(after)
         wanted = normalise(text)
         if wanted not in haystack:
             wanted = normalise(text.strip(_QUOTE_MARKS))
@@ -73,30 +70,23 @@ def check_evidence(
             continue
         offsets = [0]
         for line in new:
-            offsets.append(offsets[-1] + len(line) + 1)
-        # Align whole lines first so a second copy of a quote in a changed file can count.
-        changes: list[tuple[int, int]] = []
-        for tag, a, b, c, d in difflib.SequenceMatcher(
-            None, old, new, autojunk=False
-        ).get_opcodes():
-            if tag == "insert":
-                changes.append((offsets[c], offsets[d] - 1))
-            elif tag == "replace":
-                replaced = difflib.SequenceMatcher(
-                    None, " ".join(old[a:b]), " ".join(new[c:d]), autojunk=False
-                )
-                for action, _, _, start, stop in replaced.get_opcodes():
-                    if action in {"insert", "replace"}:
-                        changes.append((offsets[c] + start, offsets[c] + stop))
-        index = 0
-        for start, stop in changes:
-            index = haystack.find(wanted, max(index, start - len(wanted) + 1))
+            offsets.append(offsets[-1] + len(line) + bool(line))
+        # Keep blank lines for alignment, then count exact occurrences in each changed hunk.
+        for tag, a, b, c, d in difflib.SequenceMatcher(None, old, new).get_opcodes():
+            if tag not in {"insert", "replace"} or offsets[c] == offsets[d]:
+                continue
+            start, stop = offsets[c], offsets[d] - 1
+            index = haystack.find(wanted, max(0, start - len(wanted) + 1), stop + len(wanted) - 1)
             if index < 0:
-                break
-            if index < stop:
-                line_number = list(numbers)[bisect_right(offsets, index) - 1]
-                matches.append(f"{name}:{line_number}")
-                break
+                continue
+            if start <= index and index + len(wanted) <= stop:
+                existing = normalise(" ".join(old[a:b])).count(wanted)
+                if haystack.count(wanted, start, stop) <= existing:
+                    continue
+                for _ in range(existing):
+                    index = haystack.find(wanted, index + len(wanted), stop)
+            matches.append(f"{name}:{bisect_right(offsets, index)}")
+            break
     return matches
 
 

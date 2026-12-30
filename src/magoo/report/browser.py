@@ -1051,7 +1051,8 @@ def render_html(
                 f"<li id='finding-{_esc(f.id)}' data-status='{f.status}'>"
                 f"{_esc(f.id)} · {_esc(f.priority)} · {_esc(f.title)} · "
                 f"{_esc(item.reason)} · {status}"
-                "<span class='row-action'></span></li>"
+                + ("<span class='row-action'></span>" if trusted else "")
+                + "</li>"
             )
         parts.append("</ul></section>")
     if outcome is not None:

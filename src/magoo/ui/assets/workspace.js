@@ -598,6 +598,7 @@ async function loadFindings(id) {
         row.querySelector(".row-action")?.append(makeButton("Mark resolved", async () => {
           await api("resolve", {run: id, finding_id: row.id.replace(/^finding-/, "")});
           invalidateReport(id);
+          if (commentRun === id) comments = null;
           if (viewedRun() === id) await loadFindings(id);
         }));
       }
