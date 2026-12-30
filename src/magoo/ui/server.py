@@ -367,6 +367,8 @@ class _Handler(BaseHTTPRequestHandler):
                     if workspace.closed:
                         raise ValueError("The workspace is closing.")
                     self._json(workspace.terminal.start(data, **chat.model_dump(exclude={"page"})))
+            elif self.path == "/api/ask-status":
+                self._json({"running": bool(workspace.terminal.view({}).get("cwd"))})
             elif self.path == "/api/ask-stop":
                 workspace.terminal.close()
                 self._json({"stopped": True})

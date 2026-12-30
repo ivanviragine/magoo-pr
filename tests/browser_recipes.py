@@ -496,7 +496,7 @@ def test_ask_magoo(
     prompt.press_sequentially("next")
     prompt.press("Enter")
     for _ in range(50):
-        if (tmp_path / "follow-up").read_text():
+        if (tmp_path / "follow-up").is_file() and (tmp_path / "follow-up").read_text():
             break
         time.sleep(0.05)
     assert (tmp_path / "follow-up").read_text() == "next"

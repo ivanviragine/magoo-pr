@@ -7,7 +7,8 @@ window.askMagoo = (() => {
   const question = $("ask-question"), error = $("ask-error"), folder = $("ask-folder");
   const terminal = $("ask-terminal"), select = $("ask-select");
   let initialized = false, running = false, launchPage, version = 0;
-  let selected, lastPage = "", removed = new Set();
+  let selected, lastPage = "", draftPage = "", removed = new Set();
+  let updates = Promise.resolve(), exitTimer;
 
   const grip = $("ask-resize"), expand = $("ask-expand");
   let previousWidth, dragStart;
@@ -125,6 +126,8 @@ window.askMagoo = (() => {
 
   function display(data) {
     running = Boolean(data.cwd);
+    clearTimeout(exitTimer);
+    if (running) exitTimer = setTimeout(checkExit, 1800);
     $("ask-scroll").hidden = running;
     $("ask-stop").hidden = !running;
     terminal.hidden = !running;
@@ -144,11 +147,14 @@ window.askMagoo = (() => {
         .map(r => new Option("#" + r.id + " · " + r.target, r.id)));
     $("ask-chips").replaceChildren(...Object.entries(data.fields).map(([key, value]) =>
       makeButton(key + " · " + value + " ×", () => {
-        removed.add(key);
+        const run = key.match(/^run (\d+)$/);
+        if (run) launchPage.runs = launchPage.runs.filter(id => id !== run[1]);
+        else removed.add(key);
         launchPage.omit = [...removed];
         return preview();
       })));
     $("ask-send").disabled = !tool.value;
+    if (!tool.value) error.textContent = "Install Claude Code or Codex to start Ask.";
   }
 
   async function preview() {
@@ -168,13 +174,17 @@ window.askMagoo = (() => {
       models();
       initialized = true;
     }
-    if (!running) removed.clear();
-    launchPage = current(context);
+    const scope = JSON.stringify({...current(context), omit: []});
+    if (running || draftPage !== scope) {
+      draftPage = scope;
+      if (!running) removed.clear();
+      launchPage = current(context);
+    }
     error.textContent = "";
     if (!panel.open) panel.show();
     await preview();
     if (running) {
-      await api("ask-page", launchPage);
+      await updatePage(launchPage);
       terminal.focus();
     } else question.focus();
   }
@@ -185,7 +195,7 @@ window.askMagoo = (() => {
     $("ask-send").disabled = true;
     error.textContent = "";
     try {
-      const data = await api("ask", {page: launchPage, tool: tool.value,
+      const data = await api("ask", {page: {...launchPage, folder: folder.value}, tool: tool.value,
         model: model.value.trim(), effort: effort.value, question: question.value.trim()});
       display(data);
       if (!running) throw new Error("The tool exited. Check the installation or start magoo ask in a terminal.");
@@ -198,13 +208,33 @@ window.askMagoo = (() => {
     }
   }
 
+  async function checkExit() {
+    if (!running) return;
+    try {
+      const data = await api("ask-status", {});
+      if (!running) return;
+      if (!data.running) {
+        running = false;
+        draftPage = "";
+        if (panel.open) await open();
+        return;
+      }
+    } catch (err) { error.textContent = err.message; }
+    if (running) exitTimer = setTimeout(checkExit, 1800);
+  }
+
+  function updatePage(page) {
+    updates = updates.catch(() => {}).then(() => api("ask-page", page));
+    return updates;
+  }
+
   async function refresh() {
     if (!running) return;
     const page = current(), key = JSON.stringify(page);
     if (key === lastPage) return;
     lastPage = key;
     try {
-      const data = await api("ask-page", page);
+      const data = await updatePage(page);
       if (lastPage === key) display(data);
     } catch (err) { error.textContent = err.message; }
   }
@@ -221,6 +251,7 @@ window.askMagoo = (() => {
   command($("ask-stop"), async () => {
     await api("ask-stop", {});
     running = false;
+    draftPage = "";
     await open();
   });
   tool.onchange = models;

@@ -94,6 +94,12 @@ def test_page_checkout_and_removed_context(
     for live in ({}, {url: LivePullRequest(state="OPEN", head="new", author="fork")}):
         assert session.page_context(root, page, live)["folder"] == str(root)
     live = {url: LivePullRequest(state="OPEN", head="new", author="me", own_branch="feature")}
+    assert session.page_context(root, page, live)["folder"] == str(root)
+    git("remote", "add", "origin", "git@github.com:acme/demo.git", cwd=root)
+    assert session.page_context(root, session.Page(pr="1"), live)["folder"] == str(folder)
+    assert session.page_context(root, session.Page(pr="2", runs=["1"]), live)["fields"][
+        "PR"
+    ].endswith("/2")
     data = session.page_context(root, page, live)
     assert data["folder"] == str(folder)
     assert data["fields"]["PR moved"] == "yes"
@@ -145,7 +151,9 @@ def test_terminal_reuse_page_and_teardown(repo: Path, monkeypatch: pytest.Monkey
     owner.view(data, update=True)
     result = CliRunner().invoke(app, ["ask", "--page", str(page_file)])
     assert json.loads(result.stdout)["selected"] == "F2"
-    assert owner.start(data, tool="codex")["url"] == live["url"]
+    with pytest.raises(ValueError, match="already running"):
+        owner.start(data, tool="codex", question="Another question")
+    assert owner.view(data)["url"] == live["url"]
     assert len(calls) == 1
     owner.close()
     assert calls[-1] == "closed" and not page_file.exists()

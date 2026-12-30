@@ -56,7 +56,9 @@ def ask(
             changes="local" if local else "staged" if staged else "",
         )
         if not github:
-            fields["discussion"] = "Use saved comments by default."
+            fields["discussion"] = (
+                "Use saved comments only. Do not query GitHub for discussion unless asked."
+            )
         tool = tool or next((t for t in session.TOOLS if shutil.which(t)), "claude")
         argv = session.command(fields, tool=tool, model=model, effort=effort, question=question)
         result = subprocess.run(argv, cwd=folder, check=False)

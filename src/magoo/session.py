@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict
 
 from magoo import store
 from magoo.git.repo import run_git
+from magoo.targets.pr import _remote_identity
 from magoo.ui.pull_requests import LivePullRequest
 
 TOOLS = ("claude", "codex")
@@ -43,6 +44,8 @@ def checkouts(root: Path) -> dict[Path, str]:
     for entry in entries.split("\0\0"):
         rows = entry.split("\0")
         folder = Path(rows[0].removeprefix("worktree "))
+        if folder.resolve().is_relative_to(store.home() / "projects"):
+            continue  # Magoo deletes these worktrees when their reviews finish.
         if rows[0] and folder.is_dir() and "bare" not in rows:
             folders[folder.resolve()] = next(
                 (
@@ -59,16 +62,29 @@ def page_context(root: Path, page: Page, live: dict[str, LivePullRequest]) -> di
     folders = checkouts(root)
     pr = page.pr
     branch = page.branch
+    reviewed_pr = ""
     if page.runs:
         run = store.find_run(root, page.runs[0])
         target = store.read_json(run.plan).get("target", {})
         if pull := target.get("pull_request"):
             host = pull.get("hostname", "github.com")
-            pr = f"https://{host}/{pull['base_nwo']}/pull/{pull['number']}"
-        elif target.get("kind") == "branch":
-            branch = target["label"]
-    status = live.get(pr.lower())
+            reviewed_pr = f"https://{host}/{pull['base_nwo']}/pull/{pull['number']}"
+            if not branch and not page.changes:
+                pr = pr or reviewed_pr
+        elif target.get("kind") == "branch" and not pr:
+            branch = branch or target["label"]
+    status = None
     if pr:
+        candidates = []
+        for line in run_git("remote", "-v", cwd=root).stdout.splitlines():
+            if line.endswith("(fetch)") and (repo := _remote_identity(line.split()[1])):
+                candidates.append(f"https://{repo[0]}/{repo[1]}/pull/")
+        number = pr.removeprefix("#")
+        if number.isdecimal() and len(set(candidates)) == 1:
+            pr = candidates[0] + number
+        key = pr.lower().rstrip("/")
+        if any(key.startswith(prefix) for prefix in candidates):
+            status = live.get(key)
         branch = status.get("own_branch", "") if status else ""
     matches = [path for path, name in folders.items() if branch and branch == name]
     folder = root if page.changes or len(matches) != 1 else matches[0]
@@ -80,7 +96,9 @@ def page_context(root: Path, page: Page, live: dict[str, LivePullRequest]) -> di
     for key in ("page", "tab", "selected"):
         if value := getattr(page, key):
             fields[key] = value
-    if page.runs and pr:
+    if page.branch:
+        fields["target branch"] = page.branch
+    if reviewed_pr and reviewed_pr.lower() == pr.lower():
         sha = fields.get(f"run {run.id} reviewed SHA")
         head = status.get("head") if status else None
         fields["PR moved"] = ("yes" if head != sha else "no") if sha and head else "unknown"
@@ -113,7 +131,7 @@ def context(
         run = store.find_run(root, ref)
         target = store.read_json(run.plan).get("target", {})
         label = f"run {run.id}"
-        fields[label] = run.read_state().get("status", "unknown")
+        fields[label] = store.listed_run_state(run).get("status", "unknown")
         fields[f"{label} artifacts"] = str(run.path)
         pull = target.get("pull_request") or {}
         if pull:
@@ -178,7 +196,7 @@ class Terminal:
     def start(self, data: dict[str, Any], **options: str) -> dict[str, Any]:
         with self.lock:
             if self.child and self.child.poll() is None:
-                return self.view(data)
+                raise ValueError("Ask is already running. Reopen or end the current session.")
             self.close()
             with ExitStack() as stack:
                 page = (
