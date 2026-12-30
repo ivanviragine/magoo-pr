@@ -79,8 +79,10 @@ window.askMagoo = (() => {
     return svg;
   }
 
+  let preferredEffort = "";
+  effort.onchange = () => { preferredEffort = effort.value; };
   function efforts() {
-    const selected = effort.value;
+    const selected = preferredEffort;
     const levels = effortsFor(tool.value, model.value.trim());
     effort.replaceChildren(new Option("Default", ""), ...levels.map(v => new Option(v, v)));
     if (levels.includes(selected)) effort.value = selected;
@@ -97,7 +99,7 @@ window.askMagoo = (() => {
     }
     const choices = selected?.models || [];
     model.value = "";
-    effort.value = "";
+    preferredEffort = "";
     $("ask-models").replaceChildren(...choices.map(m => new Option(m.id, m.id)));
     model.disabled = !selected?.takes_model;
     efforts();

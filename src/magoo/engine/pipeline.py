@@ -918,6 +918,7 @@ def _run_quick_stage2(
         baseline_turn_id="",
         baseline_family=None,
         judge_seat=challenger_seat,
+        judge_family=turn_out.family,
         judge_turn_id=turn_out.turn_id,
         challenge_ci_by_id=_verified_challenge_ci(parsed.verdicts, ci_snapshot),
     )
@@ -1395,6 +1396,7 @@ def _run_full_stages2_and_3(
         baseline_turn_id=baseline_turn_id,
         baseline_family=baseline_family,
         judge_seat=synthesizer_seat,
+        judge_family=syn_out.family,
         judge_turn_id=syn_out.turn_id,
         challenge_ci_by_id=challenge_ci_by_id,
         snapshot_evidence_ids=snapshot_evidence_ids | evidence_pending_ids,
@@ -1911,6 +1913,7 @@ def _assemble_outcome(
     baseline_turn_id: str,
     baseline_family: str | None,
     judge_seat: PlanSeat,
+    judge_family: str | None,
     judge_turn_id: str,
     challenge_ci_by_id: dict[str, list[CIEvidenceRef]] | None = None,
     snapshot_evidence_ids: set[str] | None = None,
@@ -2034,8 +2037,8 @@ def _assemble_outcome(
             turns.append(judge_ref)
         if not raised_by:
             raised_by.append(judge_seat.id)
-            if judge_seat.family:
-                families.append(judge_seat.family)
+            if judge_family:
+                families.append(judge_family)
 
         ci_refs = (
             _merge_ci_evidence(*(challenge_ci_by_id.get(src_id, []) for src_id in item.source_ids))

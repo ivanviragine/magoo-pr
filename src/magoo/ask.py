@@ -310,6 +310,9 @@ def answer(
         )
     if len(result.text) > 16000:
         raise ValueError("Reply too long. Ask a more focused question.")
+    observed = result.provenance.observed_model
+    if observed and observed != backend.model:
+        companies = routes.detect(backend.tool, observed, project=None).companies
     return Reply(
         sources=sources,
         answer=result.text.strip(),

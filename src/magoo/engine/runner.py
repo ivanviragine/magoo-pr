@@ -257,10 +257,11 @@ class TurnRunner:
         total_duration = 0.0
         last_tool_steps: int | None = None
 
+        notices: list[str] = []
         for attempt in range(1, ATTEMPTS_PER_TURN + 1):
             if self.cancel.is_set():
                 raise StoppedError
-            notices: list[str] = []
+            previous_notices = len(notices)
             actual = routes.detect(tool_id, seat.model, project=workspace.path)
             if set(actual.companies) != set(seat.companies):
                 previous = ", ".join(seat.companies) or "unknown"
@@ -294,8 +295,9 @@ class TurnRunner:
                         f"{seat.id}: quota uncertain or insufficient. "
                         f"Trying {seat.tool}/{seat.model}."
                     )
-            for notice in notices:
+            for notice in notices[previous_notices:]:
                 self.emit_progress(notice)
+            notices = list(dict.fromkeys(notices))
             self.notify(
                 SeatUpdate(
                     phase,
@@ -362,7 +364,9 @@ class TurnRunner:
             total_duration += float(result.duration_seconds)
             last_version = result.provenance.installed_version or last_version
             last_model = result.provenance.observed_model or seat.model or last_model
-            family = routes.family_of(result.provenance.observed_model) or actual.family
+            family = actual.family
+            if result.provenance.observed_model and last_model != seat.model:
+                family = routes.detect(tool_id, last_model, project=workspace.path).family
             if result.usage and result.usage.tool_steps is not None:
                 last_tool_steps = (
                     result.usage.tool_steps
