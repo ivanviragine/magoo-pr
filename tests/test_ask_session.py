@@ -107,3 +107,45 @@ def test_page_checkout_and_removed_context(
     assert session.page_context(root, page, {})["folder"] == str(folder)
     git("worktree", "add", "--force", str(tmp_path / "second"), "feature", cwd=root)
     assert session.page_context(root, page, {})["folder"] == str(root)
+
+
+def test_terminal_reuse_page_and_teardown(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    from crossby import api
+
+    calls = []
+
+    @contextmanager
+    def fake(argv, *, cwd, mirror):
+        calls.append((argv, cwd, mirror))
+        try:
+            yield SimpleNamespace(ticket="secret", pid=123, poll=lambda: None)
+        finally:
+            calls.append("closed")
+
+    def lookup(ticket, *, pid, cwd):
+        assert (ticket, pid, cwd) == ("secret", 123, repo)
+        return "http://127.0.0.1:8800/terminal#token"
+
+    monkeypatch.setattr(api, "open_terminal", fake)
+    monkeypatch.setattr(api, "terminal_url", lookup)
+    owner = session.Terminal()
+    initial = session.page_context(repo, session.Page(page="home", omit=["branch"]), {})
+    live = owner.start(initial, tool="codex", question="Draft")
+    assert "secret" not in str(live)
+    assert live["url"].endswith("#token")
+    assert calls[0][0].count("Draft") == 1
+    assert calls[0][1:] == (repo, False)
+    assert "current-page command" in str(calls[0])
+    page_file = owner.page_file
+    assert page_file
+    data = session.page_context(repo, session.Page(page="report", selected="F2"), {})
+    owner.view(data, update=True)
+    result = CliRunner().invoke(app, ["ask", "--page", str(page_file)])
+    assert json.loads(result.stdout)["selected"] == "F2"
+    assert owner.start(data, tool="codex")["url"] == live["url"]
+    assert len(calls) == 1
+    owner.close()
+    assert calls[-1] == "closed" and not page_file.exists()

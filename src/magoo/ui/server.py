@@ -13,12 +13,12 @@ from time import monotonic
 from typing import Any, Literal
 from urllib.parse import parse_qs, urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field
 
-from magoo.ask import Turn
 from magoo.recipes.form import lens_choices
 from magoo.report.markdown import render_markdown
 from magoo.report.walk import ReviewEvent
+from magoo.session import Page
 from magoo.ui.review_requests import ReviewInbox
 from magoo.ui.workspace import Workspace
 
@@ -33,12 +33,12 @@ class _Tags(_Input):
     tags: list[str] = Field(max_length=12)
 
 
-class _ChatRequest(_Input):
-    request_id: str = Field(pattern="^[a-f0-9-]{36}$")
-
-
-class _Ask(_ChatRequest):
-    turn: Turn
+class _Ask(_Input):
+    page: Page
+    tool: str
+    model: str = ""
+    effort: str = ""
+    question: str = ""
 
 
 class _Tab(_Input):
@@ -267,7 +267,7 @@ class _Handler(BaseHTTPRequestHandler):
                 "Content-Security-Policy",
                 "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; "
                 "connect-src 'self'; base-uri 'none'; form-action 'none'; "
-                "frame-ancestors 'none'; frame-src 'self'",
+                "frame-ancestors 'none'; frame-src 'self' http://127.0.0.1:*",
             )
         self.end_headers()
         self.wfile.write(body)
@@ -357,16 +357,19 @@ class _Handler(BaseHTTPRequestHandler):
             if self.path == "/api/review-tags":
                 tags = _Tags.model_validate_json(body)
                 self._json({"tags": self.server.inbox.save(**tags.model_dump())})
+            elif self.path in ("/api/ask-context", "/api/ask-page"):
+                data = workspace.ask_context(Page.model_validate_json(body))
+                self._json(workspace.terminal.view(data, update=self.path == "/api/ask-page"))
             elif self.path == "/api/ask":
-                try:
-                    chat = _Ask.model_validate_json(body)
-                    reply = workspace.ask(chat.request_id, chat.turn)
-                except ValidationError as exc:
-                    raise ValueError(exc.errors(include_input=False)[0]["msg"]) from None
-                self._json({**reply.model_dump(), "html": render_markdown(reply.answer)})
+                chat = _Ask.model_validate_json(body)
+                data = workspace.ask_context(chat.page)
+                with workspace.lock:
+                    if workspace.closed:
+                        raise ValueError("The workspace is closing.")
+                    self._json(workspace.terminal.start(data, **chat.model_dump(exclude={"page"})))
             elif self.path == "/api/ask-stop":
-                workspace.stop_answer(_ChatRequest.model_validate_json(body).request_id)
-                self._json({"stopping": True})
+                workspace.terminal.close()
+                self._json({"stopped": True})
             elif self.path == "/api/preview":
                 state = workspace.preview(**_Review.model_validate_json(body).model_dump())
                 self._json(state, HTTPStatus.ACCEPTED)

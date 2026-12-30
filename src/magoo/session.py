@@ -3,8 +3,13 @@
 from __future__ import annotations
 
 import json
+import shlex
+import sys
+from contextlib import ExitStack
 from importlib import resources
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import RLock
 from typing import Any
 
 from crossby import api
@@ -141,3 +146,52 @@ def command(
         initial_message=question or None,
         instructions=skill + "\n\nCurrent context\n" + json.dumps(fields, ensure_ascii=False),
     )
+
+
+class Terminal:
+    """One session per workspace, independent of which review tab is open."""
+
+    def __init__(self) -> None:
+        self.lock = RLock()
+        self.stack = ExitStack()
+        self.child: api.TerminalSession | None = None
+        self.cwd: Path | None = None
+        self.page_file: Path | None = None
+
+    def close(self) -> None:
+        with self.lock:
+            self.child = self.cwd = self.page_file = None
+            self.stack.close()
+
+    def view(self, data: dict[str, Any], *, update: bool = False) -> dict[str, Any]:
+        with self.lock:
+            data["supported"] = sys.platform in ("darwin", "linux")
+            if self.child is not None and self.child.poll() is not None:
+                self.close()
+            if self.child and self.cwd and self.page_file:
+                if update:
+                    store.write_json(self.page_file, data["fields"])
+                data["cwd"] = str(self.cwd)
+                data["url"] = api.terminal_url(self.child.ticket, pid=self.child.pid, cwd=self.cwd)
+            return data
+
+    def start(self, data: dict[str, Any], **options: str) -> dict[str, Any]:
+        with self.lock:
+            if self.child and self.child.poll() is None:
+                return self.view(data)
+            self.close()
+            with ExitStack() as stack:
+                page = (
+                    Path(stack.enter_context(TemporaryDirectory(prefix="magoo-ask-"))) / "page.json"
+                )
+                store.write_json(page, data["fields"])
+                fields = {
+                    **data["fields"],
+                    "current-page command": shlex.join(["magoo", "ask", "--page", str(page)]),
+                }
+                argv = command(fields, **options)
+                cwd = Path(data["folder"])
+                child = stack.enter_context(api.open_terminal(argv, cwd=cwd, mirror=False))
+                self.stack = stack.pop_all()
+                self.child, self.cwd, self.page_file = child, cwd, page
+            return self.view(data)
