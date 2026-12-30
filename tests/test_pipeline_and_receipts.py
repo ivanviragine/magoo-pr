@@ -550,6 +550,69 @@ def test_all_review_backends_use_owned_workspaces_and_the_pinned_tree(
     assert all(not path.exists() for path in launch_paths)
 
 
+def test_selected_tests_use_the_pinned_staged_tree_in_independent_copies(
+    repo: Path, magoo_home: Path, tmp_path: Path
+) -> None:
+    from crossby.services.inspection import git_read, search
+
+    for i in range(305):
+        (repo / f"file{i}").touch()
+    (repo / "zz-last").write_text("SYMBOL_BEYOND_300")
+    git("add", "-A", cwd=repo)
+    (repo / "zz-last").write_text("UNSTAGED")
+    target = local_target.resolve(repo, staged_only=True)
+    recipe = tmp_path / "selected.yml"
+    recipe.write_text(
+        "name: selected\nreviewers:\n"
+        + "".join(
+            f"  - id: {seat}\n    tests:\n      - test ! -f marker && touch marker"
+            f" && echo {seat} && cat zz-last && pwd > '{tmp_path}/{seat}'\n"
+            for seat in ("one", "two")
+        )
+    )
+    config = resolve_run_config(
+        repo_root=repo,
+        trusted_source=target.trusted_source,
+        recipe_ref=str(recipe),
+        overrides={"tool": "claude"},
+    )
+    plan, inputs = build_plan(
+        repo_root=repo, target=target, config=config, preflight=_preflight, env={}, home=tmp_path
+    )
+    assert [s.id for s in plan.seats if s.tests] == ["one", "two"]
+    run = pipeline.prepare_run(
+        repo_root=repo, target=target, config=config, plan=plan, inputs=inputs
+    )
+
+    def ask(request: AskRequest, **_: object) -> AskResult:
+        p = request.prompt
+        assert request.inspection_root == run.worktree
+        assert not (run.worktree / "marker").exists()
+        if "Phases 2-4" in p:
+            seat = "one" if "reviewer `one`" in p else "two"
+            assert git_read(run.worktree, "git_status")
+            assert "zz-last" in "".join(search(run.worktree, "SYMBOL_BEYOND_300"))
+            with pytest.raises(ValueError):
+                git_read(run.worktree, "git_reset")
+            log = run.path / "test-results" / seat / "test-1.log"
+            assert log.parent in request.readable_dirs and str(log) in p
+            assert "exit 0" in p and log.read_text() == f"{seat}\nSYMBOL_BEYOND_300"
+            assert not Path((tmp_path / seat).read_text().strip()).exists()
+            return _ok_result(request, _reviewer_payload(list(LENSES), with_finding=False))
+        assert "test-results" not in p
+        if "Do not invoke skills" in p:
+            return _ok_result(request, {"concerns": [], "no_concerns_reason": "No issues."})
+        if "Phase 5 (Adversarial Challenge)" in p:
+            return _ok_result(request, _challenge_payload([]))
+        if "Phases 7-8" in p:
+            return _ok_result(request, _reconcile_payload(finding_ids=[], baseline_id=None))
+        return _ok_result(request, _final_challenge_payload(p))
+
+    result = pipeline.execute_run(run, ask=ask, target=target, config=config)
+    assert result.trustworthy, run.read_state()
+    assert not (repo / "marker").exists() and (repo / "zz-last").read_text() == "UNSTAGED"
+
+
 def test_resume_rejects_a_legacy_workspace_plan_before_an_ask(
     repo_with_branch: Path, magoo_home: Path, tmp_path: Path
 ) -> None:

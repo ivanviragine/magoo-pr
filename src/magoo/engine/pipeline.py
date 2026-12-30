@@ -32,7 +32,6 @@ from magoo.engine.plan import (
     verify_target_material,
 )
 from magoo.engine.runner import (
-    CANNOT_SEARCH_TOOLS,
     AskFn,
     SeatUpdate,
     StoppedError,
@@ -377,17 +376,6 @@ def execute_run(
                 prior_files.update(_recover_files(prior_folder, missing))
         current_files = _snapshot_touched_files(run, run.worktree, touched, checkout_revision)
 
-        # Precompute file list once for Antigravity CLI seats.
-        file_list_cache: tuple[list[str], int] | None = None
-
-        def _files_for(seat: PlanSeat) -> tuple[list[str], int] | None:
-            nonlocal file_list_cache
-            if seat.tool not in CANNOT_SEARCH_TOOLS or seat.search_commands:
-                return None
-            if file_list_cache is None:
-                file_list_cache = store.project_files(run.worktree, 300)
-            return file_list_cache
-
         target_summary = (
             f"{plan.target.kind} — {plan.target.label} "
             f"(base `{plan.target.base or 'unspecified'}`, {plan.target.files_changed} file(s))"
@@ -445,6 +433,22 @@ def execute_run(
             if reused is not None:
                 runner.notify(SeatUpdate("reviewer", seat.id, "reused"))
                 return seat.id, reused.parsed, reused
+            test_dirs = []
+            test_results = ""
+            if seat.tests:
+                from magoo.engine.testing import run_tests
+
+                log_dir = run.path / "test-results" / seat.id
+                test_results = run_tests(
+                    repo_root,
+                    checkout_revision,
+                    meta,
+                    log_dir,
+                    seat.tests,
+                    stop_event,
+                    plan.turn_timeout,
+                )
+                test_dirs.append(log_dir)
             prompt_text = prompts.reviewer_prompt(
                 seat_id=seat.id,
                 lenses=seat.lenses,
@@ -461,8 +465,6 @@ def execute_run(
                 related_snapshots=related_pairs,
                 omissions=omissions,
                 release_context=inputs.release_context,
-                search_commands=seat.search_commands,
-                files=_files_for(seat),
                 ci_block=reviewer_ci_block,
                 lens_catalog={
                     item.id: (item.heading, item.instructions) for item in plan.custom_lenses
@@ -472,12 +474,12 @@ def execute_run(
             out = runner.run_project_turn(
                 seat=seat,
                 phase="reviewer",
-                prompt=prompt_text,
+                prompt=prompt_text + test_results,
                 worktree=run.worktree,
                 inputs=inputs,
                 model_cls=ReviewerOutput,
                 validate_extra=_validate_reviewer,
-                readable_dirs=[*related_dirs, *diff_dirs],
+                readable_dirs=[*related_dirs, *diff_dirs, *test_dirs],
             )
             return seat.id, out.parsed, out
 
@@ -695,7 +697,6 @@ def execute_run(
                 related_dirs=[*related_dirs, *diff_dirs],
                 diff_text=diff_text,
                 diff_path=diff_path,
-                files_for=_files_for,
                 earlier_findings=earlier_findings,
                 prior_files=prior_files,
                 current_files=current_files,
@@ -726,7 +727,6 @@ def execute_run(
                 related_dirs=[*related_dirs, *diff_dirs],
                 diff_text=diff_text,
                 diff_path=diff_path,
-                files_for=_files_for,
                 earlier_findings=earlier_findings,
                 prior_files=prior_files,
                 current_files=current_files,
@@ -760,7 +760,6 @@ def execute_run(
                 reviewed_diff=_reviewed_diff(diff_text, diff_path),
                 related_pairs=related_pairs,
                 readable_dirs=[*related_dirs, *diff_dirs],
-                files=_files_for(final_challenge_seat),
                 ci_snapshot=ci_snapshot,
                 ci_block=ci_block,
                 deferred=deferred,
@@ -857,7 +856,6 @@ def _run_quick_stage2(
     related_dirs: list[Path],
     diff_text: str,
     diff_path: Path,
-    files_for: Any,
     earlier_findings: list[Finding],
     prior_files: dict[str, str | None],
     current_files: dict[str, str | None],
@@ -908,8 +906,6 @@ def _run_quick_stage2(
             prior_block=prior_block,
             reviewed_diff=_reviewed_diff(diff_text, diff_path),
             related_snapshots=related_pairs,
-            search_commands=challenger_seat.search_commands,
-            files=files_for(challenger_seat),
             ci_block=ci_block,
         )
         turn_out = runner.run_project_turn(
@@ -1057,7 +1053,6 @@ def _run_full_stages2_and_3(
     related_dirs: list[Path],
     diff_text: str,
     diff_path: Path,
-    files_for: Any,
     earlier_findings: list[Finding],
     prior_files: dict[str, str | None],
     current_files: dict[str, str | None],
@@ -1184,8 +1179,6 @@ def _run_full_stages2_and_3(
                 related_snapshots=related_pairs,
                 instructions=inputs.user_instructions,
                 reviewed_diff=_reviewed_diff(diff_text, diff_path),
-                search_commands=challenger_seat.search_commands,
-                files=files_for(challenger_seat),
                 ci_block=ci_block,
             )
             ch_out = runner.run_project_turn(
@@ -1321,8 +1314,6 @@ def _run_full_stages2_and_3(
             prior_block=prior_block,
             reviewed_diff=_reviewed_diff(diff_text, diff_path),
             related_snapshots=related_pairs,
-            search_commands=synthesizer_seat.search_commands,
-            files=files_for(synthesizer_seat),
         )
         syn_out = runner.run_project_turn(
             seat=synthesizer_seat,
@@ -1580,7 +1571,6 @@ def _run_final_challenge(
     reviewed_diff: str,
     related_pairs: list[tuple[str, str]],
     readable_dirs: list[Path],
-    files: tuple[list[str], int] | None,
     ci_snapshot: CISnapshot | None = None,
     ci_block: str = "",
     worktree: Path | None = None,
@@ -1663,8 +1653,6 @@ def _run_final_challenge(
         witnesses=witnesses,
         related_snapshots=related_pairs,
         instructions=inputs.user_instructions,
-        search_commands=seat.search_commands,
-        files=files,
         ci_block=ci_block,
         has_unclassified=bool(deferred_by_id),
     )
@@ -2642,11 +2630,6 @@ def apply_finding_revision(
                         diff_path = diff_dir / "target.diff"
                         diff_path.write_text(diff_text, encoding="utf-8")
                         diff_dirs.append(diff_dir)
-                    files_for_seat = (
-                        store.project_files(wt_path, 300)
-                        if final_seat.tool in CANNOT_SEARCH_TOOLS and not final_seat.search_commands
-                        else None
-                    )
                     ci_snapshot = _load_ci_snapshot(meta)
                     ci_block = ci_snapshot.render_context_block() if ci_snapshot is not None else ""
                     gate_outcome = _run_final_challenge(
@@ -2663,7 +2646,6 @@ def apply_finding_revision(
                         reviewed_diff=_reviewed_diff(diff_text, diff_path),
                         related_pairs=related_pairs,
                         readable_dirs=[*related_dirs, *diff_dirs],
-                        files=files_for_seat,
                         ci_snapshot=ci_snapshot,
                         ci_block=ci_block,
                         worktree=wt_path,

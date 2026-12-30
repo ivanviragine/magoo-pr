@@ -33,11 +33,6 @@ _READ_ONLY_TOOLS = (
     "over shell commands (shell commands may be refused and end your turn)."
 )
 
-_SEARCH_COMMANDS_TOOLS = (
-    "You are running read-only for analysis: read, search, think, and answer with one JSON "
-    "object. You may run read-only search commands (`rg`, `grep`, `ls`, `find`, `cat`, `head`, "
-    "`git grep`); never run commands that modify files."
-)
 MAX_INLINE_DIFF_BYTES = 120_000
 
 
@@ -79,10 +74,6 @@ class PriorReview:
         ]
 
 
-def _tools_guidance(search_commands: bool) -> str:
-    return _SEARCH_COMMANDS_TOOLS if search_commands else _READ_ONLY_TOOLS
-
-
 def _related_snapshot_block(snapshots: Sequence[tuple[str, str]]) -> str:
     if not snapshots:
         return ""
@@ -90,20 +81,6 @@ def _related_snapshot_block(snapshots: Sequence[tuple[str, str]]) -> str:
     return (
         f"\n## Related repositories (read-only)\n{rows}\n"
         "Cite these sources as `snapshot:<id>/<path>` with a path relative to that snapshot.\n"
-    )
-
-
-def _file_list_block(files: tuple[Sequence[str], int] | None) -> str:
-    if files is None:
-        return ""
-    paths, total = files
-    listed = "\n".join(f"- {path}" for path in paths)
-    more = f"\n- ... and {total - len(paths)} more" if total > len(paths) else ""
-    return (
-        "\n## Repository files\n"
-        "You cannot list folders or search here, so open files only by these existing paths "
-        "rather than guessing names:\n"
-        f"{listed}{more}\n"
     )
 
 
@@ -169,10 +146,8 @@ def reviewer_prompt(
     related_snapshots: Sequence[tuple[str, str]],
     omissions: Sequence[tuple[str, str]],
     release_context: str | None,
-    search_commands: bool = False,
     lens_instructions: Mapping[str, str] | None = None,
     lens_catalog: Mapping[str, tuple[str, str]] | None = None,
-    files: tuple[Sequence[str], int] | None = None,
     ci_block: str = "",
 ) -> str:
     """Phases 2-4 — comprehension pass, deep review through assigned lenses, draft candidates."""
@@ -255,12 +230,12 @@ def reviewer_prompt(
 You are reviewer `{seat_id}` executing **Phases 2-4 (Comprehension, Deep Review & Draft Findings)**.
 
 {_UNTRUSTED_NOTICE}
-{_tools_guidance(search_commands)}
+{_READ_ONLY_TOOLS}
 
 {location_note}
 - **Target:** {target_summary}
 - {release_note}
-{_file_list_block(files)}
+
 ## Author's stated intent (use to understand intended behavior; verify actual behavior in the code)
 <untrusted-author-intent>
 {intent.strip() or "(none stated)"}
@@ -310,8 +285,6 @@ def challenger_prompt(
     related_snapshots: Sequence[tuple[str, str]],
     instructions: Sequence[str],
     reviewed_diff: str = "",
-    search_commands: bool = False,
-    files: tuple[Sequence[str], int] | None = None,
     ci_block: str = "",
 ) -> str:
     """Phases 5-6 — fresh adversarial challenge of every drafted finding."""
@@ -358,12 +331,12 @@ You are the **fresh Adversarial Challenger** executing **Phase 5 (Adversarial Ch
 Treat each candidate finding as a claim to test against the reviewed code.
 
 {_UNTRUSTED_NOTICE}
-{_tools_guidance(search_commands)}
+{_READ_ONLY_TOOLS}
 
 - **Target:** {target_summary}
 - **Checkout:** `{worktree_path}` (open real files and verify every candidate against actual code)
 {reviewed_diff}
-{_related_snapshot_block(related_snapshots)}{instr_note}{_file_list_block(files)}
+{_related_snapshot_block(related_snapshots)}{instr_note}
 {ci_block}
 {CHALLENGE_RUBRIC}
 {strict_block}
@@ -467,8 +440,6 @@ def reconcile_classify_prompt(
     prior_block: PriorReview | None = None,
     reviewed_diff: str = "",
     related_snapshots: Sequence[tuple[str, str]] = (),
-    search_commands: bool = False,
-    files: tuple[Sequence[str], int] | None = None,
     evidence_pending_ids: Collection[str] = (),
 ) -> str:
     """Phases 7-8 — reconcile sealed baseline vs confirmed findings, classify P0-P3, draft fixes."""
@@ -586,7 +557,7 @@ def reconcile_classify_prompt(
 You are the **Reconciler & Classifier** executing **Phases 7-8 (Reconciliation & Classification)**.
 
 {_UNTRUSTED_NOTICE}
-{_tools_guidance(search_commands)}
+{_READ_ONLY_TOOLS}
 
 - **Target:** {target_summary}
 - **Checkout:** `{worktree_path}`
@@ -594,7 +565,7 @@ You are the **Reconciler & Classifier** executing **Phases 7-8 (Reconciliation &
 - **Release context:** {release_context or "inferred"}
 - {policy_note}
 {reviewed_diff}{_related_snapshot_block(related_snapshots)}
-{instr_note}{_file_list_block(files)}
+{instr_note}
 {RECONCILE_RUBRIC}
 
 {CLASSIFICATION_RUBRIC}
@@ -648,8 +619,6 @@ def quick_challenge_classify_prompt(
     prior_block: PriorReview | None = None,
     reviewed_diff: str = "",
     related_snapshots: Sequence[tuple[str, str]] = (),
-    search_commands: bool = False,
-    files: tuple[Sequence[str], int] | None = None,
     ci_block: str = "",
 ) -> str:
     """Combined Stage 2 for the fast ``quick`` recipe (Adversarial Challenge + Classification)."""
@@ -706,7 +675,7 @@ Treat each candidate finding as a claim, look for evidence in the reviewed code 
 supports or refutes it, then classify ONLY the `confirmed` survivors.
 
 {_UNTRUSTED_NOTICE}
-{_tools_guidance(search_commands)}
+{_READ_ONLY_TOOLS}
 
 - **Target:** {target_summary}
 - **Checkout:** `{worktree_path}`
@@ -714,7 +683,7 @@ supports or refutes it, then classify ONLY the `confirmed` survivors.
 - Reporting policy (applied in Python after validation — include all confirmed findings honestly):
   min_priority={min_priority}, confidence>={confidence_floor},
   max_findings={max_findings or "uncapped"}, verbosity={verbosity}.
-{instr_note}{_file_list_block(files)}
+{instr_note}
 {ci_block}
 {CHALLENGE_RUBRIC}
 {strict_block}
@@ -745,8 +714,6 @@ def final_challenge_prompt(
     witnesses: str,
     related_snapshots: Sequence[tuple[str, str]],
     instructions: Sequence[str],
-    search_commands: bool,
-    files: tuple[Sequence[str], int] | None,
     ci_block: str = "",
     has_unclassified: bool = False,
 ) -> str:
@@ -809,13 +776,13 @@ def final_challenge_prompt(
 You are the independent **Final Challenge (Phase 9)**. The report is provisional.
 
 {_UNTRUSTED_NOTICE}
-{_tools_guidance(search_commands)}
+{_READ_ONLY_TOOLS}
 
 - Target: {target_summary}
 - Checkout: {worktree_path}
 {reviewed_diff}
 {_related_snapshot_block(related_snapshots)}
-{_file_list_block(files)}
+
 {ci_block}
 {instruction_text}
 

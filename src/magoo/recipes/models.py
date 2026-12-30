@@ -116,6 +116,7 @@ class ReviewerSeat(Seat):
     """One parallel reviewer seat with its assigned review lenses."""
 
     id: str = "reviewer"
+    tests: tuple[str, ...] = ()
     lenses: tuple[str, ...] | Literal["all"] = "all"
     lens_instructions: dict[str, str] = Field(default_factory=dict)
 

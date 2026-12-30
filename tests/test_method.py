@@ -302,11 +302,10 @@ def test_prompts_include_untrusted_boundary_and_strict_instructions() -> None:
         related_snapshots=[],
         omissions=[],
         release_context="hotfix",
-        files=(["app.py", "auth.py"], 2),
     )
     assert "security" in r
     assert "AuthZ/AuthN" in r
-    assert "app.py" in r
+    assert "cannot list folders" not in r
     assert "hotfix" in r
 
     c = challenger_prompt(

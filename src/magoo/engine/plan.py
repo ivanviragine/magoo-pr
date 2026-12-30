@@ -76,6 +76,7 @@ class PlanSeat(_Model):
     version: str | None = None
     restrictions: dict[str, str] = Field(default_factory=dict)
     search_commands: bool = False
+    tests: list[str] = Field(default_factory=list)
     project_workspace: bool = False
     inspection: dict[str, str] = Field(default_factory=dict)
     skills: list[str] = Field(default_factory=list)
@@ -84,7 +85,7 @@ class PlanSeat(_Model):
     @model_serializer(mode="wrap")
     def _serialize(self, handler: Any) -> dict[str, Any]:
         data = cast(dict[str, Any], handler(self))
-        for name in ("project_workspace", "inspection"):
+        for name in ("project_workspace", "inspection", "tests"):
             if not data.get(name):
                 data.pop(name, None)
         if not data.get("lens_instructions"):
@@ -525,6 +526,7 @@ def _preflight_seat(
         route_notice=route_notice,
         version=version,
         restrictions=dict(sorted(restrictions.items())),
+        tests=list(seat.tests) if isinstance(seat, ReviewerSeat) else [],
         project_workspace=project,
         inspection=inspection,
         skills=list(seat.skills),
@@ -686,6 +688,10 @@ def build_plan(
         ("final-challenge", "final-challenge", recipe.effective_final_challenge(), [])
     )
 
+    if any(seat.search_commands for _, _, seat, _ in seat_specs):
+        from magoo.ui.console import console
+
+        console.warn("Legacy search_commands now uses read-only inspection or a file inventory.")
     mcp_catalog = (
         _load_mcp_definitions(repo_root) if any(seat.mcp for _, _, seat, _ in seat_specs) else {}
     )
@@ -931,6 +937,8 @@ def render_plan(plan: Plan) -> str:
             details.append(f"skills: {', '.join(seat.skills)}")
         if seat.mcp:
             details.append(f"MCP: {', '.join(seat.mcp)}")
+        if seat.tests:
+            details.append(f"Tests: {seat.tests}")
         if seat.inspection:
             details.append(f"Git: {seat.inspection['git']}, search: {seat.inspection['search']}")
         if details:

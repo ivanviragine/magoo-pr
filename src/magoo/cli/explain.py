@@ -86,7 +86,6 @@ def explain(
                     ],
                     omissions=[],
                     release_context=config.release_context,
-                    search_commands=first.search_commands,
                 )
             )
             raise typer.Exit(0)
@@ -100,7 +99,6 @@ def explain(
                     reviewed_diff="<pinned diff>",
                     related_snapshots=[],
                     instructions=config.instruction,
-                    search_commands=config.recipe.challenger.search_commands,
                 )
             )
             raise typer.Exit(0)
@@ -120,7 +118,6 @@ def explain(
                     verbosity=rep.verbosity,
                     instructions=config.instruction,
                     reviewed_diff="<pinned diff>",
-                    search_commands=config.recipe.effective_synthesizer().search_commands,
                 )
             )
             raise typer.Exit(0)
@@ -134,8 +131,6 @@ def explain(
                     witnesses="<baseline and method artifacts>",
                     related_snapshots=[],
                     instructions=config.instruction,
-                    search_commands=config.recipe.effective_final_challenge().search_commands,
-                    files=None,
                 )
             )
             raise typer.Exit(0)

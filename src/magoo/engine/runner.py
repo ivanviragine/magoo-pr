@@ -60,8 +60,6 @@ _DEFAULT_SCHEMA_TOOLS = frozenset(
         AIToolID.ANTIGRAVITY_CLI.value,
     }
 )
-# Headless tools that lack built-in grep/glob search under strict read-only.
-CANNOT_SEARCH_TOOLS = frozenset({AIToolID.ANTIGRAVITY_CLI.value})
 
 
 class StoppedError(Exception):

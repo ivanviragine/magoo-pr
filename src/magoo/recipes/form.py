@@ -53,6 +53,7 @@ class SeatForm(_FormModel):
 
 
 class ReviewerForm(SeatForm):
+    tests: list[str] = Field(default_factory=list)
     id: str = "reviewer"
     lenses: Literal["all"] | list[str] = "all"
     lens_instructions: dict[str, str] = Field(default_factory=dict)
@@ -152,6 +153,7 @@ def _reviewer_form(seat: Any) -> dict[str, Any]:
         "id": seat.id,
         "lenses": lenses,
         "lens_instructions": dict(seat.lens_instructions),
+        "tests": list(seat.tests),
     }
 
 
@@ -204,6 +206,8 @@ def _reviewer_document(seat: ReviewerForm) -> dict[str, Any]:
     data = {"id": seat.id.strip(), **_seat_document(seat)}
     chosen = "all" if lenses == "all" else [item.strip() for item in lenses if item.strip()]
     data["lenses"] = chosen
+    if seat.tests:
+        data["tests"] = seat.tests
     assigned = set(LENSES) if chosen == "all" else set(chosen)
     custom = {
         slug: text.strip()

@@ -92,7 +92,7 @@ function mountSeat(seat, inherit = false) {
         <label>MCP servers
           <input data-seat="mcp" placeholder="server names, separated by commas" autocomplete="off" spellcheck="false">
         </label>
-        <label class="check"><input data-seat="search" type="checkbox"> Allow search commands</label>
+        <label class="check"><input data-seat="search" type="checkbox"> Legacy search preference (inspection is automatic)</label>
       </div>
     </details>`;
   const tool = card.querySelector("[data-seat=tool]");
@@ -323,7 +323,13 @@ function mountReviewer(reviewer) {
   };
   for (const box of boxes) box.addEventListener("change", syncLenses);
   card.syncCustom();
-  card.append(name, seat, choice, grid, customCaption, customGrid, checklists, remove);
+  const testLabel = document.createElement("label");
+  testLabel.textContent = "Tests in a separate checkout (one command per line)";
+  const tests = document.createElement("textarea");
+  tests.rows = 2;
+  tests.value = (reviewer.tests || []).join("\n");
+  testLabel.append(tests);
+  card.append(name, seat, choice, grid, customCaption, customGrid, checklists, testLabel, remove);
   card.read = () => {
     const ids = assignedIds();
     const onlyBuiltin = ids.every(id => builtinIds().includes(id));
@@ -335,7 +341,7 @@ function mountReviewer(reviewer) {
       const text = area.value.trim();
       if (text && text !== area.dataset.baseline) lens_instructions[id] = text;
     }
-    return {...seat.read(), id: idInput.value.trim(), lenses, lens_instructions};
+    return {...seat.read(), id: idInput.value.trim(), lenses, lens_instructions, tests: tests.value.split("\n").filter(line => line.trim())};
   };
   return card;
 }
@@ -1042,6 +1048,7 @@ function comparisonFacts(form) {
       if (!reviewerLenses.has(id)) reviewerLenses.set(id, []);
       reviewerLenses.get(id).push(reviewer.id);
     }
+    if (reviewer.tests?.length) rows.set(reviewer.id + " tests", reviewer.tests.join("\n"));
     for (const [id, text] of Object.entries(reviewer.lens_instructions)) {
       rows.set(title + " · " + id + " checklist", text);
     }
