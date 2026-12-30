@@ -19,7 +19,12 @@ review_app = typer.Typer(help="Run a review.", no_args_is_help=True)
 
 
 def _exit_error(
-    message: str, *, code: int = 3, as_json: bool = False, cause: Exception | None = None
+    message: str,
+    *,
+    code: int = 3,
+    as_json: bool = False,
+    cause: Exception | None = None,
+    refresh: dict[str, Any] | None = None,
 ) -> NoReturn:
     console.error(message)
     if as_json:
@@ -28,6 +33,7 @@ def _exit_error(
                 {
                     "exit_code": code,
                     "outcome": "error",
+                    **(refresh or {}),
                     "trustworthy": False,
                     "gate_passed": None,
                     "gate_reasons": [],
@@ -42,6 +48,16 @@ def _exit_error(
     raise typer.Exit(code)
 
 
+def _refresh_fields(previous_id: str | None, plan: Any) -> dict[str, Any]:
+    if not previous_id or previous_id == plan.plan_id:
+        return {}
+    return {
+        "previous_plan_id": previous_id,
+        "plan_id": plan.plan_id,
+        "effective_preview": plan.dump(),
+    }
+
+
 def _run(
     *,
     repo: Path,
@@ -51,6 +67,7 @@ def _run(
     prior: str | None,
     plan_id: str | None,
     as_json: bool,
+    include_launch_snapshot: bool = False,
 ) -> None:
     from magoo import store
     from magoo.engine import pipeline
@@ -80,19 +97,12 @@ def _run(
                 repo_root=repo_root,
                 trusted_source=target.trusted_source,
                 cross_repository=target.cross_repository,
-                include_launch_snapshot=plan_id is not None,
+                include_launch_snapshot=include_launch_snapshot or plan_id is not None,
                 recipe_ref=recipe,
                 overrides=overrides,
             )
         except (ConfigError, GitError, GhError) as exc:
             _exit_error(str(exc), as_json=as_json, cause=exc)
-
-        if config.capacity_candidates and plan_id is None:
-            _exit_error(
-                "Run magoo check and use its --plan ID before starting a capacity-aware review.",
-                code=2,
-                as_json=as_json,
-            )
 
         if target.is_empty() and prior is None:
             if as_json:
@@ -137,6 +147,10 @@ def _run(
         except PlanError as exc:
             _exit_error(str(exc), as_json=as_json, cause=exc)
 
+        if plan_id is not None and plan_id != plan.plan_id:
+            previous = store.previous_preview(repo_root, plan_id)
+            console.warn(describe_refresh(plan_id, previous, plan))
+
         if plan.refusals:
             if not as_json:
                 console.untrusted(render_plan(plan))
@@ -144,11 +158,8 @@ def _run(
                 "Plan refused: " + "; ".join(plan.refusals),
                 code=2,
                 as_json=as_json,
+                refresh=_refresh_fields(plan_id, plan),
             )
-
-        if plan_id is not None and plan_id != plan.plan_id:
-            previous = store.previous_preview(repo_root, plan_id)
-            console.warn(describe_refresh(plan_id, previous, plan))
 
         if not as_json:
             render_run_header(plan, target, config)
@@ -186,7 +197,9 @@ def _run(
                 on_progress=_progress,
             )
         except (SnapshotError, GitError, OSError, RuntimeError) as exc:
-            _exit_error(str(exc), as_json=as_json, cause=exc)
+            _exit_error(
+                str(exc), as_json=as_json, cause=exc, refresh=_refresh_fields(plan_id, plan)
+            )
         finally:
             signal.signal(signal.SIGINT, prev_sigint)
             signal.signal(signal.SIGTERM, prev_sigterm)
@@ -331,11 +344,7 @@ def _as_json(
             "recipe": result.plan.recipe,
             "seats": [seat.model_dump(mode="json") for seat in result.plan.seats],
             "plan_id": result.plan.plan_id,
-            **(
-                {"previous_plan_id": previous_plan_id, "effective_preview": result.plan.dump()}
-                if previous_plan_id and previous_plan_id != result.plan.plan_id
-                else {}
-            ),
+            **_refresh_fields(previous_plan_id, result.plan),
             "prior": result.plan.prior,
             "receipts": result.receipts.model_dump(mode="json"),
             "target": result.plan.target.model_dump(mode="json"),

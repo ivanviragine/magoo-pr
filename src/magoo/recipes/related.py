@@ -63,9 +63,8 @@ def resolve_related_repositories(
         )
 
     for raw in values:
-        supplied = Path(raw).expanduser()
         try:
-            candidate = supplied.resolve(strict=True)
+            candidate = Path(raw).expanduser().resolve(strict=True)
         except (OSError, RuntimeError) as exc:
             raise RelatedRepositoryError(f"--repo path does not exist: {raw}") from exc
 

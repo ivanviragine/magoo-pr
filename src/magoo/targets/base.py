@@ -94,7 +94,7 @@ class ReviewTarget:
     :attr:`patch` is set (local/stash), and already present otherwise."""
 
     trusted_source: TrustedSource
-    """Pinned tree from which project configuration and context may be read."""
+    """Checkout or pinned revision used for project configuration and context."""
 
     patch: bytes | None = None
     """Raw patch to apply inside the sandbox, for targets whose changes are not yet

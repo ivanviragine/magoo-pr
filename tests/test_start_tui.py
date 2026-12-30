@@ -58,7 +58,7 @@ def _fake_tools() -> list[dict[str, Any]]:
     ]
 
 
-def test_start_tui_editable_defaults_previews_plan_and_delegates_all_options(
+def test_start_tui_delegates_all_options_without_a_second_confirmation(
     repo_with_branch: Path, magoo_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(crossby_prompts, "is_tty", lambda: True)
@@ -70,7 +70,9 @@ def test_start_tui_editable_defaults_previews_plan_and_delegates_all_options(
     inputs = iter(["feature", ""])
     monkeypatch.setattr(crossby_prompts, "select", lambda *_a, **_k: next(selects))
     monkeypatch.setattr(crossby_prompts, "input_prompt", lambda *_a, **_k: next(inputs))
-    monkeypatch.setattr(crossby_prompts, "confirm", lambda *_a, **_k: True)
+    monkeypatch.setattr(
+        crossby_prompts, "confirm", lambda *_a, **_k: pytest.fail("unexpected extra approval")
+    )
 
     seen_field_names: list[str] = []
 
@@ -225,18 +227,20 @@ def test_start_accepts_a_pr_link_and_exposes_tool_model_and_effort(
 
     monkeypatch.setattr(crossby_confirm, "confirm_defaults", confirm_defaults)
     delegated: dict[str, Any] = {}
-    monkeypatch.setattr(review_cli, "review_pr", lambda **kwargs: delegated.update(kwargs))
+    monkeypatch.setattr(review_cli, "_run", lambda **kwargs: delegated.update(kwargs))
 
     result = CliRunner().invoke(app, arguments)
     assert result.exit_code == 0, result.output
     assert "positive PR number or an HTTPS GitHub PR link" in result.output
-    assert delegated["number"] == url
-    assert (delegated["tool"], delegated["model"], delegated["effort"]) == (
+    assert delegated["resolve_target"](root).pull_request.number == 42
+    assert delegated["include_launch_snapshot"]
+    options = delegated["overrides"]
+    assert (options["tool"], options["model"], options["effort"]) == (
         "codex",
         "gpt-6.2-sol",
         "high",
     )
-    assert delegated["plan_id"]
+    assert not delegated.get("plan_id")
 
 
 def test_start_offers_project_draft_by_explicit_path(

@@ -646,7 +646,7 @@ def recipe_list(
         bool, typer.Option("--details", help="Show named recipe settings with --json.")
     ] = False,
 ) -> None:
-    """List committed project recipes, local drafts, personal recipes, and starters."""
+    """List checkout recipes, local drafts, personal recipes, and starters."""
     from magoo.recipes.loader import checkout_tree, list_recipes, named_recipe_catalog
 
     root = _repo_root(repo)
@@ -663,7 +663,7 @@ def recipe_list(
     console.rule("Recipes")
     console.kv("starters", ", ".join(grouped["starters"]) or "(none)")
     console.kv("user (~/.magoo)", ", ".join(grouped["user"]) or "(none)")
-    console.kv("project recipes (committed)", ", ".join(grouped["project"]) or "(none)")
+    console.kv("project recipes (checkout)", ", ".join(grouped["project"]) or "(none)")
     if grouped["drafts"]:
         console.kv("project recipe drafts (use path with -r)", ", ".join(grouped["drafts"]))
 

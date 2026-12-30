@@ -598,7 +598,7 @@ $("add-reviewer").onclick = () => {
   selectedStage.querySelector("input").select();
 };
 
-const recipeGroups = {project: "Committed", user: "Personal", starters: "Built-in", drafts: "Project draft"};
+const recipeGroups = {project: "Checkout", user: "Personal", starters: "Built-in", drafts: "Project draft"};
 function recipeGroup(ref) {
   return Object.keys(recipeGroups).find(group => config.recipes[group].includes(ref));
 }

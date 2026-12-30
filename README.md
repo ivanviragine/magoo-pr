@@ -89,21 +89,22 @@ any AI review sessions start.
 magoo check pr https://github.com/OWNER/REPO/pull/123 --post draft
 ```
 
-Use the `magoo pr ... --plan ...` command it prints to require the review
-inputs and settings to match the preview.
+Start directly or use the printed command to compare against this preview.
+When inputs change, Magoo shows what changed and runs the current plan.
+For local work and your own PRs, project settings and named recipes come
+from your checkout, including uncommitted changes. Other PRs use the base commit.
 
-To opt into quota-aware selection for a recipe with one reviewer, give
-`magoo check` one or more explicit candidates:
+For automatic reviewer selection, give a one-reviewer recipe your candidates.
 
 ```bash
-magoo check branch feature -r quick \
+magoo branch feature -r quick \
   --capacity-candidate grok:composer-2.5 \
   --capacity-candidate antigravity-cli:gemini-4-neon
 ```
 
 Magoo prefers candidates with an estimated fit, then those with known
 headroom. A candidate without a quota reading ranks above one with
-insufficient quota. Use the printed `--plan` command to run it.
+insufficient quota.
 A missing quota reading at launch produces a warning.
 
 Check the destinations in the preview. Unknown routes do not stop a review.
@@ -146,8 +147,8 @@ switch to running reviews, blockers or resumable runs, and filter by
 status, recipe, target, findings, GitHub posting status and start date.
 Open **•••** for additional actions such as posting or resuming a review.
 
-Paste a PR link or enter its number, choose a recipe, preview the plan, and
-start the review. The preview shows planned sessions and estimates duration
+Paste a PR link or enter its number, choose a recipe and select **Start review**.
+The optional **Preview plan** shows planned sessions and estimates duration
 and cost from comparable local reviews when data is available.
 Use **New review** to run another PR in its own tab. Each running tab shows its
 current phase and can be stopped independently. Select a reviewer on the
@@ -211,7 +212,7 @@ magoo setup --skills-only
 ```
 
 Open or reload the project in your coding agent and ask it to review your
-staged changes with the Magoo skill and show the reviewer plan before running.
+staged changes with the Magoo skill. You can also ask to preview the plan first.
 The skill runs the same Magoo commands and reports the findings in your
 session. Ask it to recheck your fixes or preview comments before posting to
 GitHub.

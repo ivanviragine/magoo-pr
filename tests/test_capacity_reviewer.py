@@ -109,6 +109,10 @@ challenger: {tool: grok, model: composer-2.5}
         raise RuntimeError("reached launch")
 
     monkeypatch.setattr("magoo.engine.pipeline.prepare_run", capture)
+    direct = runner.invoke(app, args)
+    assert "reached launch" in direct.output
+    assert selected == ["composer-2.5"]
+    selected.clear()
     remaining["composer-2.5"] = 0
     refreshed = runner.invoke(app, [*args, "--plan", plan["plan_id"]])
     assert "reached launch" in refreshed.output

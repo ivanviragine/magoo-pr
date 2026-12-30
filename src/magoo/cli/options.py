@@ -171,7 +171,7 @@ Lens = Annotated[
         "--lens",
         help=(
             "Scope review to specific lens(es). Repeatable. One of: "
-            f"{', '.join(LENSES)}, or a committed project lens."
+            f"{', '.join(LENSES)}, or a project lens."
         ),
     ),
 ]
@@ -182,7 +182,7 @@ Weight = Annotated[
         "-w",
         help=(
             "Weight lenses more heavily (additive). Repeatable. One of: "
-            f"{', '.join(LENSES)}, or a committed project lens."
+            f"{', '.join(LENSES)}, or a project lens."
         ),
     ),
 ]

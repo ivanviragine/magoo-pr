@@ -57,7 +57,12 @@ class TrustedTree:
         """Read the selected bytes. Pinned reads never consult the checkout."""
         if self.source.local:
             try:
-                return (self.repo_root / raw_path).read_bytes()
+                local_path = self.repo_root / raw_path
+                if not local_path.is_file():
+                    if not required:
+                        return None
+                    raise TrustedTreeError(f"Expected a project file: {raw_path}")
+                return local_path.read_bytes()
             except FileNotFoundError as exc:
                 if not required:
                     return None

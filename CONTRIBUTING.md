@@ -44,9 +44,9 @@ release-worthy change.
 Keep the CLI layer thin: command modules parse Typer input and delegate to
 targets, session orchestration, delivery, or reporting modules. Preserve the
 review contract—source working trees must remain untouched, and any target
-snapshot or safety relaxation must be explicit and test-covered. Repository
-configuration must come from the target's pinned trusted Git tree, and a
-related repository must never reach an adapter as a writable trusted directory.
+snapshot or safety relaxation must be explicit and test-covered. Use checkout
+settings for local work and the viewer’s own PRs. Pin settings to the base
+for other authors. Related repository snapshots stay read-only.
 
 ## Releases
 

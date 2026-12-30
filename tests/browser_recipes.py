@@ -204,6 +204,17 @@ def test_project_lens_updates_open_matrix_and_stale_save_keeps_edits(
     assert draft.read_text().startswith("# edited elsewhere")
 
 
+def test_start_review_directly(page: Page, server: ReviewServer) -> None:
+    page.locator(".review-tab").get_by_role("tab").click()
+    page.locator("#target-kind").select_option("branch")
+    page.locator("#launch [name=target]").fill("feature")
+    page.locator("#launch [name=base]").fill("main")
+    page.locator("#review-recipe").select_option("quick")
+    page.locator("#start-direct").click()
+    expect(page.locator("#report")).to_be_visible(timeout=15000)
+    assert server.workspace.tabs[1].snapshot()["run"] == 1
+
+
 def test_branch_review_and_missing_run_link(page: Page, server: ReviewServer) -> None:
     page.locator(".review-tab").get_by_role("tab").click()
     page.locator("#target-kind").select_option("branch")

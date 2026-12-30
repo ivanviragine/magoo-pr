@@ -702,7 +702,61 @@ def test_browser_recipe_review_and_exact_post_workflow(
     assert len(posted) == 1
 
 
-def test_cross_repository_preview_pins_launch_snapshot_before_start(
+@pytest.mark.parametrize("fail", [False, True])
+def test_stop_during_direct_start_skips_the_review(
+    server: ReviewServer, monkeypatch: pytest.MonkeyPatch, fail: bool
+) -> None:
+    entered = Event()
+    release = Event()
+    original = workspace.pr.resolve
+
+    def paused(*args):
+        entered.set()
+        assert release.wait(5)
+        if fail:
+            raise RuntimeError("PR lookup failed")
+        return original(*args)
+
+    monkeypatch.setattr(workspace.pr, "resolve", paused)
+    try:
+        assert (
+            _request(server, "/api/start", {"tab": 1, "target": "123", "tool": "claude"})[0] == 202
+        )
+        assert entered.wait(5)
+        assert _request(server, "/api/stop", {"tab": 1})[0] == 200
+        tab = server.workspace.tabs[1]
+        assert tab.job["status"] == "stopped"
+        worker = tab.worker
+        assert worker is not None
+        if fail:
+            options = {"tab": 1, "kind": "branch", "target": "feature", "tool": "claude"}
+            assert _request(server, "/api/preview", options)[0] == 202
+            assert worker in server.workspace._workers
+    finally:
+        release.set()
+    worker.join(timeout=5)
+    assert not worker.is_alive()
+    _wait_for_worker(server)
+    assert tab.job["status"] == ("ready" if fail else "stopped")
+    assert store.run_ids(server.workspace.root) == []
+
+
+def test_direct_start_runs_once_without_a_preview(
+    server: ReviewServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unavailable(run_id: int) -> None:
+        raise OSError("Run list unavailable")
+
+    monkeypatch.setattr(server.workspace, "_run", unavailable)
+    options = {"tab": 1, "target": "123", "tool": "claude"}
+    assert _request(server, "/api/start", options)[0] == 202
+    _wait_for_worker(server)
+    job = server.workspace.review_tabs()[0]
+    assert job["status"] == "done", job
+    assert store.run_ids(server.workspace.root) == [job["run"]]
+
+
+def test_cross_repository_preview_refreshes_launch_snapshot_before_start(
     server: ReviewServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = server.workspace.root
@@ -730,17 +784,16 @@ def test_cross_repository_preview_pins_launch_snapshot_before_start(
     def ask(request: AskRequest, **kwargs: Any) -> AskResult:
         if "Do not invoke skills" not in request.prompt:
             (source,) = (
-                path for path in request.readable_dirs if path.name == snapshot.snapshot_id
+                path for path in request.readable_dirs if (path / launch_file.name).is_file()
             )
-            assert (source / launch_file.name).read_text(
-                encoding="utf-8"
-            ) == "reviewed launch context\n"
+            assert (source / launch_file.name).read_text(encoding="utf-8") == "new launch context\n"
         return _ask(request, **kwargs)
 
     monkeypatch.setattr(pipeline, "execute_run", partial(pipeline.execute_run, ask=ask))
     assert _request(server, "/api/start", {"tab": 1, "preview": tab.job["preview"]})[0] == 202
     _wait_for_worker(server)
     assert tab.job["status"] == "done", tab.job
+    assert "related repositories" in tab.job["refresh"]
 
 
 def test_browser_report_distinguishes_incomplete_and_unverified_runs(server: ReviewServer) -> None:

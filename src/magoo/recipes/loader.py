@@ -608,17 +608,22 @@ def resolve_run_config(
     context.extend(_expand_cli_context(cli_context, repo_root))
     context_sources.extend("explicit CLI context" for _ in cli_context)
 
-    # Preview can include the launch repository for a cross-repository PR.
+    related = explicit.get("extra_repos") or []
+    if not related and tree.source.local:
+        local_repos = project_cfg.get("extra_repos") or []
+        if isinstance(local_repos, str):
+            local_repos = [local_repos]
+        if not isinstance(local_repos, list) or any(not isinstance(p, str) for p in local_repos):
+            raise ConfigError("extra_repos must contain repository paths.")
+        related = []
+        for path in local_repos:
+            try:
+                related.append(repo_root / Path(path).expanduser())
+            except RuntimeError as exc:
+                raise ConfigError(f"Invalid extra_repos path: {path}") from exc
     try:
         extra_repos = resolve_related_repositories(
-            list(
-                explicit.get("extra_repos")
-                or (
-                    [repo_root / Path(p).expanduser() for p in project_cfg.get("extra_repos") or []]
-                    if tree.source.local
-                    else []
-                )
-            ),
+            related,
             primary_repo=repo_root,
             cross_repository=cross_repository,
             include_launch_snapshot=include_launch_snapshot,

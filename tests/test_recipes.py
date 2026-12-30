@@ -270,6 +270,14 @@ def test_project_recipe_path_uses_pinned_copy_and_rejects_automatic_mcp(repo: Pa
         resolve_run_config(repo_root=repo, trusted_source=source, default_tool_fn=lambda: "claude")
 
 
+def test_invalid_home_in_local_repo_setting_reports_config_error(repo: Path) -> None:
+    (repo / ".magoo.yml").write_text(
+        "tool: claude\nextra_repos: ['~magoo-nonexistent-user/repo']\n"
+    )
+    with pytest.raises(ConfigError, match="extra_repos"):
+        resolve_run_config(repo_root=repo)
+
+
 def test_custom_recipes_from_user_home_and_uncommitted_repo_warning(
     repo: Path, magoo_home: Path
 ) -> None:
