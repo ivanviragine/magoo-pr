@@ -399,9 +399,9 @@ def _prompt_target() -> SelectedTarget:
 def _prompt_recipe(repo_root: Path, *, current: str | None = None) -> str:
     from crossby.ui import prompts
 
-    from magoo.recipes.loader import RecipeError, list_recipes, load_recipe, trusted_tree_for_head
+    from magoo.recipes.loader import RecipeError, checkout_tree, list_recipes, load_recipe
 
-    tree = trusted_tree_for_head(repo_root)
+    tree = checkout_tree(repo_root)
     grouped = list_recipes(repo_root, trusted_tree=tree)
     named_recipes = [*grouped["starters"], *grouped["user"], *grouped["project"]]
     all_recipes = list(dict.fromkeys(named_recipes))

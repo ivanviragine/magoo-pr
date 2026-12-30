@@ -37,12 +37,8 @@ def read_project_lenses(
 ) -> tuple[list[LensRecord], list[str]]:
     """Return library lenses and readable errors.
 
-    By default only lenses committed to the trusted revision count, the same rule
-    that applies to named project recipes. With ``include_drafts`` the checkout's
-    ``.magoo/lenses`` directory is the list: a deleted file stays deleted, and an
-    edited file replaces the committed checklist. A missing directory keeps the
-    committed lenses. Only the workspace, where the person at the keyboard writes
-    the drafts, asks for them.
+    The selected tree supplies the review library. The editor can compare
+    checkout lenses against HEAD to label its unsaved changes.
     """
     trusted, trusted_errors = _trusted_texts(trusted_tree)
     workdir: tuple[dict[str, str], list[str]] | None = None

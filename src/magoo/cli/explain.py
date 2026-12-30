@@ -31,7 +31,7 @@ def explain(
     """Show effective resolved recipe, seats, reporting policy, and stage prompts."""
     from magoo.git.repo import GitError, get_repo_root
     from magoo.method import prompts
-    from magoo.recipes.loader import ConfigError, resolve_run_config, trusted_tree_for_head
+    from magoo.recipes.loader import ConfigError, checkout_tree, resolve_run_config
 
     try:
         repo_root = get_repo_root(repo.resolve())
@@ -39,7 +39,7 @@ def explain(
         repo_root = repo.resolve()
 
     try:
-        tree = trusted_tree_for_head(repo_root)
+        tree = checkout_tree(repo_root)
         config = resolve_run_config(
             repo_root=repo_root,
             trusted_source=tree.source if tree else None,

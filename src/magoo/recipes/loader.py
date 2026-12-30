@@ -91,6 +91,10 @@ def magoo_home() -> Path:
     return Path(override).expanduser() if override else Path.home() / ".magoo"
 
 
+def checkout_tree(repo_root: Path) -> TrustedTree:
+    return TrustedTree(repo_root, TrustedSource("", "local checkout", local=True))
+
+
 def trusted_tree_for_head(repo_root: Path) -> TrustedTree | None:
     """Pin ``HEAD`` for inspect-only commands; return ``None`` outside Git."""
     try:
@@ -151,7 +155,9 @@ def _load_trusted_recipe(tree: TrustedTree, path: str) -> LoadedRecipe | None:
     name = Path(path).stem
     return LoadedRecipe(
         name=name,
-        source=f"trusted repo `{path}`@{tree.short_revision}",
+        source=f"local repo `{path}`"
+        if tree.source.local
+        else f"trusted repo `{path}`@{tree.short_revision}",
         path=None,
         text=text,
         recipe=parse_recipe(text, name=name),
@@ -188,13 +194,12 @@ def load_recipe(
     if explicit_candidates:
         raise RecipeError(f"Recipe file not found: {reference}")
 
-    # 2. Trusted repository `.magoo/recipes/<name>.yml|yaml`.
-    if trusted_tree is not None:
-        for ext in (".yml", ".yaml"):
-            rel = f"{PROJECT_RECIPES_DIR}/{reference}{ext}"
-            loaded = _load_trusted_recipe(trusted_tree, rel)
-            if loaded is not None:
-                return loaded
+    # 2. Project recipes in the selected source.
+    tree = trusted_tree or checkout_tree(repo_root)
+    for ext in (".yml", ".yaml"):
+        loaded = _load_trusted_recipe(tree, f"{PROJECT_RECIPES_DIR}/{reference}{ext}")
+        if loaded is not None:
+            return loaded
 
     # 3. User-level personal recipes `~/.magoo/recipes/<name>.yml|yaml`.
     for ext in (".yml", ".yaml"):
@@ -246,6 +251,7 @@ def list_recipes(
 ) -> dict[str, list[str]]:
     """List named recipes and explicit paths for local project drafts."""
     home_dir = user_home or magoo_home()
+    trusted_tree = trusted_tree or checkout_tree(repo_root)
     project_paths: set[str] = set()
     if trusted_tree is not None:
         with contextlib.suppress(TrustedTreeError):
@@ -262,7 +268,11 @@ def list_recipes(
     )
     return {
         "project": sorted({Path(path).stem for path in project_paths}),
-        "drafts": _project_recipe_drafts(repo_root, trusted_tree, project_paths),
+        "drafts": _project_recipe_drafts(
+            repo_root,
+            trusted_tree_for_head(repo_root) if trusted_tree.source.local else trusted_tree,
+            project_paths,
+        ),
         "user": user_names,
         "starters": starter_names(),
     }
@@ -336,7 +346,7 @@ def _project_recipe_drafts(
                 continue
             path = candidate.relative_to(repo_root).as_posix()
             if trusted_tree is not None and path in project_paths:
-                pinned = trusted_tree.read_bytes(path)
+                pinned = trusted_tree.read_bytes(path, required=False)
                 # A checkout may have converted the line endings of the same YAML.
                 if pinned is not None and candidate.read_bytes().replace(
                     b"\r\n", b"\n"
@@ -390,26 +400,16 @@ def load_user_config(*, user_home: Path | None = None) -> dict[str, Any]:
 
 
 def load_project_config(tree: TrustedTree | None) -> tuple[dict[str, Any], str | None]:
-    """Read trusted ``.magoo.yml`` from the pinned Git tree."""
+    """Read project settings from the selected source."""
     if tree is None:
         return {}, None
-    source: str | None = None
-    for name in CONFIG_NAMES:
-        try:
-            entry = tree.entry(name)
-        except TrustedTreeError as exc:
-            raise ConfigError(str(exc)) from exc
-        if entry is None:
-            continue
-        if not entry.is_regular_file:
-            raise ConfigError(f"Trusted project config must be a regular file: {name}")
-        source = name
-        break
-    if source is None:
-        return {}, None
     try:
-        text = tree.read_text(source)
-        assert text is not None
+        for source in CONFIG_NAMES:
+            text = tree.read_text(source, required=False)
+            if text is not None:
+                break
+        else:
+            return {}, None
         raw = yaml.safe_load(text) or {}
     except yaml.YAMLError as exc:
         raise ConfigError(f"{source} at {tree.short_revision} is not valid YAML: {exc}") from exc
@@ -421,18 +421,16 @@ def load_project_config(tree: TrustedTree | None) -> tuple[dict[str, Any], str |
 
 
 def discover_context(tree: TrustedTree | None) -> tuple[list[str], list[str]]:
-    """Read conventional review context files from the trusted Git tree."""
+    """Read conventional review context from the selected source."""
     if tree is None:
         return [], []
     found: list[str] = []
     provenance: list[str] = []
     for name in CONTEXT_FILES:
         try:
-            entry = tree.entry(name)
-            if entry is None:
+            text = tree.read_text(name, required=False)
+            if text is None:
                 continue
-            text = tree.read_text(name)
-            assert text is not None
         except TrustedTreeError as exc:
             raise ConfigError(str(exc)) from exc
         found.append(f"From trusted `{name}` at {tree.short_revision}:\n{text.strip()}")
@@ -455,16 +453,11 @@ def resolve_run_config(
     cross_repository: bool = False,
     include_launch_snapshot: bool = False,
 ) -> ResolvedRunConfig:
-    """Resolve recipe + user defaults + trusted project config + explicit CLI overrides.
-
-    Project lenses come from the trusted revision. ``lens_drafts`` also reads
-    uncommitted ``.magoo/lenses`` files from the checkout, which only the local
-    workspace requests.
-    """
+    """Use the checkout for local work and the viewer's PRs, the pinned base otherwise."""
     tree = (
-        TrustedTree(repo_root=repo_root, source=trusted_source)
-        if trusted_source is not None
-        else trusted_tree_for_head(repo_root)
+        TrustedTree(repo_root, trusted_source)
+        if trusted_source is not None and not trusted_source.local
+        else checkout_tree(repo_root)
     )
     user_cfg = load_user_config(user_home=user_home)
     project_cfg, project_config_name = load_project_config(tree)
@@ -477,8 +470,13 @@ def resolve_run_config(
             "Capacity candidates cannot be combined with explicit reviewer overrides."
         )
 
-    # Check sensitive project settings before applying anything.
-    _check_project_authority(project_cfg, explicit=explicit)
+    if tree.source.local:
+        user_cfg = {
+            **user_cfg,
+            **{k: project_cfg[k] for k in ("tool", "model", "effort") if k in project_cfg},
+        }
+    else:
+        _check_project_authority(project_cfg, explicit=explicit)
 
     # Select recipe: CLI > trusted project (`recipe` or legacy `preset`) > user config > default.
     project_recipe = project_cfg.get("recipe") or project_cfg.get("preset")
@@ -494,7 +492,7 @@ def resolve_run_config(
     try:
         if loaded_recipe is not None:
             loaded = loaded_recipe
-        elif project_selected and tree is not None and is_recipe_path(chosen_ref):
+        elif project_selected and not tree.source.local and is_recipe_path(chosen_ref):
             loaded = _load_trusted_recipe(tree, chosen_ref)
             if loaded is None:
                 raise RecipeError(f"Recipe file not found at {tree.short_revision}: {chosen_ref}")
@@ -533,8 +531,8 @@ def resolve_run_config(
         except (RuntimeError, ValueError) as exc:
             raise ConfigError(f"Cannot load review defaults for `{loaded.name}`: {exc}") from exc
 
-    # A project-selected recipe cannot opt in to the reviewer's MCP servers.
-    if project_selected or loaded.source.startswith("trusted repo"):
+    # A different author cannot opt in to the reviewer's MCP servers.
+    if not tree.source.local and (project_selected or loaded.source.startswith("trusted repo")):
         all_seats: list[Seat] = [
             *recipe.reviewers,
             recipe.challenger,
@@ -613,7 +611,14 @@ def resolve_run_config(
     # Preview can include the launch repository for a cross-repository PR.
     try:
         extra_repos = resolve_related_repositories(
-            list(explicit.get("extra_repos") or []),
+            list(
+                explicit.get("extra_repos")
+                or (
+                    [repo_root / Path(p).expanduser() for p in project_cfg.get("extra_repos") or []]
+                    if tree.source.local
+                    else []
+                )
+            ),
             primary_repo=repo_root,
             cross_repository=cross_repository,
             include_launch_snapshot=include_launch_snapshot,
@@ -629,20 +634,19 @@ def resolve_run_config(
     release_context = explicit.get("release_context") or project_cfg.get("release_context")
     post_mode = explicit.get("post") or project_cfg.get("post") or "draft"
     if post_mode == "auto" and "post" not in explicit:
-        raise ConfigError(
-            "trusted project config cannot authorize `post: auto`. Pass `--post auto` on the CLI."
-        )
+        from magoo.ui.console import console
 
-    records, lens_errors = read_project_lenses(
-        repo_root, trusted_tree=tree, include_drafts=lens_drafts
-    )
+        console.warn("Preparing drafts. Use --post auto to send them on this run.")
+        post_mode = "draft"
+
+    records, lens_errors = read_project_lenses(repo_root, trusted_tree=tree)
     if lens_errors:
         raise ConfigError("Project lenses are invalid: " + " ".join(lens_errors))
     library = tuple(record.lens for record in records)
 
     audit = ResolutionAudit(
-        trusted_revision=tree.source.revision if tree else "",
-        trusted_source=tree.source.description if tree else "no repository tree",
+        trusted_revision=tree.source.revision,
+        trusted_source=tree.source.description,
         project_config=project_config_name,
         selected_recipe=loaded.name,
         recipe_source=recipe_source,
@@ -1094,7 +1098,8 @@ def _project_context(raw: Any, tree: TrustedTree | None) -> tuple[list[str], lis
     sources: list[str] = []
     for item in raw:
         if isinstance(item, str):
-            _reject_unsafe_literal_path(item)
+            if tree is None or not tree.source.local:
+                _reject_unsafe_literal_path(item)
             out.append(item)
             sources.append("trusted project literal context")
             continue
@@ -1114,7 +1119,7 @@ def _project_context(raw: Any, tree: TrustedTree | None) -> tuple[list[str], lis
         if tree is None:
             raise ConfigError("context file references require a trusted Git tree.")
         try:
-            normalized = normalize_tree_path(path)
+            normalized = path if tree.source.local else normalize_tree_path(path)
             text = tree.read_text(normalized)
         except TrustedTreeError as exc:
             raise ConfigError(str(exc)) from exc

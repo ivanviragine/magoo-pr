@@ -65,6 +65,36 @@ def test_metadata_uses_the_repository_that_owns_the_pr_number(
     assert metadata.head_nwo == f"{head_owner}/{head_repo}"
 
 
+@pytest.mark.parametrize("viewer,own", [("Andy", True), ("other", False), (None, False)])
+def test_only_the_authenticated_author_uses_the_checkout(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, viewer: str | None, own: bool
+) -> None:
+    monkeypatch.setattr(pr_target, "require_gh", lambda: "gh")
+    head = git("rev-parse", "HEAD", cwd=repo).strip()
+
+    def gh(_binary: str, args: list[str], _root: Path) -> dict[str, object]:
+        if args[0] == "pr":
+            return {
+                "number": 7,
+                "url": "https://git.example.com/owner/repo/pull/7",
+                "author": {"login": "andy"},
+                "headRefOid": head,
+                "baseRefOid": head,
+                "baseRefName": "main",
+            }
+        assert args == ["api", "--hostname", "git.example.com", "user"]
+        if viewer is None:
+            raise pr_target.GhError("no user")
+        return {"login": viewer}
+
+    monkeypatch.setattr(pr_target, "_gh_json", gh)
+    monkeypatch.setattr(pr_target, "fetch_ci_snapshot", lambda *args, **kwargs: None)
+    monkeypatch.setattr(pr_target, "_fetch_transport", lambda *args: ("origin", False))
+    target = pr_target.resolve(repo, 7)
+    assert target.trusted_source.local is own
+    assert target.trusted_source.revision == head
+
+
 def test_fetch_metadata_passes_the_pr_link_to_gh(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

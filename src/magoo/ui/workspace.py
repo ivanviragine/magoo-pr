@@ -213,14 +213,14 @@ class Workspace:
         self._facts_cache: dict[int, tuple[tuple[int, ...], dict[str, Any]]] = {}
 
     def recipes(self) -> dict[str, list[str]]:
-        return loader.list_recipes(self.root, trusted_tree=loader.trusted_tree_for_head(self.root))
+        return loader.list_recipes(self.root, trusted_tree=loader.checkout_tree(self.root))
 
     def _recipes_include(self, reference: str) -> bool:
         return any(reference in group for group in self.recipes().values())
 
     def recipe_catalog(self) -> dict[str, Any]:
         """List effective choices in launcher order, keeping broken drafts discoverable."""
-        tree = loader.trusted_tree_for_head(self.root)
+        tree = loader.checkout_tree(self.root)
         groups = loader.list_recipes(self.root, trusted_tree=tree)
         summaries: dict[str, dict[str, Any]] = {}
         for group in ("project", "user", "starters", "drafts"):
@@ -268,9 +268,7 @@ class Workspace:
             except loader.RecipeError as exc:
                 draft["error"] = str(exc)
             return draft
-        loaded = loader.load_recipe(
-            self.root, ref, trusted_tree=loader.trusted_tree_for_head(self.root)
-        )
+        loaded = loader.load_recipe(self.root, ref, trusted_tree=loader.checkout_tree(self.root))
         return {
             "name": loaded.name,
             "source": loaded.source,
