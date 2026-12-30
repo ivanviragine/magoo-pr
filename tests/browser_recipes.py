@@ -149,9 +149,7 @@ def test_plan_outcome_keeps_refusals_and_errors_next_to_start(
         checking.set()
         assert release.wait(20)
         plan, inputs = build(**kwargs)
-        return plan.model_copy(
-            update={"refusals": ["Reviewer provider is outside the allowlist."]}
-        ), inputs
+        return plan.model_copy(update={"refusals": ["Reviewer is unavailable."]}), inputs
 
     monkeypatch.setattr(workspace, "build_plan", refuse)
     preview.click()
@@ -161,7 +159,7 @@ def test_plan_outcome_keeps_refusals_and_errors_next_to_start(
     finally:
         release.set()
     expect(outcome).to_contain_text("Plan refused")
-    expect(outcome).to_contain_text("Reviewer provider is outside the allowlist.")
+    expect(outcome).to_contain_text("Reviewer is unavailable.")
     expect(page.locator("#start")).to_be_hidden()
     monkeypatch.setattr(workspace, "build_plan", build)
     preview.click()

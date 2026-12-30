@@ -58,7 +58,6 @@ function applyRecipeLocks() {
   for (const key of ["baseline", "synth", "final"]) {
     $(key + "-seat").hidden = $(key + "-same").checked;
   }
-  $("provider-list").hidden = !$("provider-only").checked;
 }
 
 function setRecipeEditable(edit) {
@@ -370,24 +369,6 @@ function suggestedReviewer() {
   return {...blankSeat(), id, lenses};
 }
 
-function renderProviders(selected) {
-  const known = [...(config.companies || [])];
-  const ids = new Set(known.map(item => item.id));
-  for (const id of selected || []) {
-    if (!ids.has(id)) known.push({id, label: id});
-  }
-  $("provider-list").replaceChildren(...known.map(company => {
-    const label = document.createElement("label");
-    label.className = "check";
-    const input = document.createElement("input");
-    input.type = "checkbox";
-    input.value = company.id;
-    input.checked = (selected || []).includes(company.id);
-    label.append(input, document.createTextNode(company.label));
-    return label;
-  }));
-}
-
 function readRecipeForm() {
   const reporting = {
     min_priority: $("recipe-priority").value,
@@ -398,9 +379,6 @@ function readRecipeForm() {
   };
   return {
     description: $("recipe-description").value.trim(),
-    providers: $("provider-only").checked
-      ? [...$("provider-list").querySelectorAll("input:checked")].map(input => input.value)
-      : null,
     baseline: $("baseline-same").checked ? null : $("baseline-seat").firstElementChild.read(),
     reviewers: [...$("reviewer-seats").children].map(card => card.read()),
     challenger: {...$("challenger-seat").firstElementChild.read(), rigor: $("challenger-rigor").value},
@@ -433,10 +411,6 @@ function writeRecipeForm(doc) {
   placeSeat($("final-seat"), doc.final_challenge, true);
   $("baseline-isolation").checked = Boolean(doc.require_baseline_isolation);
   loadedRecipe.legacy = doc.combine_challenge_and_classify;
-  const limited = Array.isArray(doc.providers);
-  $("provider-only").checked = limited;
-  $("provider-any").checked = !limited;
-  renderProviders(limited ? doc.providers : []);
   const baselineExtras = $("baseline-seat").querySelector("details");
   baselineExtras.hidden = !baselineExtras.open;
   selectedStage = reviewerCards()[0];
@@ -1079,7 +1053,6 @@ function comparisonFacts(form) {
   seat("Reconcile & classify", form.synthesizer);
   seat("Final challenge", form.final_challenge, true);
   rows.set("Baseline isolation", form.require_baseline_isolation ? "Required" : "Best effort");
-  rows.set("Providers", form.providers?.join(", ") ?? "Any");
   rows.set("Timeout per turn", form.turn_timeout);
   const policy = form.reporting;
   rows.set("Reporting threshold", policy.min_priority + " and higher · ≥ " + policy.confidence + "%");

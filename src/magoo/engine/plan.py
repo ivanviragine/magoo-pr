@@ -160,8 +160,12 @@ class Plan(_Model):
                 return item
         raise KeyError(f"Unknown seat {seat_id}")
 
-    def providers_for(self, seat_id: str) -> list[str] | None:
-        return self.provider_overrides.get(seat_id, self.providers)
+    @property
+    def company_labels(self) -> list[str]:
+        names = [routes.display(company) for company in self.companies]
+        if any(not seat.companies for seat in self.seats):
+            names.append("unknown")
+        return names
 
     def final_challenge_seat(self) -> PlanSeat:
         for item in self.seats:
@@ -422,25 +426,16 @@ def _preflight_seat(
         except ValueError:
             refusals.append(f"{seat_id}: unknown effort level `{seat.effort}`.")
 
-    family: str | None = None
-    companies: list[str] = []
-    route_source: str | None = None
-    route_notice: str | None = None
-    try:
-        found_route = routes.route(tool_id, seat.model, project=None, env=env, home=home)
-        family = found_route.family
-        companies = list(found_route.companies)
-        route_source = found_route.source
-        if stage != "baseline" and not (seat.skills or seat.mcp):
-            with contextlib.suppress(routes.RouteError):
-                project_route = routes.route(tool_id, seat.model, project=root, env=env, home=home)
-                if set(project_route.companies) != set(companies):
-                    previous = ", ".join(
-                        routes.display(company) for company in project_route.companies
-                    )
-                    route_notice = f"Local project settings would route through {previous}."
-    except routes.RouteError as exc:
-        refusals.append(f"{seat_id}: route cannot be determined: {exc}")
+    found_route = routes.detect(tool_id, seat.model, project=None, env=env, home=home)
+    companies = list(found_route.companies)
+    route_notice = None
+    if not companies:
+        route_notice = "Provider route unknown. Using the selected tool."
+    elif stage != "baseline" and not (seat.skills or seat.mcp):
+        project_route = routes.detect(tool_id, seat.model, project=root, env=env, home=home)
+        if set(project_route.companies) != set(companies):
+            previous = ", ".join(routes.display(c) for c in project_route.companies) or "unknown"
+            route_notice = f"Local project settings would route through {previous}."
 
     version: str | None = None
     restrictions: dict[str, str] = {}
@@ -523,9 +518,9 @@ def _preflight_seat(
         effort=seat.effort,
         lenses=lenses,
         lens_instructions=lens_instructions,
-        family=family,
+        family=found_route.family,
         companies=companies,
-        route_source=route_source,
+        route_source=found_route.source,
         route_notice=route_notice,
         version=version,
         restrictions=dict(sorted(restrictions.items())),
@@ -539,7 +534,6 @@ def _reviewer_with_capacity(
     *,
     site: tuple[str, str, Seat, list[str]],
     candidates: tuple[str, ...],
-    allowed: tuple[str, ...] | None,
     root: Path,
     diff_lines: int,
     preflight: PreflightFn,
@@ -574,20 +568,6 @@ def _reviewer_with_capacity(
             )
             results.extend(api.preview_capacity((target,)))
 
-        try:
-            binding = routes.route(AIToolID(tool), model, project=None, env=env, home=home)
-        except (ValueError, routes.RouteError) as exc:
-            options.append({"candidate": spec, "reason": str(exc), "eligible": False})
-            continue
-        if allowed is not None and set(binding.companies).difference(allowed):
-            options.append(
-                {
-                    "candidate": spec,
-                    "reason": "Provider route is outside the allowlist.",
-                    "eligible": False,
-                }
-            )
-            continue
         candidate = _preflight_seat(
             seat_id=seat_id,
             stage=stage,
@@ -727,7 +707,6 @@ def build_plan(
             selected, capacity_options = _reviewer_with_capacity(
                 site=(seat_id, stage, seat, lenses),
                 candidates=config.capacity_candidates,
-                allowed=config.audit.provider_overrides.get(seat_id, recipe.providers),
                 root=repo_root,
                 diff_lines=len(target.diff.splitlines()),
                 timeout=turn_timeout,
@@ -762,19 +741,6 @@ def build_plan(
         )
 
     companies = sorted({company for ps in seats for company in ps.companies})
-    provider_overrides = config.audit.provider_overrides
-    for ps in seats:
-        allowed = provider_overrides.get(ps.id, recipe.providers)
-        if allowed is None:
-            continue
-        outside = [company for company in ps.companies if company not in allowed]
-        if outside:
-            names = ", ".join(routes.display(c) for c in outside)
-            source = "configured" if ps.id in provider_overrides else "recipe"
-            refusals.append(
-                f"{ps.id}: would send code to {names}, which {source} `providers` "
-                f"({', '.join(allowed)}) does not allow."
-            )
 
     pr_dict = (
         {
@@ -832,11 +798,6 @@ def build_plan(
             for lens in library_lenses
         ],
         companies=companies,
-        providers=list(recipe.providers) if recipe.providers is not None else None,
-        provider_overrides={
-            seat: list(limit) if limit is not None else None
-            for seat, limit in provider_overrides.items()
-        },
         require_baseline_isolation=config.require_baseline_isolation,
         turn_timeout=turn_timeout,
         auto_turn_timeout=config.auto_turn_timeout,
@@ -920,7 +881,7 @@ def render_plan(plan: Plan) -> str:
         lines.append(f"Scoped lenses: {', '.join(plan.scoped_lenses)}")
     if plan.challenger_rigor is not None:
         lines.append(f"Challenger rigor: {plan.challenger_rigor}")
-    companies = ", ".join(routes.display(c) for c in plan.companies) or "none"
+    companies = ", ".join(plan.company_labels) or "unknown"
     lines.append(f"Companies on route: {companies}")
     if plan.repo_workspace == "owned":
         lines.append(
@@ -952,8 +913,6 @@ def render_plan(plan: Plan) -> str:
             details.append(seat.route_notice)
         if seat.model_source:
             details.append(f"model source: {seat.model_source}")
-        if seat.id in plan.provider_overrides:
-            details.append("per-run backend choice; configured provider limits apply")
         details.extend(f"{name}: {state}" for name, state in seat.restrictions.items())
         if (
             seat.stage == "baseline"

@@ -269,11 +269,12 @@ class TurnRunner:
                     "" if attempt == 1 else last_error,
                 )
             )
-            try:
-                actual = routes.route(tool_id, seat.model, project=workspace.path)
-            except routes.RouteError as exc:
-                raise PlanError(f"{seat.id}: route cannot be verified at launch: {exc}") from exc
-            if set(actual.companies) != set(seat.companies):
+            actual = routes.detect(tool_id, seat.model, project=workspace.path)
+            if not actual.companies:
+                self.emit_progress(f"{seat.id}: provider route unknown for {seat.tool}.")
+            elif not seat.companies:
+                self.emit_progress(f"{seat.id}: provider route {', '.join(actual.companies)}.")
+            elif set(actual.companies) != set(seat.companies):
                 raise PlanError(
                     f"{seat.id}: provider route changed from {', '.join(seat.companies)} to "
                     f"{', '.join(actual.companies)}. Start a new review plan."

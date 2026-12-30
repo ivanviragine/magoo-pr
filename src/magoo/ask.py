@@ -22,7 +22,7 @@ from magoo.engine.workspaces import review_directory
 from magoo.findings.evidence import FindingError, load_completed_outcome
 from magoo.method.lenses import LENSES, render_lenses
 from magoo.method.rubric import CLASSIFICATION_RUBRIC
-from magoo.recipes import loader, starter_defaults
+from magoo.recipes import loader
 from magoo.targets import discussion, local, pr
 from magoo.usage import record_provider_attempt
 
@@ -81,16 +81,7 @@ def _backend(turn: Turn) -> api.CliBackend:
     )
 
 
-def _check_route(companies: tuple[str, ...], allowed: list[str] | tuple[str, ...] | None) -> None:
-    if allowed is not None and (outside := set(companies).difference(allowed)):
-        raise ValueError(
-            f"Provider policy blocks sending this context to {', '.join(sorted(outside))}."
-        )
-
-
-def _run_context(
-    root: Path, number: int, companies: tuple[str, ...]
-) -> tuple[dict[str, Any], Plan]:
+def _run_context(root: Path, number: int) -> tuple[dict[str, Any], Plan]:
     run = store.find_run(root, number)
     expected = (
         store.home().resolve() / "projects" / store.project_store(root).name / "runs" / str(number)
@@ -100,11 +91,6 @@ def _run_context(
     ):
         raise ValueError("Choose a run stored in this repository's run folder.")
     plan = Plan.model_validate(store.read_json(run.plan))
-    # Every seat contributing to a saved report must allow this route.
-    if not plan.seats:
-        _check_route(companies, plan.providers)
-    for seat in plan.seats:
-        _check_route(companies, plan.providers_for(seat.id))
     state = store.listed_run_state(run)
     facts: dict[str, Any] = {
         "run": number,
@@ -154,19 +140,19 @@ def _run_context(
 
 
 def _context(
-    root: Path, turn: Turn, companies: tuple[str, ...], phases: dict[int, list[str]]
+    root: Path, turn: Turn, phases: dict[int, list[str]]
 ) -> tuple[str, str, bool, str, list[str]]:
     if (turn.mode == "pr") != bool(turn.target.strip()):
         raise ValueError("Provide a PR number or URL only for a PR review.")
     if (turn.mode == "runs") != bool(turn.runs) or len(set(turn.runs)) != len(turn.runs):
         raise ValueError("Select one to three different runs or a lightweight review target.")
     links: list[str] = []
-    identity: list[Any] = [turn.tool, turn.model, turn.effort, companies, turn.mode, turn.github]
+    identity: list[Any] = [turn.tool, turn.model, turn.effort, turn.mode, turn.github]
     if turn.mode == "runs":
         runs = []
         isolate = False
         for number in turn.runs:
-            facts, plan = _run_context(root, number, companies)
+            facts, plan = _run_context(root, number)
             if facts["status"] == "running" and number in phases:
                 facts["active_phases"] = phases[number]
             if turn.github and plan.target.pull_request:
@@ -212,11 +198,6 @@ def _context(
             overrides={"tool": turn.tool, "model": turn.model or None},
             auto_context=False,
         )
-        # The chosen assistant overrides the managed seats. Respect the effective
-        # limits for each one, including any unchanged saved selections.
-        for seat_id in starter_defaults.seats_for(config.recipe):
-            allowed = config.audit.provider_overrides.get(seat_id, config.recipe.providers)
-            _check_route(companies, allowed)
         isolate = config.require_baseline_isolation
         label = f"{target.label} · {target.checkout_ref[:8]}"
         identity.extend(
@@ -251,8 +232,12 @@ def answer(
     if not question:
         raise ValueError("Enter a question.")
     backend = _backend(turn)
-    companies = routes.route(backend.tool, backend.model, project=None).companies
-    context, label, isolate, scope, links = _context(root, turn, companies, phases or {})
+    companies = routes.detect(backend.tool, backend.model, project=None).companies
+    if not companies:
+        from magoo.ui.console import console
+
+        console.warn(f"Provider route unknown for {backend.tool.value}.")
+    context, label, isolate, scope, links = _context(root, turn, phases or {})
     sources = []
     if links:
         context += (

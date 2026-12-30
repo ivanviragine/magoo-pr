@@ -78,7 +78,7 @@ def test_start_tui_editable_defaults_previews_plan_and_delegates_all_options(
         assert "Review configuration" in title
         seen_field_names.extend(f.name for f in fields)
         state = {f.name: f.current_value for f in fields}
-        # Simulate user customizing seats, scope, providers, reporting, and delivery.
+        # Simulate user customizing seats, scope, reporting, and delivery.
         state["stage_seats"] = start_cli.StageOverrides(
             baseline_tool="codex",
             baseline_model="gpt-6.2-sol",
@@ -97,7 +97,6 @@ def test_start_tui_editable_defaults_previews_plan_and_delegates_all_options(
             no_auto_context=True,
             release_context="hotfix",
         )
-        state["providers"] = ("openai", "anthropic")
         state["reporting"] = start_cli.ReportingOptions(
             min_priority="P1", confidence=80, max_findings=5, verbosity="concise", timeout=600
         )
@@ -125,7 +124,6 @@ def test_start_tui_editable_defaults_previews_plan_and_delegates_all_options(
         "stage_seats",
         "scope",
         "prior",
-        "providers",
         "reporting",
         "delivery",
     }
@@ -139,7 +137,6 @@ def test_start_tui_editable_defaults_previews_plan_and_delegates_all_options(
     assert delegated["final_challenge_effort"] == "high"
     assert delegated["seat_options"] == ['final-challenge={"instructions":"Verify the call path."}']
     assert delegated["no_auto_context"] is True
-    assert delegated["providers"] == ["openai", "anthropic"]
     assert delegated["rigor"] == "strict"
     assert delegated["weight"] == ["security"]
     assert delegated["instruction"] == ["check auth"]
@@ -159,7 +156,11 @@ def test_start_tui_blocks_launch_when_preflight_refuses_plan(
 ) -> None:
     monkeypatch.setattr(crossby_prompts, "is_tty", lambda: True)
     monkeypatch.setattr(catalog, "tools", _fake_tools)
-    monkeypatch.setattr(api, "preflight", _fake_preflight)
+
+    def unavailable(request: api.AskRequest, **_kwargs: object) -> PreflightReport:
+        raise ValueError("The tool cannot run read-only")
+
+    monkeypatch.setattr(api, "preflight", unavailable)
 
     selects = iter([2, 1, 0])
     inputs = iter(["feature", ""])
@@ -168,9 +169,7 @@ def test_start_tui_blocks_launch_when_preflight_refuses_plan(
 
     def fake_confirm_defaults(fields: list[Any], *, title: str = "") -> dict[str, Any]:
         state = {f.name: f.current_value for f in fields}
-        # Restrict providers to google while standard runs on claude -> refusal!
         state["global_override"] = start_cli.GlobalToolOverride(tool="claude")
-        state["providers"] = ("google",)
         return state
 
     monkeypatch.setattr(crossby_confirm, "confirm_defaults", fake_confirm_defaults)

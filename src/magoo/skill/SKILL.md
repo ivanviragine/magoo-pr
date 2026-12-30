@@ -70,7 +70,7 @@ with `-r` to select a local project draft.
      `--effort`, `--baseline-tool/model/effort`,
      `--seat LENSES:TOOL[:MODEL[:EFFORT]]` (repeatable per-lens tool/model binding),
      `--challenge-tool/model/effort`, `--synthesizer-tool/model/effort`,
-     `--final-challenge-tool/model/effort`, `--rigor`, `--providers`, `--lens`,
+     `--final-challenge-tool/model/effort`, `--rigor`, `--lens`,
      `--weight`, `--instruction`, `--context`, and `--no-auto-context`.
      Use `--seat-options 'SEAT=JSON'` to set instructions, skills, MCP, or search access.
      Run `magoo <target> --help` for the full option list.

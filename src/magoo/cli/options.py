@@ -150,13 +150,7 @@ ReviewerSeatOpt = Annotated[
 ]
 ProvidersOpt = Annotated[
     list[str] | None,
-    typer.Option(
-        "--providers",
-        help=(
-            "Restrict allowed provider companies (comma-separated or repeatable), "
-            "e.g. openai,anthropic (or `any`)."
-        ),
-    ),
+    typer.Option("--providers", hidden=True),
 ]
 RequireBaselineIsolation = Annotated[
     bool | None,

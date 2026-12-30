@@ -30,7 +30,7 @@ class StarterDefaults(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     seats: dict[str, BackendChoice]
-    providers: tuple[str, ...] = Field(min_length=1)
+    providers: tuple[str, ...] | None = Field(default=None, exclude=True)
 
 
 def path(home: Path) -> Path:
@@ -74,6 +74,5 @@ def apply(recipe: Recipe, defaults: StarterDefaults) -> Recipe:
             "challenger": configured("challenger", recipe.challenger),
             "synthesizer": configured("synthesizer", recipe.effective_synthesizer()),
             "final_challenge": configured("final-challenge", recipe.effective_final_challenge()),
-            "providers": defaults.providers,
         }
     )

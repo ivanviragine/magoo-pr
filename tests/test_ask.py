@@ -141,7 +141,7 @@ def test_no_dispatch_for_invalid_inputs(
     assert not calls
 
 
-def test_provider_limits_and_run_paths(
+def test_old_provider_limits_do_not_block_run_questions(
     server: ReviewServer, calls: list[api.AskRequest], tmp_path: Path
 ) -> None:
     root = server.workspace.root
@@ -149,13 +149,12 @@ def test_provider_limits_and_run_paths(
     plan = store.read_json(run.plan)
     store.write_json(run.plan, {**plan, "providers": ["openai"]})
     turn = Turn(tool="claude", runs=[run.id], question="Explain")
-    with pytest.raises(ValueError, match="Provider policy"):
-        answer(root, turn, Event())
+    answer(root, turn, Event())
     path = run.plan.rename(tmp_path / "outside.json")
     run.plan.symlink_to(path)
     with pytest.raises(ValueError, match="run folder"):
         answer(root, turn, Event())
-    assert not calls
+    assert len(calls) == 1
 
 
 def test_ask_transport_cancellation(server: ReviewServer, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -181,7 +180,7 @@ def test_ask_transport_cancellation(server: ReviewServer, monkeypatch: pytest.Mo
     assert not server.workspace.answers
 
 
-def test_lightweight_rechecks_trusted_policy(
+def test_lightweight_ignores_old_provider_lists(
     repo_with_branch: Path, calls: list[api.AskRequest]
 ) -> None:
     root = repo_with_branch
@@ -190,9 +189,8 @@ def test_lightweight_rechecks_trusted_policy(
     git("add", ".magoo.yml", cwd=root)
     git("commit", "-qm", "provider restriction", cwd=root)
     config.write_text("providers: [anthropic]\n")
-    with pytest.raises(ValueError, match="Provider policy"):
-        answer(root, Turn(tool="claude", mode="local", question="Check the change"), Event())
-    assert not calls
+    answer(root, Turn(tool="claude", mode="local", question="Check the change"), Event())
+    assert len(calls) == 1
 
 
 def test_ask_cli_latest_and_incomplete_run(
@@ -241,7 +239,7 @@ def test_lightweight_uses_explicit_model_without_managed_defaults(
     assert request.backend.tool == api.AIToolID.OPENCODE
 
 
-def test_lightweight_applies_provider_limits_after_switching_tools(
+def test_lightweight_ignores_old_provider_limits_after_switching_tools(
     repo_with_branch: Path, magoo_home: Path, calls: list[api.AskRequest]
 ) -> None:
     from magoo.recipes import loader, starter_defaults
@@ -263,9 +261,8 @@ def test_lightweight_applies_provider_limits_after_switching_tools(
     (repo_with_branch / ".magoo.yml").write_text("providers: [cursor]\n")
     git("add", ".magoo.yml", cwd=repo_with_branch)
     git("commit", "-qm", "Restrict providers", cwd=repo_with_branch)
-    with pytest.raises(ValueError, match="Provider policy"):
-        answer(repo_with_branch, turn, Event())
-    assert len(calls) == 1
+    answer(repo_with_branch, turn, Event())
+    assert len(calls) == 2
 
 
 def test_live_pr_discussion(

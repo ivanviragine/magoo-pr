@@ -71,9 +71,8 @@ the target. Direct CLI runs without a preview can include it explicitly with
 `--repo <launch-repository-root>`. Resuming uses the original snapshots.
 
 `magoo check` lists the resolved provider companies, tool versions, and
-restrictions for each seat, including the final challenger. Use
-`--providers openai,anthropic` or a recipe allowlist to refuse any route outside
-those companies. Provider routing and restrictions are recorded in `plan.json`.
+restrictions for each seat, including the final challenger. If a provider cannot be identified,
+Magoo reports an unknown route and still runs the selected tool. Provider routing and restrictions are recorded in `plan.json`.
 
 ## Ask Magoo
 
@@ -81,7 +80,7 @@ Ask Magoo uses a fresh temporary directory per answer. It requests the same
 read-only protections as the baseline, with no checkout or additional
 readable directories granted. Outside reads depend on the selected adapter's
 isolation support. The saved plan or the lightweight target's resolved default
-configuration supplies the provider limits and baseline isolation requirement.
+configuration supplies the baseline isolation requirement.
 Comparisons must satisfy every attached plan. Run questions use a selection of
 saved review fields, which can include code excerpts and dismissal reasons.
 The workspace also supplies active phases when available.

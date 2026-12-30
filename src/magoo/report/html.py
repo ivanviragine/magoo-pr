@@ -5,7 +5,6 @@ from __future__ import annotations
 from typing import Any
 
 from magoo import store
-from magoo.engine import routes
 from magoo.engine.plan import Plan
 from magoo.engine.receipts import RunReceipts
 from magoo.findings.models import RunOutcome
@@ -28,7 +27,7 @@ def build_report_data(
         "recipe_source": plan.recipe_source,
         "prior": plan.prior,
         "target": plan.target.model_dump(mode="json"),
-        "companies": [routes.display(c) for c in plan.companies],
+        "companies": plan.company_labels,
         "usage": usage,
         "receipts": receipts.model_dump(mode="json"),
         "counts": outcome.counts(),

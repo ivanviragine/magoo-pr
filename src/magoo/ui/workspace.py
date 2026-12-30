@@ -17,7 +17,7 @@ from typing import Any
 from crossby import api
 
 from magoo import ask, project_lenses, store
-from magoo.engine import catalog, pipeline, routes
+from magoo.engine import catalog, pipeline
 from magoo.engine.plan import Plan, PlanInputs, build_plan, render_plan
 from magoo.engine.receipts import RunReceipts
 from magoo.engine.runner import SeatUpdate
@@ -145,7 +145,7 @@ def _plan_brief(plan: Plan) -> dict[str, Any]:
         }
         for seat in plan_seats(plan)
     ]
-    companies = ", ".join(routes.display(company) for company in plan.companies) or "none"
+    companies = ", ".join(plan.company_labels) or "unknown"
     access = [f"Companies on route: {companies}"]
     isolation = "required" if plan.require_baseline_isolation else "best effort"
     access.append(f"Baseline isolation: {isolation}")

@@ -94,7 +94,7 @@ def test_cli_overrides_replace_tools_clear_mismatched_models_and_scope_lenses(re
     assert cfg.recipe.reviewers[0].resolved_lenses() == ("security",)
     assert cfg.recipe.challenger.tool == "claude"
     assert cfg.recipe.challenger.effort == "medium"
-    assert cfg.recipe.providers == ("openai", "anthropic", "google")
+    assert cfg.recipe.providers is None
 
 
 @pytest.mark.parametrize(
@@ -126,7 +126,7 @@ def test_lens_scope_keeps_only_assigned_checklist_overrides(
     assert reviewer.instructions == "Check the change."
 
 
-def test_tool_override_keeps_provider_policy_and_drops_other_tools_user_model(
+def test_tool_override_ignores_provider_policy_and_drops_other_tools_user_model(
     repo: Path, magoo_home: Path
 ) -> None:
     magoo_home.mkdir()
@@ -144,7 +144,7 @@ def test_tool_override_keeps_provider_policy_and_drops_other_tools_user_model(
     )
     assert cfg.recipe.effective_synthesizer().model == "gpt-6.2-sol"
     assert set(cfg.audit.model_sources.values()) == {"Magoo profile default"}
-    assert cfg.recipe.providers == ("anthropic",)
+    assert cfg.recipe.providers is None
 
 
 def test_composer_seat_overrides_preserve_explicit_effort_only(
@@ -359,9 +359,9 @@ def test_parse_seat_spec_and_cli_seat_synthesizer_and_provider_overrides(repo: P
     assert cfg.recipe.synthesizer.tool == "codex"
     assert cfg.recipe.synthesizer.model == "gpt-6.2-sol"
     assert cfg.recipe.synthesizer.effort == "medium"
-    assert cfg.recipe.providers == ("openai", "anthropic")
+    assert cfg.recipe.providers is None
 
-    # `--providers any` explicitly clears recipe provider restrictions.
+    # The old CLI spelling remains accepted.
     unrestricted = resolve_run_config(
         repo_root=repo,
         recipe_ref="deep",
@@ -490,9 +490,7 @@ def test_recipe_form_round_trips_starters_and_edits() -> None:
     assert [item.id for item in edited.reviewers] == ["security", "tests"]
     assert edited.reviewers[1].lenses == ("tests",)
 
-    form["providers"] = []
-    with pytest.raises(RecipeError, match="company"):
-        dump_recipe_form(form, name="quick")
+    assert "providers" not in form
 
 
 def test_recipe_form_preserves_explicit_final_challenge_overrides() -> None:

@@ -498,9 +498,8 @@ def test_browser_preview_can_change_a_saved_backend(server: ReviewServer, magoo_
     job = server.workspace.tabs[1].snapshot()
     assert job["status"] == "ready", job
     assert "Companies on route: Anthropic" in job["plan"]
-    assert "per-run backend choice; configured provider limits apply" in job["plan"]
     saved = starter_defaults.read(magoo_home)["quick"]
-    assert saved["providers"] == ["cursor"]
+    assert "providers" not in saved
     assert saved["seats"]["baseline"]["tool"] == "cursor"
 
 
@@ -534,7 +533,7 @@ def test_browser_recipe_review_and_exact_post_workflow(
     assert status == 200
     assert editor["lenses"][0]["id"] == "correctness"
     assert editor["project_lenses"] == []
-    assert any(item["id"] == "anthropic" for item in editor["companies"])
+    assert "companies" not in editor
     status, saved_lens = _request(
         server,
         "/api/lens",

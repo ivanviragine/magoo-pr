@@ -1,7 +1,6 @@
 """Provider route resolution — which companies a seat's prompts reach.
 
-Read from each tool's configuration and model name so ``magoo check`` and
-``providers:`` allowlists disclose exact routes without assuming.
+Detect companies where possible while leaving custom models and routes usable.
 """
 
 from __future__ import annotations
@@ -28,7 +27,7 @@ class RouteError(RuntimeError):
 
 @dataclass(frozen=True, slots=True)
 class Route:
-    family: str
+    family: str | None
     companies: tuple[str, ...]
     source: str
 
@@ -206,6 +205,21 @@ def _gateway(tool: AIToolID, model: str | None) -> Route:
     if family is None:
         raise RouteError(f"cannot tell which company's model `{model}` is")
     return Route(family, _ordered(*companies, family), f"{tool.value} gateway and model name")
+
+
+def detect(
+    tool: AIToolID,
+    model: str | None,
+    *,
+    project: Path | None,
+    env: Mapping[str, str] | None = None,
+    home: Path | None = None,
+) -> Route:
+    """Route discovery informs the user without deciding which tool may run."""
+    try:
+        return route(tool, model, project=project, env=env, home=home)
+    except (RouteError, ValueError):
+        return Route(None, (), "unknown")
 
 
 def route(

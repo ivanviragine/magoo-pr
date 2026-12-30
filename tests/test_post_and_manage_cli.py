@@ -574,7 +574,6 @@ def test_tools_report_open_setup_global_and_interactive_recipe_wizard(
             2,  # final challenge effort -> high
             2,  # reporting min_priority -> P2
             1,  # reporting verbosity -> standard
-            1,  # providers -> lock to inferred companies
         ]
     )
     multi_selects = iter([[3]])  # security lens
@@ -1459,9 +1458,8 @@ def test_post_detects_semantic_and_historical_thread_overlaps_and_confirms_threa
         preview_only=True,
         overlap_ask=fake_overlap_ask,
     )
-    assert len(seen_prompts) == 1
-    assert any("No approved provider route" in warning for warning in blocked["warnings"])
-    assert blocked["overlaps"]["F1"][0]["source"] == "heuristic"
+    assert len(seen_prompts) == 2
+    assert blocked["overlaps"]["F1"][0]["source"] == "semantic"
     store.write_json(folder.plan, saved_plan)
 
     # CLI --reply binds outbound thread reply into preview, digest, confirmation, and audit log.
@@ -1515,7 +1513,7 @@ def test_post_detects_semantic_and_historical_thread_overlaps_and_confirms_threa
     assert audit[-1]["replies"] == 1
     assert audit[-1]["reply_threads"] == ["PRRT_open"]
 
-    # Live provider route change refuses semantic model call and falls back to lexical hints.
+    # An unknown route is advisory for thread comparison.
     from magoo.engine import routes as routes_mod
 
     monkeypatch.setattr(
@@ -1527,7 +1525,7 @@ def test_post_detects_semantic_and_historical_thread_overlaps_and_confirms_threa
     )
     called_after_route_change: list[str] = []
 
-    def _should_not_run(req: AskRequest) -> AskResult:
+    def on_changed_route(req: AskRequest) -> AskResult:
         called_after_route_change.append(req.prompt)
         return fake_overlap_ask(req)
 
@@ -1535,12 +1533,12 @@ def test_post_detects_semantic_and_historical_thread_overlaps_and_confirms_threa
         folder,
         repo_root=repo_with_branch,
         preview_only=True,
-        overlap_ask=_should_not_run,
+        overlap_ask=on_changed_route,
     )
-    assert called_after_route_change == []
-    assert any("ANTHROPIC_BASE_URL" in w for w in fallback_preview["warnings"])
+    assert len(called_after_route_change) == 1
+    assert any("unknown" in w for w in fallback_preview["warnings"])
     assert "F1" in fallback_preview["overlaps"]
-    assert fallback_preview["overlaps"]["F1"][0]["source"] == "heuristic"
+    assert fallback_preview["overlaps"]["F1"][0]["source"] == "semantic"
 
 
 def test_cli_discuss_runs_focused_followup_and_applies_revision(

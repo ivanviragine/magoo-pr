@@ -55,7 +55,7 @@ challenger: {tool: grok, model: composer-2.5}
         encoding="utf-8",
     )
     calls: list[str] = []
-    remaining = {"composer-2.5": 70.0, "grok-4.7": 50.0}
+    remaining = {"composer-2.5": 70.0, "grok-4.7": 50.0, "gemini-4-neon": 10.0}
 
     def read(targets: tuple[api.CapacityTarget, ...]) -> list[api.CapacityPreview]:
         (target,) = targets
@@ -90,8 +90,8 @@ challenger: {tool: grok, model: composer-2.5}
     first = runner.invoke(app, ["check", *args])
     assert first.exit_code == 0, first.output
     plan = json.loads(first.stdout)
-    assert calls == ["composer-2.5", "grok-4.7"]
-    assert plan["capacity_options"][1]["eligible"] is False
+    assert calls == ["composer-2.5", "gemini-4-neon", "grok-4.7"]
+    assert plan["capacity_options"][1]["eligible"] is True
     seats = {seat["id"]: seat for seat in plan["seats"]}
     assert seats["reviewer"]["model_source"] == CAPACITY_MODEL_SOURCE
     assert seats["baseline"]["model_source"] != CAPACITY_MODEL_SOURCE

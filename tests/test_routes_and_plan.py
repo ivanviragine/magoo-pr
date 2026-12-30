@@ -242,7 +242,8 @@ def test_cursor_composer_plan_uses_cursor_and_model_default_effort(
         env={},
         home=tmp_path,
     )
-    assert any("would send code to Cursor" in reason for reason in refused.refusals)
+    assert not refused.refusals
+    assert refused.companies == ["cursor"]
 
 
 @pytest.mark.parametrize(
@@ -280,11 +281,10 @@ def test_quick_plan_resolves_inherited_effort(
         home=tmp_path,
     )
     assert all(seat.effort == expected_effort for seat in plan.seats)
+    assert not plan.refusals
     if model == "auto":
-        assert len(plan.refusals) == len(plan.seats)
-        assert all("route cannot be determined" in reason for reason in plan.refusals)
-    else:
-        assert not plan.refusals
+        assert all(seat.family is None and not seat.companies for seat in plan.seats)
+        assert "Companies on route: unknown" in plan_mod.render_plan(plan)
 
 
 @pytest.mark.parametrize(
@@ -365,18 +365,17 @@ def test_quick_plan_and_explain_show_pinned_models(
     incompatible = runner.invoke(
         app, ["check", "branch", "feature", *root, "--model", "claude-sonnet-5.6", "--json"]
     )
-    assert incompatible.exit_code == 2, incompatible.output
-    assert any(
-        "Codex serves OpenAI models" in refusal
-        for refusal in json.loads(incompatible.stdout)["refusals"]
-    )
+    assert incompatible.exit_code == 0, incompatible.output
+    for seat in json.loads(incompatible.stdout)["seats"]:
+        assert seat["model"] == "claude-sonnet-5.6"
+        assert not seat["companies"] and "unknown" in seat["route_notice"]
 
     missing = runner.invoke(app, ["explain", *root[:-1], "opencode"])
     assert missing.exit_code != 0
     assert "Choose an explicit model for this seat or another tool" in missing.output
 
 
-def test_build_plan_computes_deterministic_id_and_enforces_providers(
+def test_build_plan_computes_deterministic_id_and_ignores_legacy_providers(
     repo_with_branch: Path, tmp_path: Path
 ) -> None:
     target = branch_target.resolve(repo_with_branch, "feature")
@@ -411,7 +410,7 @@ def test_build_plan_computes_deterministic_id_and_enforces_providers(
     assert final_seat.model == p1.seat("challenger").model
     assert set(p1.companies) == {"anthropic", "google", "openai"}
 
-    # Restrict providers to anthropic only → codex and antigravity seats refused.
+    # Old company lists do not change the selected seats.
     restricted_cfg = cfg.model_copy(
         update={"recipe": cfg.recipe.model_copy(update={"providers": ("anthropic",)})}
     )
@@ -423,7 +422,14 @@ def test_build_plan_computes_deterministic_id_and_enforces_providers(
         env={},
         home=tmp_path,
     )
-    assert any("does not allow" in r for r in p3.refusals)
+    assert not p3.refusals
+    assert p3.provider_overrides == {}
+    assert p3.companies == p1.companies
+
+    legacy = {**p1.dump(), "providers": ["google"], "provider_overrides": {"baseline": []}}
+    restored = plan_mod.Plan.model_validate(legacy)
+    assert restored.dump() == legacy
+    assert plan_mod._hash_plan(restored) != p1.plan_id
 
 
 def test_plan_binds_prompt_inputs_and_mcp_without_persisting_credentials(
@@ -713,6 +719,8 @@ def test_cli_check_run_command_preserves_all_flags_and_matches_plan_id(
     final = next(seat for seat in data["seats"] if seat["id"] == "final-challenge")
     assert (final["tool"], final["model"], final["effort"]) == ("codex", "gpt-6.2-sol", "high")
     assert final["companies"] == ["openai"]
+    assert data["provider_overrides"] == {}
+    assert res.stderr.count("Legacy providers setting ignored") == 1
     run_cmd = data["run_command"]
     tokens = shlex.split(run_cmd)
     assert tokens[0] == "magoo"
