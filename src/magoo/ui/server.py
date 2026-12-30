@@ -16,7 +16,7 @@ from urllib.parse import parse_qs, urlsplit
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from magoo.ask import Turn
-from magoo.recipes.form import company_choices, lens_choices
+from magoo.recipes.form import lens_choices
 from magoo.report.markdown import render_markdown
 from magoo.report.walk import ReviewEvent
 from magoo.ui.review_requests import ReviewInbox
@@ -298,7 +298,6 @@ class _Handler(BaseHTTPRequestHandler):
                         "lenses": lens_choices(),
                         "project_lenses": catalog["lenses"],
                         "lens_errors": catalog["errors"],
-                        "companies": company_choices(),
                     }
                 )
             elif path == "/api/lenses":

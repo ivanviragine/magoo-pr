@@ -13,17 +13,6 @@ from magoo.engine.catalog import model_supports_effort
 from magoo.method.lenses import LENSES
 from magoo.ui.console import console
 
-_KNOWN_COMPANIES: tuple[str, ...] = (
-    "anthropic",
-    "openai",
-    "google",
-    "amazon",
-    "microsoft",
-    "github",
-    "cursor",
-    "xai",
-)
-
 
 @dataclass(frozen=True)
 class PullRequestTarget:
@@ -289,14 +278,6 @@ def start(
             render_value=lambda val: f"#{val}" if val else "None (fresh review)",
         ),
         ConfirmField(
-            name="providers",
-            label="Provider allowlist",
-            current_value=None,
-            explicit=False,
-            change_fn=lambda _cur, _st: {"providers": _prompt_providers()},
-            render_value=lambda val: ", ".join(val) if val else "Inherit recipe",
-        ),
-        ConfirmField(
             name="reporting",
             label="Reporting & timeout",
             current_value=ReportingOptions(),
@@ -321,7 +302,6 @@ def start(
     sel_stages: StageOverrides = selection["stage_seats"]
     sel_scope: ScopeOptions = selection["scope"]
     sel_prior: str | None = selection["prior"]
-    sel_providers: tuple[str, ...] | None = selection["providers"]
     sel_reporting: ReportingOptions = selection["reporting"]
     sel_delivery: DeliveryOptions = selection["delivery"]
 
@@ -329,7 +309,6 @@ def start(
         global_override=sel_global,
         stages=sel_stages,
         scope=sel_scope,
-        providers=sel_providers,
         reporting=sel_reporting,
         delivery=sel_delivery,
     )
@@ -379,7 +358,6 @@ def start(
         scope=sel_scope,
         prior=sel_prior,
         plan_id=plan.plan_id,
-        providers=sel_providers,
         reporting=sel_reporting,
         delivery=sel_delivery,
     )
@@ -672,25 +650,6 @@ def _prompt_prior(past_runs: list[int]) -> str | None:
     return str(recent[idx - 2])
 
 
-def _prompt_providers() -> tuple[str, ...] | None:
-    from crossby.ui import prompts
-
-    mode = prompts.select(
-        "Provider company allowlist (--providers)",
-        ["Inherit recipe", "Allow any provider (`any`)", "Select specific companies"],
-        default=0,
-    )
-    if mode == 0:
-        return None
-    if mode == 1:
-        return ("any",)
-    comp_list = list(_KNOWN_COMPANIES)
-    idxs = prompts.multi_select("Allowed provider companies", comp_list)
-    if not idxs:
-        return None
-    return tuple(comp_list[i] for i in idxs)
-
-
 def _prompt_reporting(current: ReportingOptions) -> ReportingOptions:
     from crossby.ui import prompts
 
@@ -783,7 +742,6 @@ def _collect_overrides(
     global_override: GlobalToolOverride,
     stages: StageOverrides,
     scope: ScopeOptions,
-    providers: tuple[str, ...] | None,
     reporting: ReportingOptions,
     delivery: DeliveryOptions,
 ) -> dict[str, Any]:
@@ -805,7 +763,6 @@ def _collect_overrides(
         final_challenge_effort=stages.final_challenge_effort,
         seat=list(stages.seats) or None,
         seat_options=list(stages.seat_options) or None,
-        providers=list(providers) if providers else None,
         rigor=stages.rigor,
         lens=list(scope.lens) or None,
         weight=list(scope.weight) or None,
@@ -835,7 +792,6 @@ def _delegate(
     scope: ScopeOptions,
     prior: str | None,
     plan_id: str,
-    providers: tuple[str, ...] | None,
     reporting: ReportingOptions,
     delivery: DeliveryOptions,
 ) -> None:
@@ -845,7 +801,6 @@ def _delegate(
         global_override=global_override,
         stages=stages,
         scope=scope,
-        providers=providers,
         reporting=reporting,
         delivery=delivery,
     )

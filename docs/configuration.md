@@ -27,10 +27,8 @@ verified `defaults` object from that preview with
 Choices live in `~/.magoo/starter-defaults.json` or the directory set by
 `MAGOO_HOME`. The saved choices apply to bundled recipes and keep their lens
 assignments and reporting policies. Personal and project recipe files use
-their own settings. Saved setup records the providers approved for those
-assignments. An explicit per-run change to a seat's tool or model may change
-its route, subject to the configured personal and project provider limits.
-Unchanged seats still use the saved provider list. The CLI and browser plan
+their own settings. Replacing a tool or model can change where code goes.
+Legacy `providers` lists and `--providers` are ignored. The CLI and browser plan
 preview show which providers the run would use. Use `magoo check` to verify
 the routes and read-only requirements for a specific target.
 
@@ -39,7 +37,8 @@ takes precedence over a compatible saved or recipe model, then an applicable
 user model. A seat still missing a model uses Magoo's default for its tool and
 review profile. An older setup choice with an empty model uses that same
 default. OpenCode requires an explicit provider/model choice. Plan previews
-and `magoo explain` show each model's source.
+and `magoo explain` show each model's source. You can pass a native alias like
+`--tool claude --model opus --effort high` even when `magoo tools` does not list it.
 The event journal records the model the tool observed when available.
 Resume uses the model settings saved in the original plan.
 
@@ -84,8 +83,8 @@ Use `--tool grok --model grok-4.7` for Grok Build with a model available to
 your account. `magoo tools` shows the account's model list. A Grok Build seat
 with no configured model uses Grok 4.7 when available, then the first model
 in that list. With no account list, specify a model ID. An explicit effort
-applies to the resolved model. Include `xai` in a provider allowlist for
-Grok Build. If the unified CLI replaced legacy Cursor on your machine, update
+applies to the resolved model. If the unified CLI replaced legacy Cursor on
+your machine, update
 the affected choices with `magoo setup --review-defaults` or edit the recipe
 to use `tool: grok` and a Grok Build model.
 
@@ -93,6 +92,12 @@ When the backend cannot use an inherited effort from the recipe or user defaults
 Magoo uses model-default effort and shows it in the plan. For an unsupported
 effort set explicitly for a model, `magoo check` explains how to use native
 effort and lists the available levels the adapter can verify.
+
+When using `--capacity-candidate`, Magoo ranks candidates with known headroom
+first. If none qualify, an unmeasured candidate takes precedence over one
+with insufficient quota. Ties follow the configured order.
+Quota and route changes at launch appear in progress messages. The event
+journal records the current route for each attempt.
 
 ### Review timeouts
 
@@ -122,7 +127,7 @@ material, provider preflight, and the reproducible review command.
 | Reviewers and seat resources | `--seat` (alias `--reviewer`), `--seat-options` |
 | Scope and context | `--lens`, `-w` / `--weight`, `-i` / `--instruction`, `--context`, `--no-auto-context`, `--repo`, `--release-context` |
 | Reporting and PR delivery | `--min-priority`, `--confidence`, `--max-findings`, `--verbosity`, `--post`, `--max-comments`, `--json` |
-| Execution and follow-up | `--providers`, `--require-baseline-isolation`, `--timeout` (seconds, up to 21600), `--keep-worktree`, `--prior`, `--plan` (review only) |
+| Execution and follow-up | `--require-baseline-isolation`, `--timeout` (seconds, up to 21600), `--keep-worktree`, `--prior`, `--plan` (review only) |
 
 - Repeat `--seat LENSES:TOOL[:MODEL[:EFFORT]]` to replace the recipe's reviewer
   seats. `--seat security:claude::high` uses the configured Claude model or the profile default with high
@@ -132,8 +137,6 @@ material, provider preflight, and the reproducible review command.
   `error-handling`, `concurrency`, `security`, `data-contracts`, `interfaces`,
   `performance`, `tests`, and `config-rollout`. A committed project lens (see
   [Project lenses](#project-lenses)) works with both options too.
-- `--providers openai,anthropic` or repeated `--providers` flags restrict the
-  provider companies. `--providers any` removes a recipe's restriction.
 - `--context` accepts literal text or a file path. `--no-auto-context` skips
   automatic discovery of `REVIEW.md`, `.review.md`, and `.magoo/REVIEW.md`.
   Explicit context and context listed in trusted project configuration still
@@ -261,7 +264,6 @@ pull request links.
 ```yaml
 name: multi-model
 description: Blind Codex baseline with a separate final challenge
-providers: [openai, anthropic]
 baseline:
   tool: codex
   model: gpt-6.2-sol
@@ -304,8 +306,7 @@ reporting:
   resolved challenger before applying its own overrides.
 - **Reporting** uses explicit flags over project reporting settings over the
   recipe. Raising the comment cap in trusted config requires explicit CLI
-  authority. **Providers** use the CLI allowlist, then the recipe, then trusted
-  project or user settings.
+  authority.
 - **Context** combines auto-discovered trusted files, trusted project context,
   and explicit CLI context. Set `MAGOO_HOME` to use another user config,
   recipe, and run-storage directory.

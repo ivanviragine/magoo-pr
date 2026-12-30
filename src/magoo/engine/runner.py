@@ -26,10 +26,9 @@ from pydantic import BaseModel, ValidationError
 
 from magoo import store
 from magoo.engine import routes
-from magoo.engine.capacity import CAPACITY_MODEL_SOURCE, eligible_capacity
+from magoo.engine.capacity import CAPACITY_MODEL_SOURCE, capacity_status, read_capacity
 from magoo.engine.plan import (
     ATTEMPTS_PER_TURN,
-    PlanError,
     PlanInputs,
     PlanSeat,
     review_restrictions,
@@ -82,6 +81,7 @@ class TurnOutcome:
     version: str
     duration_s: float
     tool_steps: int | None
+    family: str | None = None
     reused: bool = False
     isolated: bool = False
     discarded: tuple[str, ...] = ()
@@ -257,27 +257,18 @@ class TurnRunner:
         total_duration = 0.0
         last_tool_steps: int | None = None
 
+        notices: list[str] = []
         for attempt in range(1, ATTEMPTS_PER_TURN + 1):
             if self.cancel.is_set():
                 raise StoppedError
-            self.notify(
-                SeatUpdate(
-                    phase,
-                    seat.id,
-                    "running" if attempt == 1 else "retrying",
-                    attempt,
-                    "" if attempt == 1 else last_error,
-                )
-            )
-            try:
-                actual = routes.route(tool_id, seat.model, project=workspace.path)
-            except routes.RouteError as exc:
-                raise PlanError(f"{seat.id}: route cannot be verified at launch: {exc}") from exc
+            previous_notices = len(notices)
+            actual = routes.detect(tool_id, seat.model, project=workspace.path)
             if set(actual.companies) != set(seat.companies):
-                raise PlanError(
-                    f"{seat.id}: provider route changed from {', '.join(seat.companies)} to "
-                    f"{', '.join(actual.companies)}. Start a new review plan."
-                )
+                previous = ", ".join(seat.companies) or "unknown"
+                current = ", ".join(actual.companies) or "unknown"
+                notices.append(f"{seat.id}: provider route changed from {previous} to {current}.")
+            elif not actual.companies:
+                notices.append(f"{seat.id}: provider route unknown for {seat.tool}.")
             turn_id = self._next_turn_id()
             if attempt == 1:
                 self.emit_progress(
@@ -298,12 +289,24 @@ class TurnRunner:
                     workflow=f"magoo.review.{phase}",
                     diff_lines=self.diff_lines,
                 )
-                (before,) = api.preview_capacity((target,))
-                if not eligible_capacity(before):
-                    raise PlanError(
-                        f"{seat.id}: capacity changed for the approved reviewer. "
-                        "Start a new review plan to select another binding."
+                before = read_capacity(target)
+                if capacity_status(before) != "usable":
+                    notices.append(
+                        f"{seat.id}: quota uncertain or insufficient. "
+                        f"Trying {seat.tool}/{seat.model}."
                     )
+            for notice in notices[previous_notices:]:
+                self.emit_progress(notice)
+            notices = list(dict.fromkeys(notices))
+            self.notify(
+                SeatUpdate(
+                    phase,
+                    seat.id,
+                    "running" if attempt == 1 else "retrying",
+                    attempt,
+                    " ".join(([last_error] if attempt > 1 else []) + notices),
+                )
+            )
             provider_attempt_id = f"magoo:{uuid4().hex}"
             started = self.log.emit(
                 EventType.TURN_STARTED,
@@ -312,6 +315,8 @@ class TurnRunner:
                 phase=phase,
                 attempt=attempt,
                 attempt_id=provider_attempt_id,
+                companies=list(actual.companies),
+                family=actual.family,
             )
             request = AskRequest(
                 backend=CliBackend(tool=tool_id, model=seat.model, effort=effort),
@@ -359,6 +364,9 @@ class TurnRunner:
             total_duration += float(result.duration_seconds)
             last_version = result.provenance.installed_version or last_version
             last_model = result.provenance.observed_model or seat.model or last_model
+            family = actual.family
+            if result.provenance.observed_model and last_model != seat.model:
+                family = routes.detect(tool_id, last_model, project=workspace.path).family
             if result.usage and result.usage.tool_steps is not None:
                 last_tool_steps = (
                     result.usage.tool_steps
@@ -434,7 +442,23 @@ class TurnRunner:
                         duration_s=total_duration,
                         tool_steps=last_tool_steps,
                     )
-                if result.status is AskStatus.INVALID_OUTPUT:
+                if (
+                    tool_id is AIToolID.ANTIGRAVITY_CLI
+                    and result.failure_reason is api.FailureReason.ACTION_DENIED
+                ):
+                    paths = ", ".join(str(path) for path in request.readable_dirs)
+                    if phase == "baseline" and (workspace.path / "target.diff").is_file():
+                        paths = str(workspace.path)
+                    sent = (
+                        prompt + "\n\nAn action was denied. Use only the native file reader. "
+                        "Do not run commands. "
+                        + (
+                            f"Read absolute paths under {paths}."
+                            if paths
+                            else "Use the supplied diff."
+                        )
+                    )
+                elif result.status is AskStatus.INVALID_OUTPUT:
                     invalid_text = _extract_text(result)
                     last_rejected = self._keep_rejected(
                         turn_id=turn_id,
@@ -553,7 +577,7 @@ class TurnRunner:
                 version=last_version,
                 model=last_model,
                 effort=seat.effort,
-                family=seat.family,
+                family=family,
                 tool_steps=last_tool_steps,
                 duration_seconds=total_duration,
                 isolated=outside_reads_blocked,
@@ -566,11 +590,12 @@ class TurnRunner:
                 )
             steps_note = f", {last_tool_steps} tool steps" if last_tool_steps is not None else ""
             self.emit_progress(f"[{phase}] {seat.id} done ({total_duration:.1f}s{steps_note})")
-            self.notify(SeatUpdate(phase, seat.id, "passed", attempt))
+            self.notify(SeatUpdate(phase, seat.id, "passed", attempt, " ".join(notices)))
             return TurnOutcome(
                 turn_id=turn_id,
                 parsed=parsed,
                 raw_text=canonical_text,
+                family=family,
                 error=None,
                 tool=seat.tool,
                 model=last_model,

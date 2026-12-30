@@ -79,9 +79,13 @@ window.askMagoo = (() => {
     return svg;
   }
 
+  let preferredEffort = "";
+  effort.onchange = () => { preferredEffort = effort.value; };
   function efforts() {
-    const levels = effortsFor(tool.value, model.value);
+    const selected = preferredEffort;
+    const levels = effortsFor(tool.value, model.value.trim());
     effort.replaceChildren(new Option("Default", ""), ...levels.map(v => new Option(v, v)));
+    if (levels.includes(selected)) effort.value = selected;
     effort.disabled = !levels.length;
   }
 
@@ -94,8 +98,10 @@ window.askMagoo = (() => {
       indicator.replaceChildren(toolIcon(selected.id));
     }
     const choices = selected?.models || [];
-    model.replaceChildren(new Option("Default", ""), ...choices.map(m => new Option(m.id, m.id)));
-    model.disabled = !choices.length;
+    model.value = "";
+    preferredEffort = "";
+    $("ask-models").replaceChildren(...choices.map(m => new Option(m.id, m.id)));
+    model.disabled = !selected?.takes_model;
     efforts();
   }
 
@@ -220,7 +226,7 @@ window.askMagoo = (() => {
     const text = question.value.trim() || (light && !scope ? "Review this diff and prioritize the findings." : "");
     if (!text) { question.focus(); return; }
     const turn = {
-      tool: tool.value, model: model.value, effort: effort.value,
+      tool: tool.value, model: model.value.trim(), effort: effort.value,
       mode: light ? mode.value : "runs", runs: light ? [] : runs,
       target: light && mode.value === "pr" ? pr.value.trim() : "",
       github: !$("ask-github-option").hidden && $("ask-github").checked,
@@ -241,7 +247,7 @@ window.askMagoo = (() => {
       // Only the server's sanitized review Markdown renderer supplies HTML.
       body.innerHTML = reply.html;
       for (const source of reply.sources) body.append(part("p", "ask-source", "GitHub · " + source));
-      message((toolById(turn.tool)?.name || turn.tool) + " · " + reply.model, body, "", turn.tool);
+      message((toolById(turn.tool)?.name || turn.tool) + " · " + reply.model + " · " + reply.route, body, "", turn.tool);
     } catch (err) {
       item.remove();
       question.value = text;
@@ -262,7 +268,7 @@ window.askMagoo = (() => {
   $("ask-light").onclick = () => { light = true; refresh(); };
   select.onchange = () => { if (select.value) runs.push(Number(select.value)); refresh(); };
   tool.onchange = models;
-  model.onchange = efforts;
+  model.oninput = efforts;
   mode.onchange = refresh;
   $("ask-github").onchange = refresh;
   $("ask-form").onsubmit = send;

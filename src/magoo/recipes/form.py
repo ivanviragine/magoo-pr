@@ -11,17 +11,6 @@ from magoo.method.lenses import LENS_DEFINITIONS, LENSES
 from magoo.recipes.loader import RecipeError, parse_recipe
 from magoo.recipes.models import Recipe, Seat
 
-COMPANIES: tuple[tuple[str, str], ...] = (
-    ("anthropic", "Anthropic"),
-    ("openai", "OpenAI"),
-    ("google", "Google"),
-    ("amazon", "Amazon"),
-    ("microsoft", "Microsoft"),
-    ("github", "GitHub"),
-    ("cursor", "Cursor"),
-    ("xai", "xAI"),
-)
-
 LENS_LABELS: dict[str, str] = {
     "correctness": "Correctness",
     "error-handling": "Error handling",
@@ -45,11 +34,6 @@ def lens_choices() -> list[dict[str, str]]:
         }
         for slug in LENSES
     ]
-
-
-def company_choices() -> list[dict[str, str]]:
-    """Provider companies the recipe form can allow."""
-    return [{"id": slug, "label": label} for slug, label in COMPANIES]
 
 
 class _FormModel(BaseModel):
@@ -88,7 +72,6 @@ class ReportingForm(_FormModel):
 
 class RecipeForm(_FormModel):
     description: str = ""
-    providers: list[str] | None = None
     baseline: SeatForm | None = None
     reviewers: list[ReviewerForm] = Field(min_length=1)
     challenger: ChallengerForm = Field(default_factory=ChallengerForm)
@@ -116,7 +99,6 @@ def recipe_form(recipe: Recipe) -> dict[str, Any]:
     """JSON the recipe form fills in from a validated recipe."""
     return {
         "description": recipe.description,
-        "providers": None if recipe.providers is None else list(recipe.providers),
         "baseline": None if recipe.baseline is None else _seat_form(recipe.baseline),
         "reviewers": [_reviewer_form(reviewer) for reviewer in recipe.reviewers],
         "challenger": {**_seat_form(recipe.challenger), "rigor": recipe.challenger.rigor},
@@ -177,11 +159,6 @@ def _reviewer_form(seat: Any) -> dict[str, Any]:
 
 def _document(form: RecipeForm, *, name: str) -> dict[str, Any]:
     document: dict[str, Any] = {"name": name, "description": form.description.strip()}
-    if form.providers is not None:
-        providers = [item.strip().lower() for item in form.providers if item.strip()]
-        if not providers:
-            raise RecipeError("Choose at least one company, or allow any company.")
-        document["providers"] = providers
     document["baseline"] = None if form.baseline is None else _seat_document(form.baseline)
     document["reviewers"] = [_reviewer_document(reviewer) for reviewer in form.reviewers]
     challenger = _seat_document(form.challenger)

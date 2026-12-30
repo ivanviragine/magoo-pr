@@ -30,10 +30,17 @@ def model_supports_effort(tool: str | None, model: str | None) -> bool:
 
 @lru_cache(maxsize=512)
 def model_efforts(tool: str, model: str) -> tuple[str, ...]:
-    """Return the effort levels accepted by the adapter's static model validation."""
+    """Prefer known model capabilities and let the tool check unlisted aliases."""
     from crossby import api
+    from crossby.ai_tools import AbstractAITool
+    from crossby.data import get_models_for_tool
 
-    return tuple(e.value for e in api.model_efforts(api.AIToolID(tool), model))
+    tool_id = api.AIToolID(tool)
+    levels = api.model_efforts(tool_id, model)
+    if levels or model in get_models_for_tool(tool):
+        return tuple(e.value for e in levels)
+    caps = AbstractAITool.for_metadata(tool_id).capabilities()
+    return tuple(e.value for e in caps.supported_efforts) if caps.supports_effort else ()
 
 
 def tools() -> list[dict[str, Any]]:

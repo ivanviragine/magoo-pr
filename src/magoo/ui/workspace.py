@@ -17,7 +17,7 @@ from typing import Any
 from crossby import api
 
 from magoo import ask, project_lenses, store
-from magoo.engine import catalog, pipeline, routes
+from magoo.engine import catalog, pipeline
 from magoo.engine.plan import Plan, PlanInputs, build_plan, render_plan
 from magoo.engine.receipts import RunReceipts
 from magoo.engine.runner import SeatUpdate
@@ -145,7 +145,7 @@ def _plan_brief(plan: Plan) -> dict[str, Any]:
         }
         for seat in plan_seats(plan)
     ]
-    companies = ", ".join(routes.display(company) for company in plan.companies) or "none"
+    companies = ", ".join(plan.company_labels) or "unknown"
     access = [f"Companies on route: {companies}"]
     isolation = "required" if plan.require_baseline_isolation else "best effort"
     access.append(f"Baseline isolation: {isolation}")
@@ -344,7 +344,7 @@ class Workspace:
             "status": "refused" if plan.refusals else "ready",
             "label": plan.target.label,
             "refusals": plan.refusals,
-            "plan": render_plan(plan),
+            "plan": "\n".join(filter(None, (config.provider_notice, render_plan(plan)))),
         }
 
     def _draft_path(self, filename: str) -> Path:
@@ -752,6 +752,8 @@ class Workspace:
                 prior=None if prior is None else str(prior),
             )
             brief = _plan_brief(plan)
+            if config.provider_notice:
+                brief["access"].append(config.provider_notice)
             if not plan.refusals:
                 brief["estimate"] = estimate(self.root, plan)
             with self.lock:

@@ -373,11 +373,6 @@
                   </select>
                 </label>
               </div>
-              <div class="recipe-choice">
-                <label class="check"><input id="provider-any" type="radio" name="provider-mode" value="any" checked> Any company</label>
-                <label class="check"><input id="provider-only" type="radio" name="provider-mode" value="only"> Only these companies</label>
-              </div>
-              <div id="provider-list" class="lens-grid" hidden></div>
               <label>Review comments to post, at most
                 <input id="recipe-comments" type="number" min="1" step="1" value="10">
               </label>
@@ -500,7 +495,10 @@
       <fieldset id="ask-settings">
         <div id="ask-options">
           <label>AI tool<select id="ask-tool"></select></label>
-          <label>Model<select id="ask-model"></select></label>
+          <label>Model
+            <input id="ask-model" list="ask-models" placeholder="Default">
+            <datalist id="ask-models"></datalist>
+          </label>
           <label>Effort<select id="ask-effort"></select></label>
         </div>
         <div class="ask-modes">

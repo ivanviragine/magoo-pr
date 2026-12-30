@@ -213,7 +213,7 @@ def test_setup_assigns_one_backend_to_a_recipe_with_multiple_tools(
     assert result.exit_code == 0, result.output
     saved = starter_defaults.read(magoo_home)
     assert {choice["tool"] for choice in saved["quick"]["seats"].values()} == {"cursor"}
-    assert saved["deep"]["providers"] == ["openai"]
+    assert "providers" not in saved["deep"]
     all_deep_seats = saved["deep"]["seats"].values()
     assert {(choice["tool"], choice["model"], choice["effort"]) for choice in all_deep_seats} == {
         ("codex", "gpt-6.2-sol", "xhigh")
@@ -281,9 +281,9 @@ def test_reconfigure_edits_one_seat_and_preserves_existing_project_policy(
     target = local.resolve(repo)
     configuration = loader.resolve_run_config(repo_root=repo, recipe_ref="paranoid")
     built, _ = plan.build_plan(repo_root=repo, target=target, config=configuration)
-    assert configuration.recipe.providers == ()
+    assert configuration.recipe.providers is None
     assert built.final_challenge_seat().model == "composer-2.5-fast"
-    assert any("does not allow" in refusal for refusal in built.refusals)
+    assert not built.refusals
 
     explicit = repo / "paranoid.yml"
     explicit.write_text("challenger: {tool: claude, effort: high}\n", encoding="utf-8")
@@ -291,7 +291,7 @@ def test_reconfigure_edits_one_seat_and_preserves_existing_project_policy(
     assert custom.recipe.challenger.tool == "claude"
 
 
-def test_per_seat_override_keeps_other_saved_routes_and_configured_limits(
+def test_per_seat_override_keeps_other_saved_routes_and_ignores_limits(
     repo_with_branch: Path,
     magoo_home: Path,
     tmp_path: Path,
@@ -332,8 +332,8 @@ def test_per_seat_override_keeps_other_saved_routes_and_configured_limits(
         return built
 
     available = preview()
-    assert available.providers == ["cursor"]
-    assert available.provider_overrides == {"baseline": ["cursor", "openai"]}
+    assert available.providers is None
+    assert available.provider_overrides == {}
     assert available.seat("baseline").companies == ["openai"]
     assert available.seat("reviewer").companies == ["cursor"]
     assert not available.refusals
@@ -344,10 +344,8 @@ def test_per_seat_override_keeps_other_saved_routes_and_configured_limits(
     git("commit", "-qm", "Limit providers", cwd=repo_with_branch)
     target = branch.resolve(repo_with_branch, "feature")
     restricted = preview()
-    assert restricted.provider_overrides == {"baseline": ["cursor"]}
-    assert restricted.refusals == [
-        "baseline: would send code to OpenAI, which configured `providers` (cursor) does not allow."
-    ]
+    assert restricted.provider_overrides == {}
+    assert not restricted.refusals
 
 
 def test_preflight_explains_when_a_saved_tool_disappears(
@@ -431,11 +429,6 @@ def test_agent_can_preview_edit_and_save_defaults_without_an_interactive_termina
     edited.write_text(json.dumps(data["defaults"]), encoding="utf-8")
     args = ["setup", "--defaults-file", str(edited)]
 
-    blocked = runner.invoke(app, args)
-    assert blocked.exit_code == 1
-    assert "Provider routes differ" in blocked.output
-    assert not starter_defaults.path(magoo_home).exists()
-
     verified = runner.invoke(app, [*args, "--preview"])
     assert verified.exit_code == 0, verified.output
     data = json.loads(verified.stdout)
@@ -443,10 +436,9 @@ def test_agent_can_preview_edit_and_save_defaults_without_an_interactive_termina
     assert data["defaults"]["quick"]["providers"] == ["cursor"]
     assert not starter_defaults.path(magoo_home).exists()
 
-    edited.write_text(json.dumps(data["defaults"]), encoding="utf-8")
     applied = runner.invoke(app, args)
     assert applied.exit_code == 0, applied.output
     effective = loader.resolve_run_config(repo_root=repo, recipe_ref="quick").recipe
     assert effective.baseline is not None and effective.baseline.model == "composer-2.5-fast"
-    assert effective.providers == ("cursor",)
+    assert effective.providers is None
     assert any(request.backend.model == "composer-2.5-fast" for request in cursor_only)

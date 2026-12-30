@@ -33,13 +33,11 @@ def default_model_effort(tool: str, model: str, effort: str | None) -> str | Non
     if not effort:
         return None
 
-    from crossby.api import AIToolID
-
-    from magoo.engine.catalog import model_efforts
+    from crossby.api import AIToolID, model_efforts
 
     try:
         tool_id = AIToolID(tool)
     except ValueError:
         # Preflight reports unknown tools with the seat ID.
         return effort
-    return effort if effort in model_efforts(tool_id.value, model) else None
+    return effort if effort in model_efforts(tool_id, model) else None

@@ -79,10 +79,6 @@ class _Setup:
         self.scratch = scratch
         self.user = user
         self.tools = {tool["id"]: tool for tool in tools}
-        limit = user.get("providers")
-        self.allowed = (
-            {str(company).strip().lower() for company in limit} if limit is not None else None
-        )
         self.checked: dict[tuple[BackendChoice, bool], tuple[routes.Route | None, str]] = {}
 
     def check(self, choice: BackendChoice, baseline: bool) -> tuple[routes.Route | None, str]:
@@ -97,9 +93,7 @@ class _Setup:
         if not self.tools[choice.tool.value]["takes_model"] or not choice.model:
             return None, f"Choose a tool and an explicit model for {choice.tool.value}."
         try:
-            route = routes.route(choice.tool, choice.model, project=None)
-            if self.allowed is not None and set(route.companies) - self.allowed:
-                return None, "The provider route is outside your personal allowlist."
+            route = routes.detect(choice.tool, choice.model, project=None)
             report = api.preflight(
                 api.AskRequest(
                     backend=api.CliBackend(
@@ -111,7 +105,7 @@ class _Setup:
                     timeout_seconds=30,
                 )
             )
-        except (api.AskError, routes.RouteError, ValueError) as exc:
+        except (api.AskError, ValueError) as exc:
             return None, str(exc)
         if report.unmet:
             names = ", ".join(item.channel.value for item in report.unmet)
@@ -156,7 +150,8 @@ class _Setup:
                     or route.family not in families
                 ):
                     fallback = candidate
-                    families.add(route.family)
+                    if route.family:
+                        families.add(route.family)
                     break
                 if fallback is None:
                     fallback = candidate
@@ -172,15 +167,15 @@ class _Setup:
         model_ids = info["model_ids"]
         candidates: list[str] = []
         user_model = self.user.get("model") if self.user.get("tool") == tool else None
-        if isinstance(user_model, str) and (not info["discovered"] or user_model in model_ids):
+        if isinstance(user_model, str) and user_model:
             candidates.append(user_model)
-        if preferred_model and preferred_model in model_ids:
+        if preferred_model and (original.tool == tool or preferred_model in model_ids):
             candidates.append(preferred_model)
         default = model_defaults.default_model(name, tool)
         if default and (not info["discovered"] or default in model_ids):
             candidates.append(default)
         known = [model for model in model_ids if routes.family_of(model)]
-        candidates.extend(known[:3])
+        candidates.extend(known or model_ids)
         for model in dict.fromkeys(candidates):
             allowed_efforts: list[EffortLevel | None] = []
             desired = original.effort or self.user.get("effort")
@@ -215,6 +210,8 @@ class _Setup:
             ids = info["model_ids"]
             existing_id = current.model if current and current.tool == tool else None
             suggested = existing_id or model_defaults.default_model(name, tool.value)
+            if existing_id and existing_id not in ids:
+                ids = [existing_id, *ids]
             model_options = [*ids, "Enter a model ID"]
             index = prompts.select(
                 f"Model for {label}",
@@ -275,7 +272,7 @@ class _Setup:
                 if route is None:
                     errors[f"{name}/{seat}"] = error
                     continue
-                companies.update(route.companies)
+                companies.update(route.companies or ("unknown",))
             proposed[name] = RecipeProposal(seats=resolved, providers=tuple(sorted(companies)))
         return proposed, errors
 
@@ -342,14 +339,7 @@ def configure(
             if errors:
                 _render_proposal(proposals, errors)
                 raise ValueError("Resolve the incompatible seats before saving review defaults.")
-            if any(
-                set(plan.providers) != set(supplied[name].providers)
-                for name, plan in proposals.items()
-            ):
-                raise ValueError(
-                    "Provider routes differ from the defaults file. Run setup --preview with "
-                    "the file and review the updated providers before saving."
-                )
+            _render_proposal(proposals, errors)
             return _save(home, proposals)
 
         recommended = {name: setup.recommend(name, recipe) for name, recipe in recipes.items()}

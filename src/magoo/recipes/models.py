@@ -191,7 +191,7 @@ class ReportingPolicy(_Frozen):
 
 
 class Recipe(_Frozen):
-    """A reusable review recipe: seats, lenses, providers, timeout, and reporting policy."""
+    """A reusable review recipe: seats, lenses, timeout, and reporting policy."""
 
     name: str = "custom"
     description: str = ""
@@ -204,17 +204,10 @@ class Recipe(_Frozen):
     synthesizer: Seat | None = None
     final_challenge: Seat | None = None
     combine_challenge_and_classify: bool = False
-    providers: tuple[str, ...] | None = None
+    providers: tuple[str, ...] | None = Field(default=None, exclude=True)
     require_baseline_isolation: bool = False
     turn_timeout: float = DEFAULT_TURN_TIMEOUT
     reporting: ReportingPolicy = Field(default_factory=ReportingPolicy)
-
-    @field_validator("providers", mode="before")
-    @classmethod
-    def _lowercase_providers(cls, value: Any) -> Any:
-        if isinstance(value, list | tuple):
-            return tuple(str(item).strip().lower() for item in value)
-        return value
 
     @field_validator("turn_timeout", mode="before")
     @classmethod
@@ -288,7 +281,6 @@ class ResolutionAudit(BaseModel):
     recipe_source: str = "built-in starter"
     settings: dict[str, str] = Field(default_factory=dict)
     model_sources: dict[str, str] = Field(default_factory=dict)
-    provider_overrides: dict[str, tuple[str, ...] | None] = Field(default_factory=dict)
     context_sources: list[str] = Field(default_factory=list)
 
 
@@ -298,6 +290,7 @@ class ResolvedRunConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     recipe: Recipe
+    provider_notice: str = Field(default="", exclude=True)
     library: tuple[CustomLens, ...] = ()
     recipe_name: str = DEFAULT_RECIPE
     recipe_source: str = "built-in starter"
@@ -358,8 +351,6 @@ class ResolvedRunConfig(BaseModel):
             rows.append(("scoped lenses", ", ".join(self.scoped_lenses)))
         if self.weight:
             rows.append(("weighted", ", ".join(self.weight)))
-        if self.recipe.providers is not None:
-            rows.append(("providers", ", ".join(self.recipe.providers)))
         if self.require_baseline_isolation:
             rows.append(("baseline isolation", "required"))
         return rows

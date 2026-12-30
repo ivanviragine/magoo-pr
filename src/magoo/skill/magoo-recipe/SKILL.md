@@ -5,15 +5,15 @@ description: >
   Design, write, customize, or debug Magoo code-review YAML recipes. Use when the user
   wants to configure built-in recipe defaults, create a custom Magoo recipe, or
   assign tools, models, and effort to the review seats. Use it also to
-  restrict provider companies, attach per-seat instructions/skills/MCP servers, or
+  check provider routes, attach per-seat instructions/skills/MCP servers, or
   troubleshoot recipe validation and preflight refusals.
 ---
 
 # Magoo Recipe Builder Skill
 
 Help the user author clean, valid YAML recipes for `magoo` — matching their installed
-CROSSBY CLIs, desired depth/speed trade-off, multi-model diversity, and provider
-privacy boundaries.
+CROSSBY CLIs, desired depth/speed trade-off, multi-model diversity, and preferred
+providers.
 
 ## Configure the built-in recipes
 
@@ -33,7 +33,7 @@ recipe** to pick one tool, model, and effort for its seats, or edit them individ
    apply one choice to a whole recipe, set those values for each seat. Run
    `magoo setup --preview --defaults-file <file>` to check the edited assignments
    and recompute their provider routes. Fix reported `errors` and copy the returned
-   `defaults` object back to the file so it includes the verified providers.
+   `defaults` object back to the file to save the resolved seats.
 3. Show the user the proposed changes and which providers would receive code.
    Once they accept, save with `magoo setup --defaults-file <file>`. These settings
    are personal and apply to the built-in recipes. For a specific review, still run
@@ -48,17 +48,16 @@ recipe** to pick one tool, model, and effort for its seats, or edit them individ
    magoo recipe list --json
    ```
    - Only pick tools with `"installed": true` (unless the user is authoring a recipe for CI or teammates).
-   - Use exact model IDs from `magoo tools --json` (and note `supports_response_schema` and `efforts`).
+   - Keep the user’s model ID or alias. Use `magoo tools --json` for suggestions and effort levels.
    - For `cursor`, `grok`, `copilot`, and `opencode`, set an explicit `model`.
-     Pick Grok Build models from `magoo tools` and include `xai` in the
-     provider allowlist for those seats.
+     See `magoo tools` for available Grok Build models.
 
 2. **Clarify the user's goal (keep it concise).**
    Ask only what isn't already stated:
    - **Location:** project recipe (`.magoo/recipes/<name>.yml`, shared via Git base branch) or personal (`~/.magoo/recipes/<name>.yml`, private, can use MCP servers).
    - **Depth:** pick tools and effort for the blind baseline, reviewers, and challenger. Every recipe runs the full review sequence.
    - **Multi-tool seat assignment:** tool/model/effort for baseline, each reviewer lens group, draft challenger (`rigor: standard | strict`), synthesizer, and final challenger.
-   - **Provider allowlist:** whether to pin `providers: [openai, anthropic, google, ...]` to fail closed if code would route elsewhere.
+
    - **Reporting thresholds:** `min_priority` (`P0`–`P3`), `confidence` (`0–100`), `max_findings`, `verbosity`.
 
 3. **Write valid YAML following the exact Magoo recipe schema.**
@@ -66,7 +65,7 @@ recipe** to pick one tool, model, and effort for its seats, or edit them individ
    ```yaml
    name: my-team-security
    description: Blind Codex baseline + parallel Claude/Codex lenses + strict challenge
-   providers: [openai, anthropic]          # optional allowlist; omit to allow any
+
    baseline:                               # independent blind pass
      tool: codex
      model: gpt-6.2-sol
@@ -137,7 +136,7 @@ recipe** to pick one tool, model, and effort for its seats, or edit them individ
    - Project recipes under `.magoo/recipes/<name>.yml` are read from the target's **pinned trusted Git commit**. Until committed to the base branch, reference them by explicit path (`-r .magoo/recipes/<name>.yml`) or put personal recipes in `~/.magoo/recipes/<name>.yml`.
    - For a one-off run, use `--seat LENSES:TOOL[:MODEL[:EFFORT]]`, the
      `--baseline-*`, `--challenge-*`, `--synthesizer-*`, and `--final-challenge-*`
-     model settings, or `--providers`. Set per-seat resources with
+     model settings. Set per-seat resources with
      `--seat-options 'SEAT=JSON'`.
 
 4. **Validate and preflight before finishing.**
@@ -146,7 +145,7 @@ recipe** to pick one tool, model, and effort for its seats, or edit them individ
       ```bash
       magoo explain -r <name-or-path>
       ```
-   2. Run read-only preflight (starts no model, verifies tools, restrictions, and `providers`):
+   2. Run read-only preflight (starts no model, verifies tools, restrictions, and destinations):
       ```bash
       magoo check local -r <name-or-path>
       ```

@@ -242,12 +242,14 @@ def test_cursor_composer_plan_uses_cursor_and_model_default_effort(
         env={},
         home=tmp_path,
     )
-    assert any("would send code to Cursor" in reason for reason in refused.refusals)
+    assert not refused.refusals
+    assert refused.companies == ["cursor"]
 
 
 @pytest.mark.parametrize(
     ("tool", "model", "expected_effort"),
     [
+        ("cursor", "private/unknown", None),
         ("cursor", "auto", None),
         ("cursor", "gemini-3.1-pro", None),
         ("cursor", "gpt-5.3-codex", "medium"),
@@ -280,11 +282,10 @@ def test_quick_plan_resolves_inherited_effort(
         home=tmp_path,
     )
     assert all(seat.effort == expected_effort for seat in plan.seats)
+    assert not plan.refusals
     if model == "auto":
-        assert len(plan.refusals) == len(plan.seats)
-        assert all("route cannot be determined" in reason for reason in plan.refusals)
-    else:
-        assert not plan.refusals
+        assert all(seat.family is None and not seat.companies for seat in plan.seats)
+        assert "Companies on route: unknown" in plan_mod.render_plan(plan)
 
 
 @pytest.mark.parametrize(
@@ -319,6 +320,60 @@ def test_plan_explains_unsupported_explicit_effort(
     assert all(model in reason and "Omit the effort override" in reason for reason in plan.refusals)
     if available_levels:
         assert all(available_levels in reason for reason in plan.refusals)
+
+
+@pytest.mark.parametrize(("tool", "model"), [("claude", "opus"), ("opencode", "company/alias")])
+def test_unlisted_alias_reaches_preflight_and_launch(
+    repo_with_branch: Path, tmp_path: Path, tool: str, model: str
+) -> None:
+    from threading import Event
+
+    from tests.test_pipeline_and_receipts import _ok_result, _reviewer_payload
+
+    from magoo.engine.runner import TurnRunner
+    from magoo.method.lenses import LENSES
+    from magoo.method.schemas import ReviewerOutput
+
+    target = branch_target.resolve(repo_with_branch, "feature")
+    config = resolve_run_config(
+        repo_root=repo_with_branch,
+        trusted_source=target.trusted_source,
+        recipe_ref="quick",
+        overrides={"tool": tool, "model": model, "effort": "high"},
+    )
+
+    def check(request: api.AskRequest) -> PreflightReport:
+        assert request.backend.model == model
+        assert request.backend.effort == api.EffortLevel.HIGH
+        return fake_preflight(request)
+
+    plan, _ = plan_mod.build_plan(
+        repo_root=repo_with_branch,
+        target=target,
+        config=config,
+        preflight=check,
+        env={},
+        home=tmp_path,
+    )
+    assert not plan.refusals
+    if tool == "opencode":
+        assert not plan.companies and all(s.family is None for s in plan.seats)
+
+    def ask(request: api.AskRequest, **_kwargs: object) -> api.AskResult:
+        check(request)
+        return _ok_result(request, _reviewer_payload(list(LENSES)))
+
+    runner = TurnRunner(
+        log=store.EventLog(tmp_path / "events", "1"), ask_fn=ask, cancel=Event(), turn_timeout=30
+    )
+    result = runner.run_turn(
+        seat=plan.seat("reviewer"),
+        phase="reviewer",
+        prompt="Review",
+        workspace=api.ProjectWorkspace(path=tmp_path),
+        model_cls=ReviewerOutput,
+    )
+    assert result.parsed is not None
 
 
 def test_cursor_catalog_lists_only_exact_model_efforts() -> None:
@@ -365,18 +420,17 @@ def test_quick_plan_and_explain_show_pinned_models(
     incompatible = runner.invoke(
         app, ["check", "branch", "feature", *root, "--model", "claude-sonnet-5.6", "--json"]
     )
-    assert incompatible.exit_code == 2, incompatible.output
-    assert any(
-        "Codex serves OpenAI models" in refusal
-        for refusal in json.loads(incompatible.stdout)["refusals"]
-    )
+    assert incompatible.exit_code == 0, incompatible.output
+    for seat in json.loads(incompatible.stdout)["seats"]:
+        assert seat["model"] == "claude-sonnet-5.6"
+        assert not seat["companies"] and "unknown" in seat["route_notice"]
 
     missing = runner.invoke(app, ["explain", *root[:-1], "opencode"])
     assert missing.exit_code != 0
     assert "Choose an explicit model for this seat or another tool" in missing.output
 
 
-def test_build_plan_computes_deterministic_id_and_enforces_providers(
+def test_build_plan_computes_deterministic_id_and_ignores_legacy_providers(
     repo_with_branch: Path, tmp_path: Path
 ) -> None:
     target = branch_target.resolve(repo_with_branch, "feature")
@@ -411,7 +465,7 @@ def test_build_plan_computes_deterministic_id_and_enforces_providers(
     assert final_seat.model == p1.seat("challenger").model
     assert set(p1.companies) == {"anthropic", "google", "openai"}
 
-    # Restrict providers to anthropic only → codex and antigravity seats refused.
+    # Old company lists do not change the selected seats.
     restricted_cfg = cfg.model_copy(
         update={"recipe": cfg.recipe.model_copy(update={"providers": ("anthropic",)})}
     )
@@ -423,7 +477,14 @@ def test_build_plan_computes_deterministic_id_and_enforces_providers(
         env={},
         home=tmp_path,
     )
-    assert any("does not allow" in r for r in p3.refusals)
+    assert not p3.refusals
+    assert p3.provider_overrides == {}
+    assert p3.companies == p1.companies
+
+    legacy = {**p1.dump(), "providers": ["google"], "provider_overrides": {"baseline": []}}
+    restored = plan_mod.Plan.model_validate(legacy)
+    assert restored.dump() == legacy
+    assert plan_mod._hash_plan(restored) != p1.plan_id
 
 
 def test_plan_binds_prompt_inputs_and_mcp_without_persisting_credentials(
@@ -713,6 +774,9 @@ def test_cli_check_run_command_preserves_all_flags_and_matches_plan_id(
     final = next(seat for seat in data["seats"] if seat["id"] == "final-challenge")
     assert (final["tool"], final["model"], final["effort"]) == ("codex", "gpt-6.2-sol", "high")
     assert final["companies"] == ["openai"]
+    assert data["provider_overrides"] == {}
+    assert res.stderr.count("Legacy providers setting ignored") == 1
+    assert "--providers" not in data["run_command"]
     run_cmd = data["run_command"]
     tokens = shlex.split(run_cmd)
     assert tokens[0] == "magoo"

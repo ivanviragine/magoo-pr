@@ -2,31 +2,51 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import Literal
 
-if TYPE_CHECKING:
-    from crossby.api import CapacityPreview
+from crossby import api
+from crossby.api import CapacityPreview
 
 CAPACITY_MODEL_SOURCE = "capacity preview"
 
 
-def eligible_capacity(preview: CapacityPreview) -> bool:
-    """Require fresh known headroom in every window and rule out known overruns."""
+def read_capacity(target: api.CapacityTarget, *, estimate: bool = True) -> CapacityPreview:
+    """Quota is a ranking hint. A failed probe must not cancel a valid call."""
+    try:
+        readings = (
+            api.preview_capacity((target,))
+            if estimate
+            else api.preview_capacity((target,), estimate_runs=False)
+        )
+        if readings:
+            return readings[0]
+    except Exception as exc:
+        return CapacityPreview(
+            target=target, status="unknown", reason=f"No quota reading ({type(exc).__name__})."
+        )
+    return CapacityPreview(target=target, status="unknown", reason="No quota reading.")
+
+
+def capacity_status(preview: CapacityPreview) -> Literal["usable", "unknown", "insufficient"]:
+    """Prefer verified headroom and try an unmeasured account before a known overrun."""
     if preview.status != "available" or not preview.windows:
-        return False
+        return "unknown"
+    status: Literal["usable", "unknown"] = "usable"
     for window in preview.windows:
         if window.fit == "exceeds":
-            return False
+            return "insufficient"
         if window.reading.unlimited:
             continue
-        available = (
+        remaining = (
             window.remaining_percent
             if window.remaining_percent is not None
             else window.remaining_requests
         )
-        if available is None or available <= 0:
-            return False
-    return True
+        if remaining is None:
+            status = "unknown"
+        elif remaining <= 0:
+            return "insufficient"
+    return status
 
 
 def capacity_rank(preview: CapacityPreview) -> tuple[bool, float]:

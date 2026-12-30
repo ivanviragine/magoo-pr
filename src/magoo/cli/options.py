@@ -150,13 +150,7 @@ ReviewerSeatOpt = Annotated[
 ]
 ProvidersOpt = Annotated[
     list[str] | None,
-    typer.Option(
-        "--providers",
-        help=(
-            "Restrict allowed provider companies (comma-separated or repeatable), "
-            "e.g. openai,anthropic (or `any`)."
-        ),
-    ),
+    typer.Option("--providers", hidden=True),
 ]
 RequireBaselineIsolation = Annotated[
     bool | None,
@@ -392,6 +386,8 @@ def replay_review_options(overrides: dict[str, Any]) -> list[str]:
     switches: list[str] = []
     repeated: list[str] = []
     for name in _REVIEW_OPTIONS:
+        if name == "providers":
+            continue
         value = overrides.get(name)
         flag = "--repo" if name == "extra_repos" else f"--{name.replace('_', '-')}"
         if isinstance(value, bool):

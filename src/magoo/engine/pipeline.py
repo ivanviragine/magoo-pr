@@ -346,6 +346,7 @@ def execute_run(
 
         baseline_output: BaselineOutput | None = None
         baseline_turn_id = ""
+        observed_families: dict[str, str | None] = {}
         reviewer_outputs: dict[str, ReviewerOutput] = {}
         reviewer_turns: dict[str, str] = {}
         stage1_failures: list[Failure] = []
@@ -455,6 +456,7 @@ def execute_run(
                 assert b_turn is not None
                 if baseline_output is not None and b_turn.turn_id is not None:
                     baseline_turn_id = b_turn.turn_id
+                    observed_families["baseline"] = b_turn.family
                     if not (b_turn.reused and run.baseline_md.is_file()):
                         run.baseline_md.write_text(
                             art.render_baseline_md(baseline_output), encoding="utf-8"
@@ -496,6 +498,7 @@ def execute_run(
                 seat_id, parsed_rev, r_turn = future.result()
                 if parsed_rev is not None and r_turn.turn_id is not None:
                     reviewer_outputs[seat_id] = parsed_rev
+                    observed_families[seat_id] = r_turn.family
                     reviewer_turns[seat_id] = r_turn.turn_id
                     headings = {item.id: item.heading for item in plan.custom_lenses}
                     covered = sorted(
@@ -588,7 +591,7 @@ def execute_run(
                     IndexedDraft(
                         id=fid,
                         seat_id=seat.id,
-                        family=seat.family,
+                        family=observed_families[seat.id],
                         lens=resolve_lens(cand.lens, extra=lens_headings) or cand.lens,
                         title=cand.title,
                         location=cand.location,
@@ -662,7 +665,7 @@ def execute_run(
                 baseline_concerns=baseline_output.concerns if baseline_output else [],
                 baseline_enabled=baseline_seat is not None,
                 baseline_turn_id=baseline_turn_id,
-                baseline_family=baseline_seat.family if baseline_seat else None,
+                baseline_family=observed_families.get("baseline"),
                 drafts=drafts,
                 target_summary=target_summary,
                 reporting=reporting,
@@ -915,6 +918,7 @@ def _run_quick_stage2(
         baseline_turn_id="",
         baseline_family=None,
         judge_seat=challenger_seat,
+        judge_family=turn_out.family,
         judge_turn_id=turn_out.turn_id,
         challenge_ci_by_id=_verified_challenge_ci(parsed.verdicts, ci_snapshot),
     )
@@ -1392,6 +1396,7 @@ def _run_full_stages2_and_3(
         baseline_turn_id=baseline_turn_id,
         baseline_family=baseline_family,
         judge_seat=synthesizer_seat,
+        judge_family=syn_out.family,
         judge_turn_id=syn_out.turn_id,
         challenge_ci_by_id=challenge_ci_by_id,
         snapshot_evidence_ids=snapshot_evidence_ids | evidence_pending_ids,
@@ -1908,6 +1913,7 @@ def _assemble_outcome(
     baseline_turn_id: str,
     baseline_family: str | None,
     judge_seat: PlanSeat,
+    judge_family: str | None,
     judge_turn_id: str,
     challenge_ci_by_id: dict[str, list[CIEvidenceRef]] | None = None,
     snapshot_evidence_ids: set[str] | None = None,
@@ -2031,8 +2037,8 @@ def _assemble_outcome(
             turns.append(judge_ref)
         if not raised_by:
             raised_by.append(judge_seat.id)
-        if not families and judge_seat.family:
-            families.append(judge_seat.family)
+            if judge_family:
+                families.append(judge_family)
 
         ci_refs = (
             _merge_ci_evidence(*(challenge_ci_by_id.get(src_id, []) for src_id in item.source_ids))
@@ -2770,6 +2776,7 @@ def _restore_committed(run: store.RunFolder) -> tuple[dict[tuple[str, str], Turn
                 turn_id=turn,
                 parsed=None,
                 raw_text=str(event.data.get("text") or ""),
+                family=event.data.get("family"),
                 error=None,
                 tool=str(event.data.get("tool") or ""),
                 model=str(event.data.get("model") or ""),
@@ -2803,6 +2810,7 @@ def _try_reuse(
         turn_id=item.turn_id,
         parsed=parsed,
         raw_text=item.raw_text,
+        family=item.family,
         error=None,
         tool=item.tool,
         model=item.model,

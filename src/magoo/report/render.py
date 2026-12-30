@@ -30,8 +30,7 @@ def render_run_header(plan: Plan, target: ReviewTarget, config: ResolvedRunConfi
             console.kv(key, value)
     for seat in plan.seats:
         console.kv(seat.id, f"{seat.tool} / {seat.model}")
-    if plan.companies:
-        console.kv("companies", ", ".join(routes.display(c) for c in plan.companies))
+    console.kv("companies", ", ".join(plan.company_labels))
     if plan.prior is not None:
         console.kv("prior run", f"#{plan.prior}")
     if config.recipe.baseline is None:
