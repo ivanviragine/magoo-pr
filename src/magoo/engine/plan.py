@@ -107,6 +107,17 @@ class PlanTargetSummary(_Model):
     ci_status: CIStatus = "missing"
     pull_request: dict[str, Any] | None = None
 
+    def inspection_range(self, meta: dict[str, Any]) -> str | None:
+        if saved := meta.get("inspection_range"):
+            return str(saved)
+        if (
+            self.base_revision
+            and self.checkout_revision
+            and self.base_revision != self.checkout_revision
+        ):
+            return f"{self.base_revision}..{self.checkout_revision}"
+        return None
+
 
 class PlanLens(_Model):
     """A project checklist saved with the plan that used it."""

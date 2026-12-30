@@ -256,7 +256,7 @@ def execute_run(
         project=repo_root,
         diff_lines=len(diff_text.splitlines()),
         rejected_dir=run.rejected_outputs,
-        inspection_range=meta.get("inspection_range"),
+        inspection_range=plan.target.inspection_range(meta),
     )
 
     def _progress(msg: str) -> None:
@@ -452,7 +452,7 @@ def execute_run(
                     test_dirs.append(log_dir)
                 except (OSError, RuntimeError) as exc:
                     test_results = f"\n\nRecipe tests could not run. {exc}"
-                    _progress(f"{seat.id}: {test_results.strip()}")
+                _progress(f"{seat.id}: {test_results.strip()}")
             prompt_text = prompts.reviewer_prompt(
                 seat_id=seat.id,
                 lenses=seat.lenses,
@@ -2370,7 +2370,7 @@ def run_discuss(
         initial_turn_counter=max_turn,
         project=repo_root,
         rejected_dir=run.rejected_outputs,
-        inspection_range=meta.get("inspection_range"),
+        inspection_range=plan.target.inspection_range(meta),
     )
 
     with tempfile.TemporaryDirectory(prefix="magoo-dig-") as tmp_dir:
@@ -2608,7 +2608,7 @@ def apply_finding_revision(
                 initial_turn_counter=max_turn,
                 project=repo_root,
                 rejected_dir=run.rejected_outputs,
-                inspection_range=meta.get("inspection_range"),
+                inspection_range=plan.target.inspection_range(meta),
             )
             final_seat = plan.final_challenge_seat()
             target_summary = (

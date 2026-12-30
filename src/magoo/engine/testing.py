@@ -15,6 +15,15 @@ from magoo.engine.runner import StoppedError
 from magoo.sandbox.worktree import test_checkout
 
 
+def _stop_group(process: subprocess.Popen[bytes]) -> None:
+    if os.name == "posix":
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+    elif process.poll() is None:
+        process.kill()
+    process.wait()
+
+
 def run_tests(
     root: Path,
     revision: str,
@@ -27,36 +36,35 @@ def run_tests(
     """Return the outcome and readable log paths only to the requesting reviewer."""
     logs.mkdir(parents=True, exist_ok=True)
     results = ["\n\n## Recipe test results (separate checkout)"]
-    with test_checkout(root, revision, meta) as checkout:
+    with test_checkout(root, revision, meta) as checkout, contextlib.ExitStack() as helpers:
         for i, command in enumerate(commands, 1):
             if cancel.is_set():
                 raise StoppedError()
             log = logs / f"test-{i}.log"
-            with log.open("wb") as output:
-                process = subprocess.Popen(
-                    command,
-                    shell=True,
-                    cwd=checkout,
-                    stdin=subprocess.DEVNULL,
-                    stdout=output,
-                    stderr=subprocess.STDOUT,
-                    start_new_session=True,
-                )
-                deadline = monotonic() + timeout
-                try:
+            try:
+                with log.open("wb") as output:
+                    process = subprocess.Popen(
+                        command,
+                        shell=True,
+                        cwd=checkout,
+                        stdin=subprocess.DEVNULL,
+                        stdout=output,
+                        stderr=subprocess.STDOUT,
+                        start_new_session=True,
+                    )
+                    deadline = monotonic() + timeout
                     while process.poll() is None and monotonic() < deadline:
                         if cancel.wait(0.1):
+                            _stop_group(process)
                             raise StoppedError()
-                    status = (
-                        "timed out" if process.returncode is None else f"exit {process.returncode}"
-                    )
-                finally:
-                    if os.name == "posix":
-                        # Shell commands may leave background helpers using this checkout.
-                        with contextlib.suppress(ProcessLookupError):
-                            os.killpg(process.pid, signal.SIGKILL)
-                    elif process.poll() is None:
-                        process.kill()
-                    process.wait()
+                    if process.returncode is None:
+                        status = "timed out"
+                        _stop_group(process)
+                    else:
+                        status = f"exit {process.returncode}"
+                        helpers.callback(_stop_group, process)
+            except OSError as exc:
+                results.append(f"- {command} could not run. {exc}")
+                continue
             results.append(f"- {command} → {status}. Read {log}")
     return "\n".join(results)

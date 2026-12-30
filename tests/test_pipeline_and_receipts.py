@@ -563,12 +563,14 @@ def test_selected_tests_use_the_pinned_staged_tree_in_independent_copies(
     git("add", "-A", cwd=repo)
     (repo / "zz-last").write_text("UNSTAGED")
     target = local_target.resolve(repo, staged_only=True)
+    git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=repo)
     recipe = tmp_path / "selected.yml"
     recipe.write_text(
         "name: selected\nreviewers:\n"
         + "".join(
             f"  - id: {seat}\n    tests:\n      - test ! -f marker && touch marker"
-            " && git branch private-test-ref"
+            " && git branch private-test-ref && git rev-parse --verify origin/main > /dev/null"
+            ' && test -z "$(git remote)"'
             f" && echo {seat} && cat zz-last && pwd > '{tmp_path}/{seat}'\n"
             for seat in ("one", "two")
         )

@@ -147,7 +147,10 @@ def test_checkout(root: Path, revision: str, material: dict[str, Any]) -> Iterat
     """Share existing Git objects while keeping each test seat's refs and index private."""
     with tempfile.TemporaryDirectory(prefix="magoo-tests-") as parent:
         checkout = Path(parent) / "checkout"
-        run_git("clone", "--shared", "--no-checkout", str(root), str(checkout), cwd=root)
+        # Preserve local and remote-tracking refs without making the user's checkout origin.
+        run_git("clone", "--shared", "--mirror", str(root), str(checkout / ".git"), cwd=root)
+        run_git("config", "--local", "core.bare", "false", cwd=checkout)
+        run_git("config", "--local", "--remove-section", "remote.origin", cwd=checkout)
         run_git("checkout", "--detach", revision, cwd=checkout)
         materialize_meta(material, checkout)
         yield checkout
