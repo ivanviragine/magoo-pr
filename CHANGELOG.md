@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.31.0](https://github.com/ivanviragine/magoo-pr/compare/v0.30.0...v0.31.0) (2026-12-30)
+
+
+### Features
+
+* show PR statuses and recover incomplete reviews ([#130](https://github.com/ivanviragine/magoo-pr/issues/130)) ([0fd76fe](https://github.com/ivanviragine/magoo-pr/commit/0fd76febc8641cd9cb9ab7479e5abe88f8630b69))
+
 ## [0.30.0](https://github.com/ivanviragine/magoo-pr/compare/v0.29.0...v0.30.0) (2026-12-29)
 
 
