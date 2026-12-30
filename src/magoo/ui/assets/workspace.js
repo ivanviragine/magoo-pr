@@ -594,6 +594,13 @@ async function loadFindings(id) {
       `<link rel="stylesheet" href="/report.css"><link rel="stylesheet" href="/markdown.css">${html}`;
     const mount = shadow.querySelector(".report-mount");
     if (mount) {
+      for (const row of mount.querySelectorAll(".finding[data-status='open']")) {
+        row.querySelector(".row-action")?.append(makeButton("Mark resolved", async () => {
+          await api("resolve", {run: id, finding_id: row.id.replace(/^finding-/, "")});
+          invalidateReport(id);
+          if (viewedRun() === id) await loadFindings(id);
+        }));
+      }
       window.mountReport(mount, section => {
         reportTab = section;
         applyReportTab();

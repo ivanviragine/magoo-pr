@@ -348,28 +348,34 @@ def cmd_note(
     console.success(f"Recorded note on {updated.id} (run #{folder.id}).")
 
 
-def cmd_dismiss(
+def cmd_close(
+    ctx: typer.Context,
     finding_id: Annotated[str, typer.Argument(help="Finding ID, e.g. F3.")],
-    note: Annotated[str, typer.Option("--note", "-n", help="Optional dismissal reason.")] = "",
+    note: Annotated[str, typer.Option("--note", "-n", help="Optional reason.")] = "",
     run_ref: Annotated[str, typer.Option("--run", help="Run number or `last`.")] = "last",
     repo: opt.RepoOpt = Path("."),
     as_json: opt.Json = False,
 ) -> None:
-    """Dismiss an open finding, optionally recording a reason."""
+    """Record an author decision on an open finding."""
     from magoo import store
-    from magoo.findings.evidence import FindingError, dismiss_finding
+    from magoo.findings.evidence import FindingError, close_finding
 
     root = _repo_root(repo)
     try:
         folder = store.find_run(root, run_ref)
-        updated = dismiss_finding(folder, finding_id, note)
+        updated = close_finding(
+            folder, finding_id, "resolve" if ctx.info_name == "resolve" else "dismiss", note
+        )
     except (store.StoreError, FindingError) as exc:
         console.error(str(exc))
         raise typer.Exit(1) from exc
     if as_json:
         console.raw(json.dumps(updated.model_dump(mode="json"), indent=2))
         return
-    console.success(f"Dismissed {updated.id} (run #{folder.id})" + (f": {note}" if note else ""))
+    console.success(
+        f"{updated.status.capitalize()} {updated.id} (run #{folder.id})"
+        + (f": {note}" if note else "")
+    )
 
 
 def cmd_discuss(

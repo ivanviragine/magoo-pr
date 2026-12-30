@@ -384,6 +384,10 @@ def test_follow_retry_to_finding(page: Page, monkeypatch: pytest.MonkeyPatch) ->
     trace.get_by_text("Source turns").click()
     expect(trace.locator("details[data-turn]").first).to_be_visible()
     assert attempts == 2
+    page.locator("#rail-findings").evaluate("() => selectReportTab('findings')")
+    page.locator("#report-host").get_by_text("Mark resolved").first.click()
+    page.locator("#report-host #view-history").click()
+    expect(page.locator("#report-host")).to_contain_text("Resolved by author")
     # All six provider attempts (including the first, rejected answer) cost $0.05 each.
     page.set_viewport_size({"width": 1440, "height": 960})
     page.locator("#new-tab").click()

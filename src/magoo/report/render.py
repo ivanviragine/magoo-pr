@@ -183,7 +183,9 @@ def _render_finding(finding: Finding) -> None:
         f"{rich_escape(finding.title)} "
         f"[dim]{rich_escape(finding.location)} ({finding.confidence}) [{rich_escape(prov)}][/]"
     )
-    if finding.status == "resolved" and finding.resolved_evidence:
+    if finding.author_resolution:
+        console.untrusted(f"      Resolved by author: {finding.author_resolution.text}")
+    elif finding.status == "resolved" and finding.resolved_evidence:
         console.untrusted(
             f"      Resolved ({finding.resolved_evidence.kind}): {finding.resolved_evidence.text}"
         )

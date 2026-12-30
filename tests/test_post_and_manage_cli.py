@@ -240,6 +240,20 @@ def test_held_findings_remain_selectable_and_blockers_count(
     assert resumed.exit_code == 0 and json.loads(resumed.stdout)["held_blockers"] == 0
 
 
+def test_resolve_persists_author_decision(
+    repo_with_branch: Path, magoo_home: Path, tmp_path: Path
+) -> None:
+    run = _seed_pr_run(repo_with_branch, tmp_path)
+    result = CliRunner().invoke(
+        app, ["resolve", "F1", "-C", str(repo_with_branch), "--note", "Fixed elsewhere"]
+    )
+    assert result.exit_code == 0, result.output
+    outcome = load_outcome(run)
+    for finding in [outcome.get("F1"), *[f for f in outcome.raw_findings if f.id == "F1"]]:
+        assert finding.status == "resolved" and finding.resolved_evidence is None
+        assert finding.author_resolution and finding.author_resolution.text == "Fixed elsewhere"
+
+
 def test_commit_summary_and_optional_dismissal(
     repo_with_branch: Path, magoo_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

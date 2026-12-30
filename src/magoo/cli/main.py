@@ -9,8 +9,8 @@ from magoo.cli.ask import ask
 from magoo.cli.check import check_app
 from magoo.cli.explain import explain
 from magoo.cli.manage import (
+    cmd_close,
     cmd_discuss,
-    cmd_dismiss,
     cmd_note,
     cmd_post,
     cmd_report,
@@ -48,7 +48,8 @@ app.command("report")(cmd_report)
 app.command("runs")(cmd_runs)
 app.command("stats")(stats)
 app.command("note")(cmd_note)
-app.command("dismiss")(cmd_dismiss)
+app.command("dismiss", help="Dismiss an open finding.")(cmd_close)
+app.command("resolve", help="Mark a finding resolved by the author.")(cmd_close)
 app.command("discuss")(cmd_discuss)
 app.command("post")(cmd_post)
 app.command("setup")(cmd_setup)

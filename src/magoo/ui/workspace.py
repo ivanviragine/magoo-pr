@@ -19,7 +19,7 @@ from magoo.engine import catalog, pipeline
 from magoo.engine.plan import Plan, PlanInputs, build_plan, render_plan
 from magoo.engine.receipts import RunReceipts
 from magoo.engine.runner import SeatUpdate
-from magoo.findings.evidence import FindingError, load_completed_outcome
+from magoo.findings.evidence import FindingError, close_finding, load_completed_outcome
 from magoo.recipes import form as recipe_form
 from magoo.recipes import loader
 from magoo.recipes.models import LoadedRecipe, ResolvedRunConfig
@@ -488,6 +488,7 @@ class Workspace:
             stamp(run.findings_json),
             stamp(run.receipts),
             stamp(run.posts),
+            stamp(run.author),
             stamp(run.plan),
             stamp(run.target_meta),
         )
@@ -975,6 +976,10 @@ class Workspace:
                 tab.worker.join()
         with self.delivery_lock:
             self.pending.clear()
+
+    def resolve_finding(self, run_id: int, finding_id: str) -> None:
+        with self.delivery_lock:
+            close_finding(self._run(run_id), finding_id, "resolve")
 
     def report(self, run_id: int, *, embedded: bool = False) -> str:
         run = self._run(run_id)

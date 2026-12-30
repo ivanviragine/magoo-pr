@@ -107,3 +107,9 @@ Use `outcome`, `trustworthy`, and `gate_passed` alongside the exit code to
 distinguish reported findings, plan refusals, and failed gates. CLI argument
 errors can occur before JSON output is set up. Standalone commands such as
 `magoo check` and `magoo post` have their own exit conventions.
+
+## Author decisions
+
+Run `magoo resolve F1 --run last` or choose **Mark resolved** in the report.
+An optional `--note` records your reason. The author journal keeps this decision
+through follow-ups, separately from a reviewer proving the fix in code.

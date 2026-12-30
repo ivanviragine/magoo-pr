@@ -279,6 +279,12 @@ def load_outcome(run: store.RunFolder) -> RunOutcome:
                 finding.history.append(
                     HistoryEntry(run=run.id, status="dismissed", note="dismissed by author")
                 )
+            elif entry.get("kind") == "resolve":
+                finding.status = "resolved"
+                finding.author_resolution = AuthorNote(text=str(entry["text"]), at=str(entry["at"]))
+                finding.history.append(
+                    HistoryEntry(run=run.id, status="resolved", note="resolved by author")
+                )
             elif entry.get("kind") == "note":
                 finding.notes.append(AuthorNote(text=str(entry["text"]), at=str(entry["at"])))
     outcome.refresh_status()
@@ -324,7 +330,13 @@ def add_note(run: store.RunFolder, finding_id: str, text: str) -> Finding:
 
 
 def dismiss_finding(run: store.RunFolder, finding_id: str, note: str = "") -> Finding:
-    """Record the author's dismissal for this run and follow-up reviews."""
+    return close_finding(run, finding_id, "dismiss", note)
+
+
+def close_finding(
+    run: store.RunFolder, finding_id: str, kind: Literal["dismiss", "resolve"], note: str = ""
+) -> Finding:
+    """Record the author's decision separately from reviewer evidence."""
     outcome = load_outcome(run)
     try:
         finding = outcome.get(finding_id)
@@ -332,10 +344,10 @@ def dismiss_finding(run: store.RunFolder, finding_id: str, note: str = "") -> Fi
         raise FindingError(str(exc)) from None
     if finding.status != "open":
         raise FindingError(
-            f"{finding.id} is already {finding.status}; only open findings can be dismissed."
+            f"{finding.id} is already {finding.status}; only open findings can be closed."
         )
     _append_author(
         run,
-        {"kind": "dismiss", "finding": finding.id, "text": note.strip(), "at": store.now()},
+        {"kind": kind, "finding": finding.id, "text": note.strip(), "at": store.now()},
     )
     return load_outcome(run).get(finding.id)

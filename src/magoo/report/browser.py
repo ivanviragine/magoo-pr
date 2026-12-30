@@ -314,6 +314,8 @@ def _finding(
         history_body += (
             f"<p>Dismissed · {_esc(finding.dismissal.at)} · {_esc(finding.dismissal.note)}</p>"
         )
+    if decision := finding.author_resolution:
+        history_body += f"<p>Resolved by author · {_esc(decision.at)} · {_esc(decision.text)}</p>"
     if resolved := finding.resolved_evidence:
         history_body += (
             f"<p>Resolution verified in run {resolved.run} · {_esc(resolved.kind)}</p>"
