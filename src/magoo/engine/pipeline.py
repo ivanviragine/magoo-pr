@@ -2843,7 +2843,8 @@ def _capture_files(worktree: Path, files: set[str]) -> dict[str, str | None]:
 
 
 def _restore_committed(run: store.RunFolder) -> tuple[dict[tuple[str, str], TurnOutcome], int]:
-    kept: dict[tuple[str, str], TurnOutcome] = {}
+    first: dict[tuple[str, str], TurnOutcome] = {}
+    comparisons: dict[tuple[str, str], TurnOutcome] = {}
     max_num = 0
     for event in store.read_events(run.events):
         turn = str(event.data.get("turn") or "")
@@ -2852,6 +2853,12 @@ def _restore_committed(run: store.RunFolder) -> tuple[dict[tuple[str, str], Turn
         if event.type is EventType.MESSAGE_COMMITTED:
             phase = str(event.data.get("phase") or "")
             who = str(event.data.get("participant") or "")
+            # A second interruption can leave only the replacement draft in the journal.
+            if phase in {"baseline", "reviewer"}:
+                comparisons.clear()
+                kept = first
+            else:
+                kept = comparisons
             kept[(phase, who)] = TurnOutcome(
                 turn_id=turn,
                 parsed=None,
@@ -2867,7 +2874,7 @@ def _restore_committed(run: store.RunFolder) -> tuple[dict[tuple[str, str], Turn
                 isolated=bool(event.data.get("isolated")),
                 discarded=tuple(str(note) for note in event.data.get("discarded") or ()),
             )
-    return kept, max_num
+    return first | comparisons, max_num
 
 
 def _try_reuse(

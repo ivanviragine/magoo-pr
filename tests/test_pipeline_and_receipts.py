@@ -823,6 +823,17 @@ def test_run_journal_can_resume_after_a_torn_record(
     assert [event.seq for event in store.read_events(run.events)] == [1, 2]
 
 
+def test_second_resume_with_replaced_first_answer(repo: Path, magoo_home: Path) -> None:
+    run = store.create_run(repo)
+    log = store.EventLog(run.events, str(run.id))
+    for i, phase in enumerate(("baseline", "reviewer", "challenger", "synthesizer", "baseline"), 1):
+        log.emit(
+            EventType.MESSAGE_COMMITTED, phase=phase, participant=phase, turn=f"t{i}", text="{}"
+        )
+    turns, _ = pipeline._restore_committed(run)
+    assert {t.turn_id for t in turns.values()} == {"t2", "t5"}
+
+
 def test_legacy_journal_renders_and_resumes(
     repo_with_branch: Path, magoo_home: Path, tmp_path: Path
 ) -> None:
