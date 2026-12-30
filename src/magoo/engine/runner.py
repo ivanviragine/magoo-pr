@@ -434,7 +434,21 @@ class TurnRunner:
                         duration_s=total_duration,
                         tool_steps=last_tool_steps,
                     )
-                if result.status is AskStatus.INVALID_OUTPUT:
+                if (
+                    tool_id is AIToolID.ANTIGRAVITY_CLI
+                    and result.failure_reason is api.FailureReason.ACTION_DENIED
+                ):
+                    paths = ", ".join(str(path) for path in request.readable_dirs)
+                    sent = (
+                        prompt + "\n\nAn action was denied. Use only the native file reader. "
+                        "Do not run commands. "
+                        + (
+                            f"Read absolute paths under {paths}."
+                            if paths
+                            else "Use the supplied diff."
+                        )
+                    )
+                elif result.status is AskStatus.INVALID_OUTPUT:
                     invalid_text = _extract_text(result)
                     last_rejected = self._keep_rejected(
                         turn_id=turn_id,

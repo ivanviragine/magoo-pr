@@ -804,6 +804,55 @@ def test_unexpected_run_failure_records_receipts_and_terminal_state(
     assert not run.worktree.exists()
 
 
+@pytest.mark.parametrize("retry_succeeds", [True, False])
+def test_antigravity_denial_retries_with_direct_reads(tmp_path: Path, retry_succeeds: bool) -> None:
+    import threading
+
+    from magoo.engine.plan import PlanSeat
+    from magoo.engine.runner import TurnRunner
+    from magoo.method.schemas import ReviewerOutput
+
+    requests = []
+
+    def ask(request: AskRequest, **_kwargs: object) -> AskResult:
+        requests.append(request)
+        if len(requests) == 2 and retry_succeeds:
+            return _ok_result(request, _reviewer_payload(list(LENSES)))
+        return AskResult(
+            status=AskStatus.FAILED,
+            error="denied",
+            failure_reason=api.FailureReason.ACTION_DENIED,
+            duration_seconds=0.2,
+            provenance=CliProvenance(tool=request.backend.tool),
+            delivery="prompt",
+        )
+
+    log = store.EventLog(tmp_path / "turns.jsonl", "1")
+    runner = TurnRunner(log=log, ask_fn=ask, cancel=threading.Event(), turn_timeout=30)
+    result = runner.run_turn(
+        seat=PlanSeat(
+            id="reviewer",
+            stage="reviewer",
+            tool="antigravity-cli",
+            model="gemini-helium",
+            companies=["google"],
+        ),
+        phase="reviewer",
+        prompt="Review this change",
+        workspace=api.ProjectWorkspace(path=tmp_path),
+        model_cls=ReviewerOutput,
+        readable_dirs=(tmp_path,),
+    )
+    first, retry = requests
+    assert retry.prompt.startswith(first.prompt)
+    assert "Do not run commands" in retry.prompt and str(tmp_path.resolve()) in retry.prompt
+    assert (result.parsed is not None) == retry_succeeds
+    assert retry_succeeds or "action_denied" in (result.error or "")
+    events = [event.type for event in store.read_events(log.path)]
+    assert events.count(EventType.TURN_FINISHED) == 2
+    assert events.count(EventType.MESSAGE_COMMITTED) == int(retry_succeeds)
+
+
 @pytest.mark.parametrize("invalid_output", [False, True])
 def test_repair_retry_catches_invalid_challenge_output(
     repo_with_branch: Path, magoo_home: Path, tmp_path: Path, invalid_output: bool
