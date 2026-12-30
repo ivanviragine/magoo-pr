@@ -281,7 +281,8 @@ def test_pipeline_passes_related_snapshot_via_read_only_readable_dirs(
     git("commit", "-qm", "advance the live related repository", cwd=sibling)
 
     def fake_dig(request: AskRequest, **_kwargs: object) -> AskResult:
-        checkout, snap = request.readable_dirs
+        checkout, snap, discussion = request.readable_dirs
+        assert (discussion / "target.diff").read_text() == target.diff
         assert (checkout / "app.py").is_file()
         assert snap != captured[0] and snap != sibling.resolve()
         assert str(snap) in request.prompt
