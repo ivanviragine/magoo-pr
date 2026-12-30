@@ -6,7 +6,6 @@ import json
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from crossby import api
@@ -16,7 +15,7 @@ from typer.testing import CliRunner
 from magoo import store
 from magoo.cli.main import app
 from magoo.engine.capacity import CAPACITY_MODEL_SOURCE
-from magoo.engine.plan import PlanError, PlanSeat
+from magoo.engine.plan import PlanSeat
 from magoo.engine.runner import TurnRunner
 from magoo.method.schemas import ReviewerOutput
 
@@ -112,9 +111,63 @@ challenger: {tool: grok, model: composer-2.5}
     assert "Plan changed" in invalidated.output
 
 
-def test_stale_reviewer_capacity_stops_before_any_turn(
+@pytest.mark.parametrize("known", [False, True])
+def test_missing_capacity_uses_working_reviewer(
+    repo_with_branch: Path, magoo_home: Path, monkeypatch: pytest.MonkeyPatch, known: bool
+) -> None:
+    def read(targets: tuple[api.CapacityTarget, ...]) -> list[api.CapacityPreview]:
+        (target,) = targets
+        if target.model == "private/model":
+            raise OSError("offline")
+        return [_preview(target, 50)] if known else []
+
+    monkeypatch.setattr(api, "preview_capacity", read)
+    monkeypatch.setattr(api, "preflight", fake_preflight)
+    monkeypatch.setattr("magoo.engine.catalog.default_tool", lambda: "claude")
+    args = [
+        "check",
+        "branch",
+        "feature",
+        "-C",
+        str(repo_with_branch),
+        "-r",
+        "quick",
+        "--capacity-candidate",
+        "invalid:missing",
+        "--json",
+    ]
+    runner = CliRunner()
+    failure = runner.invoke(app, args)
+    assert failure.exit_code == 2, failure.output
+    assert "No configured reviewer passed preflight" in failure.output
+    result = runner.invoke(
+        app,
+        [
+            *args,
+            "--capacity-candidate",
+            "opencode:private/model",
+            "--capacity-candidate",
+            "claude:opus",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    plan = json.loads(result.stdout)
+    assert not plan["capacity_options"][0]["eligible"]
+    assert plan["capacity_options"][1]["reason"] == "No quota reading."
+    assert plan["capacity_options"][1].get("fallback", False) is not known
+    reviewer = next(seat for seat in plan["seats"] if seat["id"] == "reviewer")
+    assert reviewer["model"] == ("opus" if known else "private/model")
+
+
+def test_stale_reviewer_capacity_still_runs_after_route_change(
     repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from tests.test_pipeline_and_receipts import _ok_result, _reviewer_payload
+
+    from magoo.engine import routes
+    from magoo.method.lenses import LENSES
+    from magoo.review_events import EventType
+
     event_log = store.EventLog(tmp_path / "events.jsonl", "1")
     monkeypatch.setattr(
         api,
@@ -122,24 +175,47 @@ def test_stale_reviewer_capacity_stops_before_any_turn(
         lambda targets: [api.CapacityPreview(target=targets[0], status="stale")],
     )
 
-    def inference(*_args: object, **_kwargs: object) -> None:
-        pytest.fail("An invalidated reviewer must not contact the provider")
+    route = iter(
+        [
+            routes.Route("openai", ("openai",), "first"),
+            routes.Route("openai", ("microsoft", "openai"), "second"),
+        ]
+    )
+    monkeypatch.setattr(routes, "detect", lambda *a, **kw: next(route))
+    attempts = []
+    progress: list[str] = []
 
-    runner = TurnRunner(log=event_log, ask_fn=inference, cancel=threading.Event(), turn_timeout=30)
+    def inference(request: api.AskRequest, **_kwargs: object) -> api.AskResult:
+        attempts.append(request.backend)
+        payload = {} if len(attempts) == 1 else _reviewer_payload(list(LENSES))
+        return _ok_result(request, payload)
+
+    runner = TurnRunner(
+        log=event_log,
+        ask_fn=inference,
+        cancel=threading.Event(),
+        turn_timeout=30,
+        on_progress=progress.append,
+    )
     seat = PlanSeat(
         id="reviewer",
         stage="reviewer",
-        tool="grok",
-        model="composer-2.5",
-        companies=["xai"],
+        tool="codex",
+        model="gpt-6.2-sol",
+        companies=["openai"],
         model_source=CAPACITY_MODEL_SOURCE,
     )
-    with pytest.raises(PlanError, match="capacity changed"):
-        runner.run_turn(
-            seat=seat,
-            phase="reviewer",
-            prompt="Review",
-            workspace=SimpleNamespace(path=repo),
-            model_cls=ReviewerOutput,
-        )
-    assert store.read_events(event_log.path) == []
+    result = runner.run_turn(
+        seat=seat,
+        phase="reviewer",
+        prompt="Review",
+        workspace=api.ProjectWorkspace(path=repo),
+        model_cls=ReviewerOutput,
+    )
+    assert result.parsed is not None
+    assert len(attempts) == 2 and attempts[0] == attempts[1]
+    assert any("quota uncertain" in line for line in progress)
+    assert any("changed from openai to microsoft, openai" in line for line in progress)
+    assert seat.companies == ["openai"]
+    starts = [e for e in store.read_events(event_log.path) if e.type == EventType.TURN_STARTED]
+    assert [e.data["companies"] for e in starts] == [["openai"], ["microsoft", "openai"]]

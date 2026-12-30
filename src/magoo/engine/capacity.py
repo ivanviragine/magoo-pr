@@ -2,12 +2,25 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    from crossby.api import CapacityPreview
+from crossby import api
+from crossby.api import CapacityPreview
 
 CAPACITY_MODEL_SOURCE = "capacity preview"
+
+
+def read_capacity(target: api.CapacityTarget, *, estimate: bool = True) -> CapacityPreview:
+    """Quota is a ranking hint. A failed probe must not cancel a valid call."""
+    try:
+        readings = (
+            api.preview_capacity((target,))
+            if estimate
+            else api.preview_capacity((target,), estimate_runs=False)
+        )
+        if readings:
+            return readings[0]
+    except Exception:
+        pass
+    return CapacityPreview(target=target, status="unknown", reason="No quota reading.")
 
 
 def eligible_capacity(preview: CapacityPreview) -> bool:

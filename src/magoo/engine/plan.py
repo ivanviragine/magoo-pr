@@ -29,6 +29,7 @@ from magoo.engine.capacity import (
     capacity_rank,
     capacity_summary,
     eligible_capacity,
+    read_capacity,
 )
 from magoo.engine.workspaces import owned_seat_workspace, review_directory
 from magoo.findings.evidence import FindingError, load_completed_outcome
@@ -544,6 +545,7 @@ def _reviewer_with_capacity(
 ) -> tuple[PlanSeat | None, list[dict[str, Any]]]:
     seat_id, stage, seat, lenses = site
     eligible: list[tuple[api.CapacityPreview, PlanSeat]] = []
+    fallback: tuple[int, PlanSeat] | None = None
     options: list[dict[str, Any]] = []
     for spec in candidates:
         parts = [part.strip() for part in spec.split(":")]
@@ -566,7 +568,7 @@ def _reviewer_with_capacity(
                 workflow="magoo.review.reviewer",
                 diff_lines=diff_lines,
             )
-            results.extend(api.preview_capacity((target,)))
+            results.append(read_capacity(target))
 
         candidate = _preflight_seat(
             seat_id=seat_id,
@@ -583,11 +585,11 @@ def _reviewer_with_capacity(
             inputs=inputs,
             capacity_check=probe_capacity,
         )
-        if refusals or not checks:
+        if refusals:
             options.append(
                 {
                     "candidate": spec,
-                    "reason": "; ".join(refusals) or "No quota reading.",
+                    "reason": "; ".join(refusals),
                     "eligible": False,
                 }
             )
@@ -604,10 +606,16 @@ def _reviewer_with_capacity(
         )
         if fits:
             eligible.append((preview, candidate))
-    if not eligible:
-        return None, options
-    _, selected = max(eligible, key=lambda pair: capacity_rank(pair[0]))
-    return selected, options
+        elif fallback is None:
+            fallback = (len(options) - 1, candidate)
+    if eligible:
+        _, selected = max(eligible, key=lambda pair: capacity_rank(pair[0]))
+        return selected, options
+    if fallback:
+        index, selected = fallback
+        options[index]["fallback"] = True
+        return selected, options
+    return None, options
 
 
 def build_plan(
@@ -716,9 +724,7 @@ def build_plan(
                 inputs=inputs,
             )
             if selected is None:
-                refusals.append(
-                    f"{seat_id}: No eligible capacity candidate. Choose a fixed reviewer."
-                )
+                refusals.append(f"{seat_id}: No configured reviewer passed preflight.")
             else:
                 seats.append(selected)
             continue
@@ -935,6 +941,8 @@ def render_plan(plan: Plan) -> str:
         lines.extend(("", "Reviewer capacity"))
         for choice in plan.capacity_options:
             eligibility = "eligible" if choice["eligible"] else "ineligible"
+            if choice.get("fallback"):
+                eligibility = "selected fallback"
             lines.append(f"  - {choice['candidate']} · {eligibility} · {choice['reason']}")
     if plan.related_repositories:
         lines.append("")

@@ -101,11 +101,10 @@ magoo check branch feature -r quick \
   --capacity-candidate antigravity-cli:gemini-4-neon
 ```
 
-Magoo applies native preflight, then shows
-the limiting quota window and any run consumption estimate. It prefers
-candidates with an estimated fit, then considers fresh known headroom. Use
-the printed `--plan` command to approve the binding. If eligibility changes
-before launch, preview and approve a new plan.
+Magoo prefers candidates with an estimated fit, then those with known
+headroom. If no reading confirms a fit, Magoo tries the first configured
+candidate that passes preflight. Use the printed `--plan` command to run it.
+A missing quota reading at launch produces a warning.
 
 Check the destinations in the preview. Unknown routes do not stop a review.
 Review reports and drafts are stored locally and can include code excerpts.

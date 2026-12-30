@@ -93,6 +93,11 @@ Magoo uses model-default effort and shows it in the plan. For an unsupported
 effort set explicitly for a model, `magoo check` explains how to use native
 effort and lists the available levels the adapter can verify.
 
+When using `--capacity-candidate`, Magoo ranks candidates with known headroom
+first. If none qualify, the first candidate that passed preflight runs.
+Quota and route changes at launch appear in progress messages. The event
+journal records the current route for each attempt.
+
 ### Review timeouts
 
 Bundled recipes size the per-turn timeout automatically, including when you

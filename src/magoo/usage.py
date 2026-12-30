@@ -220,7 +220,9 @@ def record_provider_attempt(
             and result.status is not api.AskStatus.CANCELLED
         ):
             try:
-                (after,) = api.preview_capacity((target,), estimate_runs=False)
+                from magoo.engine.capacity import read_capacity
+
+                after = read_capacity(target, estimate=False)
                 charges = api.measure_capacity_charges(attempt, before, after)
                 attempt = attempt.model_copy(update={"quota_charges": charges})
             except (api.UsageHistoryError, OSError, ValidationError) as exc:

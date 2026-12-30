@@ -26,10 +26,9 @@ from pydantic import BaseModel, ValidationError
 
 from magoo import store
 from magoo.engine import routes
-from magoo.engine.capacity import CAPACITY_MODEL_SOURCE, eligible_capacity
+from magoo.engine.capacity import CAPACITY_MODEL_SOURCE, eligible_capacity, read_capacity
 from magoo.engine.plan import (
     ATTEMPTS_PER_TURN,
-    PlanError,
     PlanInputs,
     PlanSeat,
     review_restrictions,
@@ -270,15 +269,14 @@ class TurnRunner:
                 )
             )
             actual = routes.detect(tool_id, seat.model, project=workspace.path)
-            if not actual.companies:
-                self.emit_progress(f"{seat.id}: provider route unknown for {seat.tool}.")
-            elif not seat.companies:
-                self.emit_progress(f"{seat.id}: provider route {', '.join(actual.companies)}.")
-            elif set(actual.companies) != set(seat.companies):
-                raise PlanError(
-                    f"{seat.id}: provider route changed from {', '.join(seat.companies)} to "
-                    f"{', '.join(actual.companies)}. Start a new review plan."
+            if set(actual.companies) != set(seat.companies):
+                previous = ", ".join(seat.companies) or "unknown"
+                current = ", ".join(actual.companies) or "unknown"
+                self.emit_progress(
+                    f"{seat.id}: provider route changed from {previous} to {current}."
                 )
+            elif not actual.companies:
+                self.emit_progress(f"{seat.id}: provider route unknown for {seat.tool}.")
             turn_id = self._next_turn_id()
             if attempt == 1:
                 self.emit_progress(
@@ -299,11 +297,11 @@ class TurnRunner:
                     workflow=f"magoo.review.{phase}",
                     diff_lines=self.diff_lines,
                 )
-                (before,) = api.preview_capacity((target,))
+                before = read_capacity(target)
                 if not eligible_capacity(before):
-                    raise PlanError(
-                        f"{seat.id}: capacity changed for the approved reviewer. "
-                        "Start a new review plan to select another binding."
+                    self.emit_progress(
+                        f"{seat.id}: quota uncertain or insufficient. "
+                        f"Trying {seat.tool}/{seat.model}."
                     )
             provider_attempt_id = f"magoo:{uuid4().hex}"
             started = self.log.emit(
@@ -313,6 +311,8 @@ class TurnRunner:
                 phase=phase,
                 attempt=attempt,
                 attempt_id=provider_attempt_id,
+                companies=list(actual.companies),
+                family=actual.family,
             )
             request = AskRequest(
                 backend=CliBackend(tool=tool_id, model=seat.model, effort=effort),
@@ -568,7 +568,7 @@ class TurnRunner:
                 version=last_version,
                 model=last_model,
                 effort=seat.effort,
-                family=seat.family,
+                family=actual.family,
                 tool_steps=last_tool_steps,
                 duration_seconds=total_duration,
                 isolated=outside_reads_blocked,
