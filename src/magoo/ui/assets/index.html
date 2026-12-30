@@ -487,7 +487,7 @@
         <h2 id="ask-title">Ask Magoo</h2>
         <span id="ask-tool-icon" role="img" hidden></span>
       </div>
-      <button id="ask-new" type="button">New chat</button>
+      <button id="ask-stop" type="button" hidden>End session</button>
       <button id="ask-expand" type="button" aria-label="Expand chat" title="Expand chat">⤢</button>
       <button id="ask-close" type="button" aria-label="Close Ask Magoo">×</button>
     </header>
@@ -502,40 +502,24 @@
           </label>
           <label>Effort<select id="ask-effort"></select></label>
         </div>
-        <div class="ask-modes">
-          <button id="ask-discuss" type="button" aria-pressed="true">Discuss runs</button>
-          <button id="ask-light" type="button" aria-pressed="false">Skill review</button>
-        </div>
-        <div id="ask-run-context">
-          <label for="ask-select">Attach up to three runs</label>
-          <select id="ask-select"></select>
+        <label>Checkout<select id="ask-folder"></select></label>
+        <label>Attach another run<select id="ask-select"></select></label>
+        <div>
+          <p class="hint">Starting context · remove any item</p>
           <div class="actions" id="ask-chips"></div>
         </div>
-        <div id="ask-diff-context" hidden>
-          <label>Review target
-            <select id="ask-mode">
-              <option value="pr">Pull request</option>
-              <option value="staged">Staged changes</option>
-              <option value="local">All local changes, including untracked files</option>
-            </select>
-          </label>
-          <input id="ask-pr" aria-label="PR number or URL" placeholder="PR number or URL" maxlength="512">
-        </div>
-        <label class="check" id="ask-github-option"><input id="ask-github" type="checkbox" checked> Include live GitHub discussion</label>
-        <p class="hint" id="ask-privacy"></p>
-        <div id="ask-suggestions"></div>
       </fieldset>
-      <p id="ask-context" class="hint" hidden></p>
-      <div id="ask-log" role="log" aria-label="Conversation"></div>
+      <p id="ask-cli" hidden>Start from this checkout in your terminal with <code>magoo ask</code>.</p>
     </div>
+    <iframe id="ask-terminal" title="Ask Magoo terminal" hidden></iframe>
     <form id="ask-form">
-      <p role="status" id="ask-progress"></p>
       <p role="alert" id="ask-error"></p>
-      <textarea id="ask-question" aria-label="Message Ask Magoo" rows="3" maxlength="4000"></textarea>
-      <div class="section-heading">
-        <span class="hint">Enter to send · Shift+Enter for a new line</span>
-        <button id="ask-stop" type="button" hidden>Stop</button>
-        <button id="ask-send" class="primary" type="submit">Send</button>
+      <div id="ask-start">
+        <textarea id="ask-question" aria-label="Message Ask Magoo" rows="3" placeholder="Optional first question"></textarea>
+        <div class="section-heading">
+          <span class="hint">Your tool opens with its usual settings in the selected checkout.</span>
+          <button id="ask-send" class="primary" type="submit">Open session</button>
+        </div>
       </div>
     </form>
   </dialog>

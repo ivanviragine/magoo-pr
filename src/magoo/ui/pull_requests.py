@@ -8,7 +8,7 @@ import subprocess
 from collections import defaultdict
 from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 from magoo.report.browser import pr_url
 from magoo.targets.base import PullRequestIdentity
@@ -17,6 +17,8 @@ from magoo.targets.base import PullRequestIdentity
 class LivePullRequest(TypedDict):
     state: str
     head: str
+    author: NotRequired[str]
+    own_branch: NotRequired[str]
 
 
 class PullRequestStatuses(TypedDict):
@@ -32,7 +34,8 @@ def _query_host(
         owner, name = map(json.dumps, identity.base_nwo.split("/"))
         fields.append(
             f"pr{index}: repository(owner: {owner}, name: {name}) "
-            f"{{ pullRequest(number: {identity.number}) {{ state headRefOid }} }}"
+            f"{{ pullRequest(number: {identity.number}) {{ state headRefOid headRefName "
+            "author { login } viewerDidAuthor isCrossRepository } }"
         )
     try:
         result = subprocess.run(
@@ -62,6 +65,10 @@ def _query_host(
                 "state": pr["state"],
                 "head": head if isinstance(head, str) else "",
             }
+            if author := (pr.get("author") or {}).get("login"):
+                statuses[url]["author"] = author
+                if pr.get("viewerDidAuthor") and pr.get("isCrossRepository") is False:
+                    statuses[url]["own_branch"] = pr.get("headRefName") or ""
     return statuses
 
 

@@ -76,32 +76,21 @@ Magoo reports an unknown route and still runs the selected tool. Provider routin
 
 ## Ask Magoo
 
-Ask Magoo uses a fresh temporary directory per answer. It requests the same
-read-only protections as the baseline, with no checkout or additional
-readable directories granted. Outside reads depend on the selected adapter's
-isolation support. The saved plan or the lightweight target's resolved default
-configuration supplies the baseline isolation requirement.
-Comparisons must satisfy every attached plan. Run questions use a selection of
-saved review fields, which can include code excerpts and dismissal reasons.
-The workspace also supplies active phases when available.
+Ask opens an ordinary Claude Code or Codex session in the selected folder.
+It uses your tool's settings for file access, approvals, hooks, MCP servers,
+project instructions and session retention. Ask can make changes or run commands.
+Review-seat isolation settings apply only to structured reviews.
 
-For PR runs and PR skill follow-ups, the UI and CLI default to including
-live GitHub discussion. Magoo queries the linked base repository and PR via
-the signed-in GitHub CLI. The selected AI tool receives comment text,
-authors, timestamps, links, thread locations and resolution status as
-untrusted evidence. Magoo reads up to 50 conversation comments, 50 reviews
-and 50 threads with up to 20 comments each. It limits each comment to 2,400
-characters and shares a content budget of up to 40 KB across attached PRs.
-Check the coverage notice before concluding that a finding has no prior
-discussion. Disable **Include live GitHub discussion** or use
-`--no-github` to omit this data. Chat cannot post replies or resolve threads.
+The CLI uses the current directory or the one passed with `-C`. The page
+uses the matching worktree for a branch or your own same-repository PR when
+the cached metadata identifies one clear match. Otherwise it starts in the
+repository folder. Local and staged context stays with that checkout.
+Check the folder and reviewed SHA above the question box before starting.
 
-A lightweight review sends the diff and the bundled skill with Magoo's lens
-checklists and classification rules. The agent has one turn to assess and
-challenge its own findings. These answers are advisory. They create no
-review receipts, report, posting approval or changes to a saved run.
-Crossby records usage separately under `magoo.review.ask` and
-`magoo.review.light`. Chat history stays out of review journals.
+Magoo supplies the Ask skill, selected IDs and paths alongside the first
+question. Remove any unwanted fields in the page. The session can look up
+the current page while you navigate. Closing the panel hides the terminal.
+End the session explicitly or stop the server to close it.
 
 ## What the receipts verify
 

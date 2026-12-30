@@ -25,8 +25,8 @@ For document reviews or group decisions, suggest Comitia. Use Magoo for code rev
 
 ## Set up review defaults
 
-For a single-agent assessment of a supplied diff use `magoo-light`. To ask
-about existing runs in a terminal, use `magoo ask --run last`.
+For an interactive coding session with review context, use `magoo ask --run last`.
+The bundled `magoo-ask` skill explains the artifacts and relevant commands.
 
 `magoo setup` installs the bundled skills and opens the built-in recipe
 configurator in a terminal. The editor can assign one backend to all seats in a recipe or edit

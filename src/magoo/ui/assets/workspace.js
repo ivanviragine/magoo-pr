@@ -165,6 +165,7 @@ function page(name) {
 }
 
 function setCurrentPage(current) {
+  if (window.askMagoo) queueMicrotask(askMagoo.refresh);
   for (const button of nav) {
     if (button.dataset.page === current) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
@@ -474,6 +475,7 @@ function selectReportTab(id) {
   showSurface("report");
   reportTab = id;
   applyReportTab();
+  if (window.askMagoo) askMagoo.refresh();
   // Each tab starts at its top. Never scrollIntoView here: it also scrolls the
   // page behind the workspace, which is meant to stay put.
   document.querySelector(".content").scrollTop = 0;
