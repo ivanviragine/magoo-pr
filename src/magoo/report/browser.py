@@ -318,7 +318,8 @@ def _finding(
         history_body += f"<p>Resolved by author · {_esc(decision.at)} · {_esc(decision.text)}</p>"
     if resolved := finding.resolved_evidence:
         history_body += (
-            f"<p>Resolution verified in run {resolved.run} · {_esc(resolved.kind)}</p>"
+            f"<p>Resolution verified in run {resolved.run} · {_esc(resolved.kind)} "
+            f"{_esc(', '.join(resolved.locations))}</p>"
             f"<pre>{_esc(resolved.text)}</pre>"
         )
     objections = []

@@ -921,7 +921,21 @@ def test_repair_retry_catches_invalid_challenge_output(
     assert result.trustworthy
 
 
-@pytest.mark.parametrize("scenario", ["resolved", "distinct", "relocated", "cursor_retry"])
+def test_evidence_tracks_changed_occurrences_in_known_pairs() -> None:
+    from magoo.findings.evidence import check_evidence
+
+    before = {"other": "x=1", "a": "x=2", "b": None, "gone": "x=2", "same": "x=2\ndone"}
+    after = {"other": "x=2", "a": "x=2\nx=2", "b": "x=2", "gone": None, "same": "x=2\nchanged"}
+    assert check_evidence("quote", "2", current=after, prior=before) == ["a:2", "b:1", "other:1"]
+    assert check_evidence("quote", "x=2", current=after, prior=before, path="a") == ["a:2"]
+    assert check_evidence("deletion", "2", current=after, prior=before) == ["gone:1"]
+    assert check_evidence("deletion", "2", current={}, prior=before) == []
+    assert check_evidence("quote", "x", current=after, prior=before, path="other") == []
+
+
+@pytest.mark.parametrize(
+    "scenario", ["resolved", "distinct", "relocated", "cursor_retry", "other_file", "manual"]
+)
 def test_prior_rerun_verifies_resolution_and_preserves_new_findings(
     repo: Path, magoo_home: Path, tmp_path: Path, scenario: str
 ) -> None:
@@ -965,6 +979,14 @@ def test_prior_rerun_verifies_resolution_and_preserves_new_findings(
     res1 = pipeline.execute_run(r1_folder, ask=ask_run1, target=t1, config=cfg1)
     assert res1.trustworthy
     add_note(r1_folder, "F1", "Added zero check in div()")
+    if scenario == "manual":
+        from magoo.findings.evidence import close_finding
+
+        close_finding(r1_folder, "F1", "resolve", "handled manually")
+    if scenario == "other_file":
+        (repo / "helper.py").write_text("if b == 0: return 0")
+        # Earlier runs can lack this newly introduced path.
+        store.write_json(r1_folder.touched_files, {"version": 1, "files": {filename: original}})
 
     # Run 2: fix the original finding. A new finding can reuse its draft ID.
     revised = (
@@ -1057,6 +1079,10 @@ def test_prior_rerun_verifies_resolution_and_preserves_new_findings(
                 }
             ],
         )
+        if scenario == "manual":
+            payload["prior_verdicts"] = []
+        if scenario == "other_file":
+            payload["prior_verdicts"][0].update(evidence_path="helper.py", evidence_text="0")
         if with_new_finding:
             payload["reconciliation"]["method_only"] = [
                 {"finding_id": "F1", "kept": True, "reason": "Verified division by zero."}
@@ -1085,7 +1111,7 @@ def test_prior_rerun_verifies_resolution_and_preserves_new_findings(
             assert "F1 (dropped)" in p and "Open findings from Run 1" in p
             example = p.split("## Output format (strict JSON)", 1)[1].split("```json\n", 1)[1]
             verdict_example = json.loads(example.split("\n```", 1)[0])["prior_verdicts"][0]
-            assert set(verdict_example) == set(payload["prior_verdicts"][0])
+            assert set(verdict_example) == set(payload["prior_verdicts"][0]) | {"evidence_path"}
             assert verdict_example["id"] == "F1" and verdict_example["verdict"] == "still_open"
             if fail_reconcile:
                 if synthesis_attempts == 2:
@@ -1115,6 +1141,12 @@ def test_prior_rerun_verifies_resolution_and_preserves_new_findings(
     assert res2.exit_code == (EXIT_P1 if with_new_finding else EXIT_CLEAN)
     loaded2 = load_outcome(r2_folder)
     f1 = loaded2.get("F1")
+    if scenario == "manual":
+        assert f1.status == "resolved" and f1.author_resolution is not None
+        assert f1.resolved_evidence is None
+        return
+    if scenario == "other_file":
+        assert f1.resolved_evidence and f1.resolved_evidence.locations == ["helper.py:1"]
     if relocated:
         assert [finding.id for finding in loaded2.findings] == ["F1"]
         assert f1.status == "open"

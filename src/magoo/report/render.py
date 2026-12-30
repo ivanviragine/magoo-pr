@@ -187,7 +187,8 @@ def _render_finding(finding: Finding) -> None:
         console.untrusted(f"      Resolved by author: {finding.author_resolution.text}")
     elif finding.status == "resolved" and finding.resolved_evidence:
         console.untrusted(
-            f"      Resolved ({finding.resolved_evidence.kind}): {finding.resolved_evidence.text}"
+            f"      Resolved ({finding.resolved_evidence.kind}): {finding.resolved_evidence.text} "
+            + ", ".join(finding.resolved_evidence.locations)
         )
     elif finding.status == "dismissed" and finding.dismissal:
         console.untrusted(f"      Dismissed: {finding.dismissal.note}")

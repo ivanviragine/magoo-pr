@@ -2015,22 +2015,18 @@ def _assemble_outcome(
                     HistoryEntry(run=run_id, status="open", note="missing evidence")
                 )
             else:
-                anchor = parse_anchor(earlier.location)
-                path = anchor[0] if anchor is not None else ""
-                why: str | None
-                if path not in current_files or path not in prior_files:
-                    ok, why = False, "the earlier or current file snapshot is unavailable"
-                else:
-                    ok, why = ev.check_evidence(
-                        verdict.evidence_kind,
-                        verdict.evidence_text,
-                        current=current_files[path] or "",
-                        prior=prior_files[path] or "",
-                    )
-                if ok:
+                locations = ev.check_evidence(
+                    verdict.evidence_kind,
+                    verdict.evidence_text,
+                    current=current_files,
+                    prior=prior_files,
+                    path=verdict.evidence_path,
+                )
+                if locations:
                     earlier.status = "resolved"
                     earlier.resolved_evidence = ResolvedEvidence(
                         kind=verdict.evidence_kind,
+                        locations=locations,
                         text=verdict.evidence_text,
                         turn=judge_ref,
                         run=run_id,
@@ -2039,7 +2035,9 @@ def _assemble_outcome(
                         earlier.turns.append(judge_ref)
                     earlier.history.append(HistoryEntry(run=run_id, status="resolved"))
                 else:
-                    earlier.remarks.append(f"called resolved, but evidence failed check: {why}")
+                    earlier.remarks.append(
+                        "called resolved, but no changed occurrence could be verified"
+                    )
                     earlier.history.append(
                         HistoryEntry(run=run_id, status="open", note="evidence check failed")
                     )

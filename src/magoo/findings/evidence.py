@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import difflib
 import json
 import os
 import stat
@@ -24,7 +25,6 @@ from magoo.findings.models import (
 if TYPE_CHECKING:
     from magoo.method.schemas import CodeEvidenceRef
 
-MIN_EVIDENCE_CHARS = 12
 SNAPSHOT_VERSION = 2
 _QUOTE_MARKS = " \t\n\"'`\u201c\u201d\u2018\u2019\u2026."
 EvidenceIssue = tuple[Literal["scope", "citation"], str]
@@ -43,35 +43,53 @@ def check_evidence(
     kind: str,
     text: str,
     *,
-    current: str,
-    prior: str | None,
-) -> tuple[bool, str | None]:
-    """Verify a reviewer's ``resolved`` proof word-for-word against the saved corpora.
-
-    - ``quote`` must appear in ``current`` and MUST NOT appear in ``prior``.
-    - ``deletion`` must appear in ``prior`` and MUST NOT appear in ``current``.
-    """
-    if prior is None:
-        return False, "the earlier run's code snapshot is unavailable"
-    wanted = normalise(text.strip(_QUOTE_MARKS))
-    if len(wanted) < MIN_EVIDENCE_CHARS:
-        return False, f"evidence is shorter than {MIN_EVIDENCE_CHARS} characters"
-    now_text, before_text = normalise(current), normalise(prior)
-    if now_text == before_text:
-        return False, "the reviewed diff and touched files did not change"
-    if kind == "quote":
-        if wanted not in now_text:
-            return False, "the quoted text does not appear in the revised diff or touched files"
-        if wanted in before_text:
-            return False, "the quoted text was already present in the earlier run"
-        return True, None
-    if kind == "deletion":
-        if wanted not in before_text:
-            return False, "the text cited as deleted was not present in the earlier run"
-        if wanted in now_text:
-            return False, "the text cited as deleted is still present"
-        return True, None
-    return False, f"`{kind}` is not a valid evidence kind (expected `quote` or `deletion`)"
+    current: Mapping[str, str | None],
+    prior: Mapping[str, str | None],
+    path: str | None = None,
+) -> list[str]:
+    """Find changed occurrences in known before/after pairs. None represents verified absence."""
+    if kind not in {"quote", "deletion"} or not text.strip():
+        return []
+    paths = prior.keys() & current.keys()
+    if path:
+        paths &= {_clean_rel_path(path)}
+    matches = []
+    for name in sorted(paths):
+        before, after = prior[name] or "", current[name] or ""
+        if kind == "deletion":
+            before, after = after, before
+        if before == after:
+            continue
+        old = [normalise(line) for line in before.splitlines()]
+        new = [normalise(line) for line in after.splitlines()]
+        haystack = " ".join(new)
+        wanted = normalise(text)
+        if wanted not in haystack:
+            wanted = normalise(text.strip(_QUOTE_MARKS))
+        if not wanted or wanted not in haystack:
+            continue
+        offsets = [0]
+        for line in new:
+            offsets.append(offsets[-1] + len(line) + 1)
+        # Align whole lines first so a second copy of a quote in a changed file can count.
+        changes: list[tuple[int, int]] = []
+        for tag, a, b, c, d in difflib.SequenceMatcher(None, old, new).get_opcodes():
+            if tag == "insert":
+                changes.append((offsets[c], offsets[d] - 1))
+            elif tag == "replace":
+                replaced = difflib.SequenceMatcher(None, " ".join(old[a:b]), " ".join(new[c:d]))
+                for action, _, _, start, stop in replaced.get_opcodes():
+                    if action in {"insert", "replace"}:
+                        changes.append((offsets[c] + start, offsets[c] + stop))
+        index = 0
+        for start, stop in changes:
+            index = haystack.find(wanted, max(index, start - len(wanted) + 1))
+            if index < 0:
+                break
+            if index < stop:
+                matches.append(f"{name}:{bisect_right(offsets, index)}")
+                break
+    return matches
 
 
 def _clean_rel_path(rel_path: str) -> str:

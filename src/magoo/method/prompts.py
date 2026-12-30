@@ -461,9 +461,10 @@ For each open earlier finding, return one item with these fields:
 - `id`: the earlier finding ID.
 - `verdict`: `"resolved"` or `"still_open"` only.
 - `evidence_kind`, `evidence_text`: For `"resolved"`, use `"quote"` with exact new code
-  text absent from the earlier snapshot, or `"deletion"` with exact earlier code text
-  absent from the current snapshot. If you cannot verify that evidence, use `"still_open"`
-  and set both evidence fields to null.
+  from an addition or edit, or "deletion" with exact earlier code removed by the change.
+  Even a one-character fix or a change in another file can resolve the issue.
+- `evidence_path`: the relative path containing the change, when known. Use the earlier path
+  for deletion. If the finding is still open, leave evidence fields null.
 - `comment`: an explanation. Use this key for the explanation; `reason` belongs to
   current-run accounting entries and is invalid inside `prior_verdicts`.
 - `same_as_new`: for `"still_open"` only, list IDs from this run's `findings` that
