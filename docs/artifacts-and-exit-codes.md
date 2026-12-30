@@ -75,7 +75,7 @@ automatic repair retry). New plans require the full sequence.
   stays open if either snapshot is unavailable or predates snapshot verification.
 - `magoo note <finding-id> --text <text> [--run <N|last>]` attaches a durable
   annotation.
-- `magoo dismiss <finding-id> --note <reason> [--run <N|last>]` marks an open
+- `magoo dismiss <finding-id> [--note <reason>] [--run <N|last>]` marks an open
   finding dismissed in subsequent reports while keeping full audit history.
 
 ## Exit codes

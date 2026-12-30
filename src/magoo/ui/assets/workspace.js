@@ -1057,7 +1057,7 @@ function updateCommentCount() {
   }
   $("preview-post").disabled = preparingPreview || !comments.posting_available ||
     (!count && !allowsEmpty) || missingRequestChanges || blank;
-  const reason = comments.moved ? "Posting is paused until a follow-up review of the new commits."
+  const reason = comments.moved ? "Use the earlier commit summary or review the new commits."
     : blank ? "Fill in or skip empty comments."
     : missingRequestChanges ? "Add a main review comment or keep a finding as a new draft."
     : missingComment && comments.posting_available
@@ -1318,7 +1318,7 @@ async function showCommentsMoved(id, shown) {
   comments.posting_available = false;
   comments.moved = status;
   $("pr-moved-text").textContent = movedText(status) +
-    " Posting is paused because comments would point at the reviewed code. " +
+    " You can post a summary of the reviewed commit. " +
     "A follow-up review checks whether each finding still applies.";
   $("pr-moved").hidden = false;
   updateCommentCount();
@@ -1541,13 +1541,16 @@ $("review-event").addEventListener("change", () => {
   if (comments) updateCommentCount();
 });
 
+command($("pr-moved-summary"), () => previewPost({}, "COMMENT", {}, true));
+
 async function previewPost(
   bodies,
   eventChoice = $("review-event").value || "COMMENT",
   replies = {},
+  summaryOnly = false,
 ) {
   const allValues = [...Object.values(bodies), ...Object.values(replies).map(r => r.body)];
-  if (preparingPreview || !comments.posting_available ||
+  if (preparingPreview || (!summaryOnly && !comments.posting_available) ||
       allValues.some(body => !body.trim())) return;
   const seq = ++previewSeq;
   preparingPreview = true;
@@ -1568,7 +1571,7 @@ async function previewPost(
       replies,
       review_body: body,
       event: eventChoice,
-      summary: eventChoice === "APPROVE" && $("include-summary").checked,
+      summary: summaryOnly || (eventChoice === "APPROVE" && $("include-summary").checked),
     });
     if (request !== navigation || seq !== previewSeq) {
       if (result.approval) await api("cancel-post", {run, approval: result.approval});
@@ -1612,7 +1615,7 @@ async function previewPost(
   } finally {
     if (seq === previewSeq) {
       preparingPreview = false;
-      $("confirm-event").disabled = false;
+      $("confirm-event").disabled = summaryOnly;
       $("review-event").disabled = false;
       updateCommentCount();
     }

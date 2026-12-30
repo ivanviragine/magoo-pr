@@ -551,6 +551,7 @@ def execute_post(
     semantic_overlap: bool = True,
     overlap_ask: Any = None,
     summary: bool | None = None,
+    summary_only: bool = False,
 ) -> dict[str, Any]:
     """Preview, optionally walk, and post the selected findings.
 
@@ -561,6 +562,13 @@ def execute_post(
         review_event = walk_mod.normalize_review_event(event)
     except ValueError as exc:
         raise PostServiceError(str(exc)) from None
+    if summary_only:
+        if review_event != "COMMENT" or finding_ids or edited_bodies or reply_targets:
+            raise PostServiceError(
+                "A commit summary is a comment without inline findings or replies."
+            )
+        summary = True
+        finding_ids = []
     if auto and review_event != "COMMENT":
         raise PostServiceError(
             "Unattended delivery (--auto) only supports the Comment review action. "
@@ -591,6 +599,8 @@ def execute_post(
     except FindingError as exc:
         raise PostServiceError(str(exc)) from None
 
+    reviewed = pr_identity_from_run(run)
+
     def _summarized(body: str, active_event: walk_mod.ReviewEvent, commit: str) -> str:
         if not (summary if summary is not None else active_event == "APPROVE"):
             return body
@@ -600,8 +610,18 @@ def execute_post(
         except FindingError as exc:
             raise PostServiceError(str(exc)) from None
         rendered = summary_mod.render_review_summary(
-            run, plan, current, event=active_event, reviewed_commit=commit
+            run,
+            plan,
+            current,
+            event=active_event,
+            reviewed_commit=reviewed.reviewed_head_sha if reviewed else commit,
         )
+        if summary_only and reviewed and commit != reviewed.reviewed_head_sha:
+            rendered = (
+                f"**Review of earlier commit `{reviewed.reviewed_head_sha}`**\n\n"
+                f"The current head is `{commit}`. This review covers the earlier commit only.\n\n"
+                + rendered
+            )
         return summary_mod.with_review_summary(body, rendered)
 
     effective_finding_ids = finding_ids
@@ -637,7 +657,8 @@ def execute_post(
     cap = max_comments or saved_cap
     explicit = effective_finding_ids is not None or edited_bodies is not None
     allows_empty_items = (
-        review_event == "APPROVE"
+        summary_only
+        or review_event == "APPROVE"
         or (review_event == "REQUEST_CHANGES" and bool(review_body.strip()))
         or (review_event == "COMMENT" and bool(normalized_replies))
     )
@@ -727,8 +748,8 @@ def execute_post(
             new_items.append(item)
     items = new_items
 
-    identity = pr_identity_from_run(run)
-    if edited_bodies is not None:
+    identity = reviewed
+    if summary_only or edited_bodies is not None:
         _check_browser_destination(plan, identity)
     warnings: list[str] = []
     for prev in previous_posts(run):
@@ -778,9 +799,16 @@ def execute_post(
 
     try:
         snapshot = walk_mod.fetch_delivery_snapshot(repo_root, identity)
-        walk_mod.require_reviewed_snapshot(
-            identity, snapshot.current_head_sha, snapshot.current_base_sha
-        )
+        if summary_only:
+            identity = replace(
+                identity,
+                reviewed_head_sha=snapshot.current_head_sha,
+                reviewed_base_sha=snapshot.current_base_sha,
+            )
+        else:
+            walk_mod.require_reviewed_snapshot(
+                identity, snapshot.current_head_sha, snapshot.current_base_sha
+            )
     except walk_mod.PostError as exc:
         raise PostServiceError(str(exc)) from None
 
@@ -1091,7 +1119,9 @@ def execute_post(
                 command.extend(("--event", walk_mod.review_event_cli_value(review_event)))
             if review_body:
                 command.extend(("--body", review_body))
-            if summary is not None:
+            if summary_only:
+                command.append("--summary-only")
+            elif summary is not None:
                 command.append("--summary" if summary else "--no-summary")
             command.extend(("--confirm", digest))
             confirmation["confirm_command"] = shlex.join(command)
@@ -1129,6 +1159,9 @@ def execute_post(
             if ans in {"y", "yes"}:
                 approved = True
                 break
+            if summary_only and ans in {"a", "r"}:
+                console.warn("The summary covers an earlier commit. Only a comment applies.")
+                continue
             if ans in {"c", "a", "r"}:
                 choices: dict[str, walk_mod.ReviewEvent] = {
                     "c": "COMMENT",

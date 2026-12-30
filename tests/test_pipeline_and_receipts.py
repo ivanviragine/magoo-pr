@@ -2278,8 +2278,12 @@ def test_discuss_and_apply_official_revision_verifies_evidence_and_rechecks_fina
     add_note(run_folder, "F1", "Check safe_run caller")
 
     # 1) Outside-diff drop proposal with unverified code_evidence cannot be applied.
+    long_draft = "The triggering case. " * 30000 + "End of draft."
+
     def unverified_discuss(request: AskRequest, **_kwargs: object) -> AskResult:
         assert "Does caller.py already guard y == 0?" in request.prompt
+        draft_path = request.readable_dirs[-1] / "current-draft.md"
+        assert str(draft_path) in request.prompt and draft_path.read_text() == long_draft
         return _ok_result(
             request,
             {
@@ -2300,6 +2304,7 @@ def test_discuss_and_apply_official_revision_verifies_evidence_and_rechecks_fina
         run_folder,
         "F1",
         question="Does caller.py already guard y == 0?",
+        current_draft=long_draft,
         ask=unverified_discuss,
     )
     assert bad_disc.inspected_revision == target.checkout_ref

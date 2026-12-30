@@ -429,7 +429,8 @@ def _format_prior_block(
     dismissed_lines = []
     for item in dismissed_findings:
         note = (item.get("dismissal") or {}).get("note", "")
-        dismissed_lines.append(f"- {item['id']}: {item['title']} (dismissed by author: {note})")
+        reason = f": {note}" if note else ""
+        dismissed_lines.append(f"- {item['id']}: {item['title']} (dismissed by author{reason})")
     context = f"""\
 ## Earlier review to check against (Run {prior_run})
 

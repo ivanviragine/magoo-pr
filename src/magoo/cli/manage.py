@@ -343,12 +343,12 @@ def cmd_note(
 
 def cmd_dismiss(
     finding_id: Annotated[str, typer.Argument(help="Finding ID, e.g. F3.")],
-    note: Annotated[str, typer.Option("--note", "-n", help="Reason for dismissing the finding.")],
+    note: Annotated[str, typer.Option("--note", "-n", help="Optional dismissal reason.")] = "",
     run_ref: Annotated[str, typer.Option("--run", help="Run number or `last`.")] = "last",
     repo: opt.RepoOpt = Path("."),
     as_json: opt.Json = False,
 ) -> None:
-    """Dismiss an open finding with an explicit author reason."""
+    """Dismiss an open finding, optionally recording a reason."""
     from magoo import store
     from magoo.findings.evidence import FindingError, dismiss_finding
 
@@ -362,7 +362,7 @@ def cmd_dismiss(
     if as_json:
         console.raw(json.dumps(updated.model_dump(mode="json"), indent=2))
         return
-    console.success(f"Dismissed {updated.id} (run #{folder.id}): {note}")
+    console.success(f"Dismissed {updated.id} (run #{folder.id})" + (f": {note}" if note else ""))
 
 
 def cmd_discuss(
@@ -508,6 +508,13 @@ def cmd_post(
             "(default: on for approve, off otherwise).",
         ),
     ] = None,
+    summary_only: Annotated[
+        bool,
+        typer.Option(
+            "--summary-only",
+            help="Comment on the reviewed commit without inline findings or a verdict.",
+        ),
+    ] = False,
     reply: Annotated[
         list[str] | None,
         typer.Option(
@@ -564,6 +571,7 @@ def cmd_post(
                 event=event,
                 review_body=body,
                 summary=summary,
+                summary_only=summary_only,
                 reply_targets=reply_targets or None,
                 semantic_overlap=semantic_overlap,
                 walk_interactive=walk,

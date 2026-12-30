@@ -2368,6 +2368,14 @@ def run_discuss(
         try:
             _materialize_meta(meta, wt_path)
             snapshots, related_pairs = _restore_related_snapshots(plan, meta)
+            readable = [Path(path) for _, path in related_pairs]
+            if current_draft and len(current_draft.encode()) > prompts.MAX_INLINE_DIFF_BYTES:
+                material = Path(tmp_dir) / "discussion"
+                material.mkdir()
+                draft_file = material / "current-draft.md"
+                draft_file.write_text(current_draft, encoding="utf-8")
+                current_draft = f"Read the complete draft at {draft_file.resolve()}"
+                readable.append(material)
             prompt_text = prompts.dig_prompt(
                 finding_id=finding.id,
                 title=finding.title,
@@ -2391,7 +2399,7 @@ def run_discuss(
                 worktree=wt_path,
                 inputs=inputs,
                 model_cls=DigOutput,
-                readable_dirs=[Path(path) for _, path in related_pairs],
+                readable_dirs=readable,
             )
             if turn_out.parsed is None or turn_out.turn_id is None:
                 raise RuntimeError(turn_out.error or "discussion turn failed")

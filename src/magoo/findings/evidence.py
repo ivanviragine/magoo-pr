@@ -323,10 +323,8 @@ def add_note(run: store.RunFolder, finding_id: str, text: str) -> Finding:
     return load_outcome(run).get(finding.id)
 
 
-def dismiss_finding(run: store.RunFolder, finding_id: str, note: str) -> Finding:
-    """Dismiss an open finding with an author reason; stays dismissed on ``--prior`` runs."""
-    if not note.strip():
-        raise FindingError("Dismissing a finding requires a reason (`--note`).")
+def dismiss_finding(run: store.RunFolder, finding_id: str, note: str = "") -> Finding:
+    """Record the author's dismissal for this run and follow-up reviews."""
     outcome = load_outcome(run)
     try:
         finding = outcome.get(finding_id)

@@ -1124,6 +1124,13 @@ def test_browser_follow_up_rechecks_findings_after_the_pr_moves(
     status, stale = _request(server, "/api/preview-post", {"run": first, "bodies": {"F1": "Fix"}})
     assert status == 400 and "follow-up review of the new commits" in stale["error"]
 
+    status, summary = _request(
+        server, "/api/preview-post", {"run": first, "event": "COMMENT", "summary": True}
+    )
+    assert status == 200, summary
+    assert moved_status["reviewed_head"] in summary["markdown"]
+    assert moved_status["current_head"] in summary["markdown"]
+    assert summary["items"] == 0 and summary["event"] == "COMMENT"
     # A follow-up must point at a completed review of the same pull request.
     assert _request(server, "/api/follow-up", {"tab": 1, "run": 999})[0] == 400
     options = {"tab": 1, "target": "123", "tool": "claude", "prior": 999}

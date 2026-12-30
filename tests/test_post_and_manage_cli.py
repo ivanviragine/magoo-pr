@@ -240,6 +240,40 @@ def test_held_findings_remain_selectable_and_blockers_count(
     assert resumed.exit_code == 0 and json.loads(resumed.stdout)["held_blockers"] == 0
 
 
+def test_commit_summary_and_optional_dismissal(
+    repo_with_branch: Path, magoo_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = _seed_pr_run(repo_with_branch, tmp_path)
+    current = "new-head"
+    posted = []
+    monkeypatch.setattr(
+        walk_mod,
+        "fetch_delivery_snapshot",
+        lambda *_: walk_mod.DeliverySnapshot(current, "base-sha-1", []),
+    )
+    monkeypatch.setattr(
+        walk_mod, "post_review", lambda _root, _identity, payload: posted.append(payload)
+    )
+    runner = CliRunner()
+    args = ["post", "last", "-C", str(repo_with_branch), "--summary-only", "--json"]
+    result = runner.invoke(app, args)
+    assert result.exit_code == 0, result.output
+    preview = json.loads(result.stdout)
+    assert "head-sha-1" in preview["markdown"] and "new-head" in preview["markdown"]
+    assert "--summary-only" in preview["confirm_command"]
+    current = "latest-head"
+    assert runner.invoke(app, [*args, "--confirm", preview["digest"]]).exit_code != 0
+    assert runner.invoke(app, [*args, "--event", "approve"]).exit_code != 0
+    assert not posted
+    preview = json.loads(runner.invoke(app, args).stdout)
+    assert runner.invoke(app, [*args, "--confirm", preview["digest"]]).exit_code == 0
+    (payload,) = posted
+    assert payload["event"] == "COMMENT" and not payload["comments"]
+    assert payload["commit_id"] == current and "head-sha-1" in payload["body"]
+    assert runner.invoke(app, ["dismiss", "F1", "-C", str(repo_with_branch)]).exit_code == 0
+    assert load_outcome(run).get("F1").status == "dismissed"
+
+
 def test_reports_show_findings_held_back_by_policy(
     repo_with_branch: Path, magoo_home: Path, tmp_path: Path
 ) -> None:

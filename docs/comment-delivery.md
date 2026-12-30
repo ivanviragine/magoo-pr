@@ -76,7 +76,10 @@ payload before approving it on an interactive terminal.
   `magoo ui`, where the posting page detects the move and pauses posting. The
   follow-up reviews the current head and marks each earlier open finding
   resolved, with quoted evidence checked against both snapshots, or still open.
-  Post from the follow-up run. A run using a different comparison base can
+  To comment on the earlier review, use `magoo post last --summary-only`
+  or select **Preview earlier commit summary**. The preview names both
+  commits and sends one summary comment without a verdict or inline anchors.
+  A run using a different comparison base can
   preview comments offline and requires a fresh review against the PR's own
   base for delivery.
 - Equivalent discussion and inline comments are skipped. Submitted items carry

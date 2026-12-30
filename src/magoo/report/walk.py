@@ -984,14 +984,14 @@ def require_reviewed_snapshot(
             f"PR {identity.base_nwo}#{identity.number} advanced from the reviewed head "
             f"{identity.reviewed_head_sha[:8]} to {current_head_sha[:8]}; nothing was posted. "
             "Start a follow-up review of the new commits to check whether these findings "
-            "still apply."
+            "still apply. Use magoo post <run> --summary-only to comment on the earlier commit."
         )
     if current_base_sha != identity.reviewed_base_sha:
         raise StalePullRequestError(
             f"PR {identity.base_nwo}#{identity.number} changed from the reviewed base "
             f"{identity.reviewed_base_sha[:8]} to {current_base_sha[:8]}; nothing was posted. "
             "Start a follow-up review of the new snapshot to check whether these findings "
-            "still apply."
+            "still apply. Use magoo post <run> --summary-only to comment on the earlier commit."
         )
 
 

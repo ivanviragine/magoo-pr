@@ -129,8 +129,8 @@ class _ConfirmPost(_Input):
 class _Discuss(_Input):
     run: int = Field(gt=0)
     finding_id: str = Field(min_length=1, max_length=64)
-    question: str = Field(default="", max_length=2000)
-    current_draft: str = Field(default="", max_length=20000)
+    question: str = ""
+    current_draft: str = ""
 
 
 class _ApplyRevision(_Input):
@@ -166,7 +166,6 @@ _ASSETS = {
     "/report.js": ("magoo.report", "report.js", "text/javascript"),
     "/magoo-logo.png": ("magoo.ui", "magoo-logo.png", "image/png"),
 }
-_MAX_BODY = 512 * 1024
 
 
 class ReviewServer(ThreadingHTTPServer):
@@ -342,11 +341,12 @@ class _Handler(BaseHTTPRequestHandler):
         if self.headers.get_content_type() != "application/json":
             raise ValueError("Use a JSON request body.")
         length = int(self.headers.get("Content-Length", "0"))
-        # A diff request includes two complete versions of the same recipe.
-        limit = 2 * _MAX_BODY if self.path == "/api/recipe-changes" else _MAX_BODY
-        if not 0 < length <= limit:
-            raise ValueError(f"The request body must be between 1 byte and {limit // 1024} KiB.")
-        return self.rfile.read(length)
+        if length <= 0:
+            raise ValueError("Provide a JSON request body.")
+        body = self.rfile.read(length)
+        if len(body) != length:
+            raise ValueError("The request ended before the complete draft arrived.")
+        return body
 
     def do_POST(self) -> None:
         if not self._authorize(api=True):

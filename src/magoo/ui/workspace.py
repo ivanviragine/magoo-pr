@@ -1241,6 +1241,7 @@ class Workspace:
                 preview_only=preview_only,
                 confirm_digest=confirm_digest,
                 summary=summary,
+                summary_only=summary and event == "COMMENT" and not bodies and not replies,
             )
             if result.get("posted"):
                 posted_at = store.now()
