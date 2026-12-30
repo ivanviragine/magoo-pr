@@ -13,7 +13,6 @@ import hashlib
 import json
 import os
 import re
-import subprocess
 import sys
 import threading
 from collections.abc import Callable, Iterator
@@ -84,42 +83,6 @@ def read_json(path: Path) -> Any:
         return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise StoreError(f"Cannot read {path}: {exc}") from None
-
-
-def project_files(root: Path, limit: int = 300) -> tuple[list[str], int]:
-    """Return up to ``limit`` shallowest relative paths plus total count."""
-    found: list[str] | None = None
-    if (root / ".git").exists():
-        with contextlib.suppress(OSError, subprocess.SubprocessError):
-            done = subprocess.run(
-                [
-                    "git",
-                    "-C",
-                    str(root),
-                    "ls-files",
-                    "-z",
-                    "--cached",
-                    "--others",
-                    "--exclude-standard",
-                ],
-                capture_output=True,
-                timeout=20,
-                check=False,
-            )
-            if done.returncode == 0:
-                found = [item for item in done.stdout.decode(errors="replace").split("\0") if item]
-    if found is None:
-        found = []
-        for folder, dirs, files in os.walk(root):
-            dirs[:] = [
-                name for name in dirs if not name.startswith(".") and name not in _SKIPPED_DIRS
-            ]
-            base = Path(folder).relative_to(root)
-            found += [(base / name).as_posix() for name in files if not name.startswith(".")]
-            if len(found) > 50 * limit:
-                break
-    unique = sorted(set(found), key=lambda path: (path.count("/"), path))
-    return unique[:limit], len(unique)
 
 
 class RunFolder:

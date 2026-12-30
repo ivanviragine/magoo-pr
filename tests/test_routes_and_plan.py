@@ -187,17 +187,14 @@ def test_plan_keeps_cursor_and_grok_seats_on_distinct_routes(
     ("tool", "hook_file"),
     [(AIToolID.CURSOR, ".cursor/hooks.json"), (AIToolID.GROK, ".grok/hooks/project.json")],
 )
-def test_review_requires_hook_block_for_projects_with_hooks(
+def test_project_hooks_use_owned_launch_folders(
     tool: AIToolID, hook_file: str, tmp_path: Path
 ) -> None:
     hooks = tmp_path / hook_file
     hooks.parent.mkdir(parents=True)
-    assert (
-        plan_mod.review_restrictions(tool, baseline=False, project=tmp_path) == plan_mod.READ_ONLY
-    )
+    assert plan_mod._project_baseline(tool, tmp_path, False)
     hooks.write_text('{"hooks":{"preToolUse":[{"command":"true"}]}}', encoding="utf-8")
-    required = plan_mod.review_restrictions(tool, baseline=False, project=tmp_path)
-    assert required == plan_mod.READ_ONLY | {RestrictionChannel.HOOKS}
+    assert not plan_mod._project_baseline(tool, tmp_path, False)
 
 
 @pytest.mark.parametrize("model", ["composer-2.5", "composer-2.5-fast"])
@@ -679,8 +676,9 @@ def test_owned_workspace_plan_reports_project_route_change(
     )
     assert not plan.refusals
     assert plan.companies == ["anthropic"]
-    assert "Local project settings would route through Amazon, Anthropic" in plan_mod.render_plan(
-        plan
+    assert (
+        "Local project settings would route through Amazon, Anthropic"
+        not in plan_mod.render_plan(plan)
     )
 
 
@@ -991,102 +989,35 @@ def test_approved_plan_allows_json_and_rejects_delivery_or_retention_changes(
     assert calls[0].plan_id == plan["plan_id"]
 
 
-def test_require_baseline_isolation_preflight_allows_enforced_and_refuses_unverified(
-    repo_with_branch: Path, magoo_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_project_review_preflight_ignores_legacy_isolation(
+    repo_with_branch: Path, magoo_home: Path, tmp_path: Path
 ) -> None:
     target = branch_target.resolve(repo_with_branch, "feature")
-
-    def preflight_with_capability(
-        request: api.AskRequest, *, enforces_outside_reads: bool
-    ) -> api.PreflightReport:
-        restrictions = [
-            Restriction(channel=RestrictionChannel.FILE_EDITS, state=RestrictionState.ENFORCED),
-            Restriction(channel=RestrictionChannel.SHELL_WRITES, state=RestrictionState.ENFORCED),
-        ]
-        unmet: list[Restriction] = []
-        if RestrictionChannel.READS_OUTSIDE_WORKSPACE in request.require_blocked:
-            if enforces_outside_reads:
-                restrictions.append(
-                    Restriction(
-                        channel=RestrictionChannel.READS_OUTSIDE_WORKSPACE,
-                        state=RestrictionState.ENFORCED,
-                    )
-                )
-            else:
-                unmet.append(
-                    Restriction(
-                        channel=RestrictionChannel.READS_OUTSIDE_WORKSPACE,
-                        state=RestrictionState.NOT_ENFORCED,
-                        mechanism="sandbox does not restrict reads",
-                    )
-                )
-        return api.PreflightReport(
-            provenance=CliProvenance(tool=request.backend.tool, installed_version="1.0.0"),
-            restrictions=tuple(restrictions),
-            unmet=tuple(unmet),
-        )
-
-    # Default policy allows unverified Codex baseline and renders its effective restriction.
-    default_cfg = resolve_run_config(
-        repo_root=repo_with_branch,
-        trusted_source=target.trusted_source,
-        recipe_ref="standard",
-        overrides={"tool": "codex"},
-    )
-    default_plan, _ = plan_mod.build_plan(
-        repo_root=repo_with_branch,
-        target=target,
-        config=default_cfg,
-        preflight=lambda req: preflight_with_capability(req, enforces_outside_reads=False),
-        env={},
-        home=tmp_path,
-    )
-    assert default_plan.refusals == []
-    assert default_plan.require_baseline_isolation is False
-    rendered_default = plan_mod.render_plan(default_plan)
-    assert "reads_outside_workspace: unverified" in rendered_default
-
-    # Strict baseline isolation policy refuses an unverified backend at preflight.
-    strict_cfg = resolve_run_config(
+    config = resolve_run_config(
         repo_root=repo_with_branch,
         trusted_source=target.trusted_source,
         recipe_ref="standard",
         overrides={"tool": "codex", "require_baseline_isolation": True},
     )
-    refused_plan, _ = plan_mod.build_plan(
+    baseline = []
+
+    def preflight(request: api.AskRequest) -> PreflightReport:
+        if not request.allow_skills:
+            baseline.append(request)
+            assert request.inspection_root == request.workspace.path
+            assert request.inspection_root != repo_with_branch
+            assert (request.workspace.path / "app.py").is_file()
+            assert request.require_blocked == plan_mod.READ_ONLY
+        return fake_preflight(request)
+
+    plan, _ = plan_mod.build_plan(
         repo_root=repo_with_branch,
         target=target,
-        config=strict_cfg,
-        preflight=lambda req: preflight_with_capability(req, enforces_outside_reads=False),
+        config=config,
+        preflight=preflight,
         env={},
         home=tmp_path,
     )
-    assert refused_plan.require_baseline_isolation is True
-    assert any("cannot verify outside-workspace read isolation" in r for r in refused_plan.refusals)
-
-    # Enforced backend passes preflight and `magoo check` reproduces `--require-baseline-isolation`.
-    monkeypatch.setattr(
-        api,
-        "preflight",
-        lambda req: preflight_with_capability(req, enforces_outside_reads=True),
-    )
-    cli = CliRunner().invoke(
-        app,
-        [
-            "check",
-            "branch",
-            "feature",
-            "-C",
-            str(repo_with_branch),
-            "--tool",
-            "codex",
-            "--require-baseline-isolation",
-            "--json",
-        ],
-    )
-    assert cli.exit_code == 0, cli.output
-    planned = json.loads(cli.stdout)
-    assert planned["require_baseline_isolation"] is True
-    assert "--require-baseline-isolation" in planned["run_command"]
-    baseline_seat = next(s for s in planned["seats"] if s["stage"] == "baseline")
-    assert baseline_seat["restrictions"]["reads_outside_workspace"] == "enforced"
+    assert not plan.require_baseline_isolation and len(baseline) == 1
+    assert not plan.refusals
+    assert not baseline[0].workspace.path.exists()

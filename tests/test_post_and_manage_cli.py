@@ -94,7 +94,7 @@ def _seed_pr_run(
 
     def fake_ask(request: AskRequest, **_kwargs: object) -> AskResult:
         payload: dict[str, object]
-        if "blind baseline code review" in request.prompt:
+        if "Do not invoke skills" in request.prompt:
             payload = {"concerns": [], "no_concerns_reason": "No baseline findings."}
         elif "Final Challenge (Phase 9)" in request.prompt:
             payload = {
@@ -517,7 +517,7 @@ def test_runs_report_note_dismiss_explain_recipe_and_setup(
         app, ["explain", "-r", "deep", "--stage", "baseline", "-C", str(repo_with_branch)]
     )
     assert exp_res.exit_code == 0
-    assert "blind baseline" in exp_res.stdout.lower()
+    assert "Do not invoke skills" in exp_res.stdout
 
     rec_list = runner.invoke(app, ["recipe", "list", "-C", str(repo_with_branch), "--json"])
     assert rec_list.exit_code == 0

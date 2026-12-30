@@ -195,10 +195,10 @@ def test_pipeline_passes_related_snapshot_via_read_only_readable_dirs(
     captured: list[Path] = []
 
     def fake_ask(request: AskRequest, **_kwargs: object) -> AskResult:
-        if "blind baseline code review" in request.prompt:
-            assert not request.readable_dirs
+        if "Do not invoke skills" in request.prompt:
+            assert all(not (d / "contract.txt").is_file() for d in request.readable_dirs)
             return _reply(request, {"concerns": [], "no_concerns_reason": "Unchanged contract."})
-        checkout, snap = request.readable_dirs
+        checkout, snap, *_ = request.readable_dirs
         assert (checkout / "app.py").is_file()
         captured.append(snap)
         assert snap != sibling.resolve()

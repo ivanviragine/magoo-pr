@@ -59,7 +59,9 @@ Every new review plan runs Phases 0–9, including model turns with empty
 candidate lists. Phase 9 runs in a fresh session and inherits the draft
 challenger's configuration unless you customize it. Older recipe files with
 `baseline: null` inherit the challenger's tool, model, and effort for the
-diff-only baseline. Saved runs retain their original plan on resume.
+first review. It runs alongside the lens reviewers with read access to the
+pinned project and native instructions. Magoo ignores older baseline extras
+and `require_baseline_isolation`. Saved runs retain their original plans.
 
 If you copied an earlier `deep` or `paranoid` starter with `model: gpt-6.2`,
 update the baseline and correctness reviewer to `gpt-6.2-sol` or
@@ -112,6 +114,30 @@ A personal, project, or explicitly selected recipe file uses its fixed
 `turn_timeout` (15 minutes if omitted). `--timeout SECONDS` sets a fixed
 budget for any recipe and accepts up to 21,600 seconds.
 
+## Inspection and reviewer tests
+
+Magoo requests read-only Git and search on the checkout used for preview
+and review. Crossby reports live access, a read-only helper, saved Git
+output or a file inventory according to backend support. Older recipes
+with `search_commands: true` use the same inspection tools.
+
+To run specific tests, add shell commands to a reviewer's recipe entry.
+
+```yaml
+reviewers:
+  - id: correctness
+    lenses: all
+    tests:
+      - python -m pytest tests/test_parser.py
+```
+
+Each requesting reviewer gets a separate disposable checkout with the
+reviewed changes. Commands run as your user with the selected timeout per
+command. Only that reviewer gets the results and log paths. Logs remain
+under `test-results/<reviewer>/` in the run directory. Other seats see the
+original tree. The first pass runs without recipe tests. For external PRs,
+project recipes come from the pinned base.
+
 ## Per-run CLI options
 
 The same review options work on `pr`, `branch`, `local`, and `stash` and on their
@@ -127,7 +153,7 @@ material, provider preflight, and the reproducible review command.
 | Reviewers and seat resources | `--seat` (alias `--reviewer`), `--seat-options` |
 | Scope and context | `--lens`, `-w` / `--weight`, `-i` / `--instruction`, `--context`, `--no-auto-context`, `--repo`, `--release-context` |
 | Reporting and PR delivery | `--min-priority`, `--confidence`, `--max-findings`, `--verbosity`, `--post`, `--max-comments`, `--json` |
-| Execution and follow-up | `--require-baseline-isolation`, `--timeout` (seconds, up to 21600), `--keep-worktree`, `--prior`, `--plan` (review only) |
+| Execution and follow-up | `--timeout` (seconds, up to 21600), `--keep-worktree`, `--prior`, `--plan` (review only) |
 
 - Repeat `--seat LENSES:TOOL[:MODEL[:EFFORT]]` to replace the recipe's reviewer
   seats. `--seat security:claude::high` uses the configured Claude model or the profile default with high

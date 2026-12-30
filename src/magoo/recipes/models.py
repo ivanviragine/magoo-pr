@@ -116,6 +116,7 @@ class ReviewerSeat(Seat):
     """One parallel reviewer seat with its assigned review lenses."""
 
     id: str = "reviewer"
+    tests: tuple[str, ...] = ()
     lenses: tuple[str, ...] | Literal["all"] = "all"
     lens_instructions: dict[str, str] = Field(default_factory=dict)
 
@@ -351,6 +352,4 @@ class ResolvedRunConfig(BaseModel):
             rows.append(("scoped lenses", ", ".join(self.scoped_lenses)))
         if self.weight:
             rows.append(("weighted", ", ".join(self.weight)))
-        if self.require_baseline_isolation:
-            rows.append(("baseline isolation", "required"))
         return rows

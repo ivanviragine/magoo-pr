@@ -271,6 +271,7 @@ def resolve(repo_root: Path, number: int | str, base: str | None = None) -> Revi
             "base_ref": meta.base_ref,
             "base_sha": meta.base_sha,
             "comparison_base_sha": resolved_ref,
+            "fork_point": fork_point,
             "is_draft": str(meta.is_draft),
         },
         trusted_source=TrustedSource(

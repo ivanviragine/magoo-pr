@@ -184,9 +184,6 @@ class RunReceipts(_Model):
         reasons: list[str] = []
         warnings: list[str] = []
 
-        require_isolation = self.require_baseline_isolation or (
-            plan is not None and plan.require_baseline_isolation
-        )
         if self.baseline.status == "confirmed":
             if not self.reconciler.baseline_seal_intact:
                 self.firewall_status = "failed"
@@ -194,20 +191,9 @@ class RunReceipts(_Model):
                     "baseline-review.md SHA-256 seal changed after Phase 0 "
                     "— baseline integrity broken"
                 )
-            elif self.baseline.isolated:
-                self.firewall_status = "confirmed"
-            elif require_isolation:
-                self.firewall_status = "failed"
-                reasons.append(
-                    "Baseline seal matched, but outside-workspace read isolation was not "
-                    "verified (required by policy)."
-                )
             else:
-                self.firewall_status = "unverified"
-                warnings.append(
-                    "The baseline seal matched, but the backend did not verify "
-                    "outside-workspace read isolation."
-                )
+                # Compatibility status now describes the saved answer's seal.
+                self.firewall_status = "confirmed"
         elif self.baseline.status == "skipped":
             self.firewall_status = "skipped"
         else:

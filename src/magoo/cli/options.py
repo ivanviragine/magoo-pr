@@ -152,13 +152,6 @@ ProvidersOpt = Annotated[
     list[str] | None,
     typer.Option("--providers", hidden=True),
 ]
-RequireBaselineIsolation = Annotated[
-    bool | None,
-    typer.Option(
-        "--require-baseline-isolation/--no-require-baseline-isolation",
-        help="Require the Phase 0 baseline backend to block reads outside its workspace.",
-    ),
-]
 Rigor = Annotated[
     str | None,
     typer.Option(
@@ -322,7 +315,6 @@ def _review_overrides(
     ] = None,
     seat_options: SeatOptions = None,
     providers: ProvidersOpt = None,
-    require_baseline_isolation: RequireBaselineIsolation = None,
     rigor: Rigor = None,
     lens: Lens = None,
     weight: Weight = None,
@@ -395,8 +387,6 @@ def replay_review_options(overrides: dict[str, Any]) -> list[str]:
         if isinstance(value, bool):
             if value:
                 switches.append(flag)
-            elif name == "require_baseline_isolation":
-                switches.append(f"--no-{flag[2:]}")
         elif isinstance(value, list):
             for item in value:
                 repeated.extend((flag, str(item)))

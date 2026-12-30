@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 import contextlib
 import difflib
 import json
@@ -33,14 +32,12 @@ from magoo.engine.plan import (
     verify_target_material,
 )
 from magoo.engine.runner import (
-    CANNOT_SEARCH_TOOLS,
     AskFn,
     SeatUpdate,
     StoppedError,
     TurnOutcome,
     TurnRunner,
 )
-from magoo.engine.workspaces import review_directory
 from magoo.findings import evidence as ev
 from magoo.findings.models import (
     Disagreement,
@@ -84,16 +81,19 @@ from magoo.report.diff import DiffIndex
 from magoo.report.walk import parse_anchor
 from magoo.review_events import EventType
 from magoo.sandbox import related as related_snapshots
-from magoo.sandbox.worktree import Sandbox, create_detached_worktree, write_untracked_snapshot
-from magoo.targets.base import ReviewTarget, UntrackedSnapshot
+from magoo.sandbox.worktree import (
+    Sandbox,
+    create_detached_worktree,
+    temporary_checkout,
+)
+from magoo.sandbox.worktree import materialize_meta as _materialize_meta
+from magoo.targets.base import ReviewTarget
 from magoo.targets.ci import CISnapshot, verify_ci_evidence
 from magoo.usage import finished_attempts, recorded_usage
 
 log = structlog.get_logger(__name__)
 
-_MAX_INLINE_BASELINE_DIFF_BYTES = 180_000
 _MAX_PRIOR_DIFF_LINES = 400
-_MAX_PARALLEL_SEATS = 5
 
 
 @dataclass(slots=True)
@@ -256,6 +256,7 @@ def execute_run(
         project=repo_root,
         diff_lines=len(diff_text.splitlines()),
         rejected_dir=run.rejected_outputs,
+        inspection_range=plan.target.inspection_range(meta, repo_root),
     )
 
     def _progress(msg: str) -> None:
@@ -266,12 +267,11 @@ def execute_run(
     receipts = rc.RunReceipts(
         recipe=plan.recipe,
         scoped_lenses=list(plan.scoped_lenses),
-        require_baseline_isolation=plan.require_baseline_isolation,
     )
     if resume and run.receipts.is_file():
         with contextlib.suppress(Exception):
             receipts = rc.RunReceipts.model_validate(store.read_json(run.receipts))
-            receipts.require_baseline_isolation = plan.require_baseline_isolation
+            receipts.require_baseline_isolation = False
 
     if plan.requires_full_phases and plan.combine_challenge_and_classify:
         raise ValueError("The saved plan combines stages that must run separately.")
@@ -376,17 +376,6 @@ def execute_run(
                 prior_files.update(_recover_files(prior_folder, missing))
         current_files = _snapshot_touched_files(run, run.worktree, touched, checkout_revision)
 
-        # Precompute file list once for Antigravity CLI seats.
-        file_list_cache: tuple[list[str], int] | None = None
-
-        def _files_for(seat: PlanSeat) -> tuple[list[str], int] | None:
-            nonlocal file_list_cache
-            if seat.tool not in CANNOT_SEARCH_TOOLS or seat.search_commands:
-                return None
-            if file_list_cache is None:
-                file_list_cache = store.project_files(run.worktree, 300)
-            return file_list_cache
-
         target_summary = (
             f"{plan.target.kind} — {plan.target.label} "
             f"(base `{plan.target.base or 'unspecified'}`, {plan.target.files_changed} file(s))"
@@ -412,31 +401,24 @@ def execute_run(
             if baseline_seat is None:
                 return None, None
             reused = _try_reuse(kept_turns, "baseline", "baseline", BaselineOutput)
-            if reused is not None and (not plan.require_baseline_isolation or reused.isolated):
+            if reused is not None:
                 runner.notify(SeatUpdate("baseline", baseline_seat.id, "reused"))
                 return reused.parsed, reused
-            with review_directory(run.worktree) as empty_path:
-                diff_bytes = len(diff_text.encode("utf-8"))
-                diff_file_name: str | None = None
-                if diff_bytes > _MAX_INLINE_BASELINE_DIFF_BYTES:
-                    diff_file_name = "target.diff"
-                    (empty_path / diff_file_name).write_text(diff_text, encoding="utf-8")
-                prompt_text = prompts.baseline_prompt(
-                    diff_text=diff_text,
-                    target_label=plan.target.label,
-                    base_ref=plan.target.base,
-                    diff_file_name=diff_file_name,
-                )
-                out = runner.run_turn(
-                    seat=baseline_seat,
-                    phase="baseline",
-                    prompt=prompt_text,
-                    workspace=api.ProjectWorkspace(path=empty_path),
-                    model_cls=BaselineOutput,
-                    readable_dirs=(),
-                    require_baseline_isolation=plan.require_baseline_isolation,
-                )
-                return out.parsed, out
+            prompt_text = prompts.baseline_prompt(
+                target_label=plan.target.label,
+                patch=str(diff_path),
+                intent=meta.get("intent", "") if plan.target.kind == "pr" else "",
+            )
+            out = runner.run_project_turn(
+                seat=baseline_seat,
+                phase="baseline",
+                prompt=prompt_text,
+                worktree=run.worktree,
+                inputs=inputs,
+                model_cls=BaselineOutput,
+                readable_dirs=diff_dirs,
+            )
+            return out.parsed, out
 
         def _run_reviewer(seat: PlanSeat) -> tuple[str, ReviewerOutput | None, TurnOutcome]:
             def _validate_reviewer(parsed: ReviewerOutput) -> list[str]:
@@ -451,6 +433,27 @@ def execute_run(
             if reused is not None:
                 runner.notify(SeatUpdate("reviewer", seat.id, "reused"))
                 return seat.id, reused.parsed, reused
+            test_dirs = []
+            test_results = ""
+            if seat.tests:
+                from magoo.engine.testing import run_tests
+
+                log_dir = run.path / "test-results" / seat.id
+                try:
+                    test_results, test_status = run_tests(
+                        repo_root,
+                        checkout_revision,
+                        meta,
+                        log_dir,
+                        seat.tests,
+                        stop_event,
+                        plan.turn_timeout,
+                    )
+                    test_dirs.append(log_dir)
+                    _progress(f"{seat.id}: recipe tests {test_status}. Logs in {log_dir}")
+                except (OSError, RuntimeError) as exc:
+                    test_results = f"\n\nRecipe tests could not run. {exc}"
+                    _progress(f"{seat.id}: {test_results.strip()}")
             prompt_text = prompts.reviewer_prompt(
                 seat_id=seat.id,
                 lenses=seat.lenses,
@@ -467,8 +470,6 @@ def execute_run(
                 related_snapshots=related_pairs,
                 omissions=omissions,
                 release_context=inputs.release_context,
-                search_commands=seat.search_commands,
-                files=_files_for(seat),
                 ci_block=reviewer_ci_block,
                 lens_catalog={
                     item.id: (item.heading, item.instructions) for item in plan.custom_lenses
@@ -478,126 +479,126 @@ def execute_run(
             out = runner.run_project_turn(
                 seat=seat,
                 phase="reviewer",
-                prompt=prompt_text,
+                prompt=prompt_text + test_results,
                 worktree=run.worktree,
                 inputs=inputs,
                 model_cls=ReviewerOutput,
                 validate_extra=_validate_reviewer,
-                readable_dirs=[*related_dirs, *diff_dirs],
+                readable_dirs=[*related_dirs, *diff_dirs, *test_dirs],
             )
             return seat.id, out.parsed, out
 
-        diff_dirs: list[Path] = []
-        diff_path = run.diff
-        if plan.prior is not None or len(diff_text.encode("utf-8")) > prompts.MAX_INLINE_DIFF_BYTES:
-            diff_dir = run.path / "review-material"
-            diff_dir.mkdir(exist_ok=True)
-            diff_path = diff_dir / "target.diff"
-            diff_path.write_text(diff_text, encoding="utf-8")
-            diff_dirs.append(diff_dir)
+        diff_dir = run.path / "review-material"
+        diff_dir.mkdir(exist_ok=True)
+        diff_path = diff_dir / "target.diff"
+        diff_path.write_text(diff_text, encoding="utf-8")
+        diff_dirs = [diff_dir]
 
-        parallel_baseline = baseline_seat is not None and baseline_seat.tool == "claude"
-        separate_baseline = (
-            _run_baseline() if baseline_seat is not None and not parallel_baseline else None
-        )
-        worker_count = min(_MAX_PARALLEL_SEATS, len(reviewer_seats) + int(parallel_baseline))
-        b_label = "blind baseline + " if parallel_baseline else ""
-        _progress(f"Stage 1: {b_label}{len(reviewer_seats)} reviewer seat(s) in parallel")
+        worker_count = len(reviewer_seats) + int(baseline_seat is not None)
+        _progress(f"Stage 1: {worker_count} reviewer seat(s) in parallel")
         with ThreadPoolExecutor(max_workers=max(1, worker_count)) as pool:
-            baseline_future = pool.submit(_run_baseline) if parallel_baseline else None
+            baseline_future = pool.submit(_run_baseline) if baseline_seat else None
             reviewer_futures = [pool.submit(_run_reviewer, seat) for seat in reviewer_seats]
 
-            baseline_result = baseline_future.result() if baseline_future else separate_baseline
-            if baseline_result is not None:
-                baseline_output, b_turn = baseline_result
-                assert b_turn is not None
-                if baseline_output is not None and b_turn.turn_id is not None:
-                    baseline_turn_id = b_turn.turn_id
-                    observed_families["baseline"] = b_turn.family
-                    if not (b_turn.reused and run.baseline_md.is_file()):
-                        run.baseline_md.write_text(
-                            art.render_baseline_md(baseline_output), encoding="utf-8"
+        # Keep the first answer outside the project and out of peer prompts.
+        baseline_result = baseline_future.result() if baseline_future else None
+        if baseline_result is not None:
+            baseline_output, b_turn = baseline_result
+            assert b_turn is not None
+            if baseline_output is not None and b_turn.turn_id is not None:
+                baseline_turn_id = b_turn.turn_id
+                observed_families["baseline"] = b_turn.family
+                answer = art.render_baseline_md(baseline_output).encode()
+                sealed_sha = store.sha256(answer)
+                if b_turn.reused and receipts.baseline.sha256:
+                    expected = receipts.baseline.sha256
+                    if expected != sealed_sha or not rc.verify_baseline_seal(run, expected):
+                        receipts.reconciler.baseline_seal_intact = False
+                        stage1_failures.append(
+                            Failure(
+                                who="baseline",
+                                phase="baseline",
+                                cause="Saved first-pass answer changed.",
+                            )
                         )
-                    sealed_sha = (
-                        receipts.baseline.sha256
-                        if (b_turn.reused and receipts.baseline.sha256)
-                        else store.sha256(run.baseline_md.read_bytes())
-                    )
-                    receipts.baseline = rc.BaselineReceipt(
-                        status="confirmed",
-                        sha256=sealed_sha,
-                        concern_ids=[c.id for c in baseline_output.concerns],
-                        tool=b_turn.tool,
-                        model=b_turn.model,
-                        version=b_turn.version,
-                        duration_s=round(b_turn.duration_s, 2),
-                        tool_steps=b_turn.tool_steps,
-                        turn_id=b_turn.turn_id,
-                        isolated=b_turn.isolated,
-                    )
+                    sealed_sha = expected
                 else:
-                    err = b_turn.error or "baseline failed"
-                    stage1_failures.append(Failure(who="baseline", phase="baseline", cause=err))
-                    receipts.baseline = rc.BaselineReceipt(
+                    run.baseline_md.write_bytes(answer)
+                receipts.baseline = rc.BaselineReceipt(
+                    status="confirmed",
+                    sha256=sealed_sha,
+                    concern_ids=[c.id for c in baseline_output.concerns],
+                    tool=b_turn.tool,
+                    model=b_turn.model,
+                    version=b_turn.version,
+                    duration_s=round(b_turn.duration_s, 2),
+                    tool_steps=b_turn.tool_steps,
+                    turn_id=b_turn.turn_id,
+                    isolated=b_turn.isolated,
+                )
+            else:
+                err = b_turn.error or "baseline failed"
+                stage1_failures.append(Failure(who="baseline", phase="baseline", cause=err))
+                receipts.baseline = rc.BaselineReceipt(
+                    status="failed",
+                    tool=b_turn.tool,
+                    model=b_turn.model,
+                    version=b_turn.version,
+                    duration_s=round(b_turn.duration_s, 2),
+                    tool_steps=b_turn.tool_steps,
+                    error=err,
+                )
+        else:
+            receipts.baseline = rc.BaselineReceipt(status="skipped")
+
+        receipts.reviewers = []
+        for future, seat in zip(reviewer_futures, reviewer_seats, strict=True):
+            seat_id, parsed_rev, r_turn = future.result()
+            if parsed_rev is not None and r_turn.turn_id is not None:
+                reviewer_outputs[seat_id] = parsed_rev
+                observed_families[seat_id] = r_turn.family
+                reviewer_turns[seat_id] = r_turn.turn_id
+                headings = {item.id: item.heading for item in plan.custom_lenses}
+                covered = sorted(
+                    {
+                        slug
+                        for note in parsed_rev.lens_notes
+                        if (slug := resolve_lens(note.lens, extra=headings)) is not None
+                    }
+                )
+                missing_lenses = [lens for lens in seat.lenses if lens not in covered]
+                receipts.reviewers.append(
+                    rc.ReviewerReceipt(
+                        seat_id=seat_id,
+                        status="confirmed" if not missing_lenses else "failed",
+                        lenses_assigned=list(seat.lenses),
+                        lenses_covered=covered,
+                        lenses_missing=missing_lenses,
+                        tool=r_turn.tool,
+                        model=r_turn.model,
+                        version=r_turn.version,
+                        duration_s=round(r_turn.duration_s, 2),
+                        tool_steps=r_turn.tool_steps,
+                        turn_id=r_turn.turn_id,
+                    )
+                )
+            else:
+                err = r_turn.error or "reviewer failed"
+                stage1_failures.append(Failure(who=seat_id, phase="reviewer", cause=err))
+                receipts.reviewers.append(
+                    rc.ReviewerReceipt(
+                        seat_id=seat_id,
                         status="failed",
-                        tool=b_turn.tool,
-                        model=b_turn.model,
-                        version=b_turn.version,
-                        duration_s=round(b_turn.duration_s, 2),
-                        tool_steps=b_turn.tool_steps,
+                        lenses_assigned=list(seat.lenses),
+                        lenses_missing=list(seat.lenses),
+                        tool=r_turn.tool,
+                        model=r_turn.model,
+                        version=r_turn.version,
+                        duration_s=round(r_turn.duration_s, 2),
+                        tool_steps=r_turn.tool_steps,
                         error=err,
                     )
-            else:
-                receipts.baseline = rc.BaselineReceipt(status="skipped")
-
-            receipts.reviewers = []
-            for future, seat in zip(reviewer_futures, reviewer_seats, strict=True):
-                seat_id, parsed_rev, r_turn = future.result()
-                if parsed_rev is not None and r_turn.turn_id is not None:
-                    reviewer_outputs[seat_id] = parsed_rev
-                    observed_families[seat_id] = r_turn.family
-                    reviewer_turns[seat_id] = r_turn.turn_id
-                    headings = {item.id: item.heading for item in plan.custom_lenses}
-                    covered = sorted(
-                        {
-                            slug
-                            for note in parsed_rev.lens_notes
-                            if (slug := resolve_lens(note.lens, extra=headings)) is not None
-                        }
-                    )
-                    missing_lenses = [lens for lens in seat.lenses if lens not in covered]
-                    receipts.reviewers.append(
-                        rc.ReviewerReceipt(
-                            seat_id=seat_id,
-                            status="confirmed" if not missing_lenses else "failed",
-                            lenses_assigned=list(seat.lenses),
-                            lenses_covered=covered,
-                            lenses_missing=missing_lenses,
-                            tool=r_turn.tool,
-                            model=r_turn.model,
-                            version=r_turn.version,
-                            duration_s=round(r_turn.duration_s, 2),
-                            tool_steps=r_turn.tool_steps,
-                            turn_id=r_turn.turn_id,
-                        )
-                    )
-                else:
-                    err = r_turn.error or "reviewer failed"
-                    stage1_failures.append(Failure(who=seat_id, phase="reviewer", cause=err))
-                    receipts.reviewers.append(
-                        rc.ReviewerReceipt(
-                            seat_id=seat_id,
-                            status="failed",
-                            lenses_assigned=list(seat.lenses),
-                            lenses_missing=list(seat.lenses),
-                            tool=r_turn.tool,
-                            model=r_turn.model,
-                            version=r_turn.version,
-                            duration_s=round(r_turn.duration_s, 2),
-                            tool_steps=r_turn.tool_steps,
-                            error=err,
-                        )
-                    )
+                )
 
         receipts.write(run)
 
@@ -701,7 +702,6 @@ def execute_run(
                 related_dirs=[*related_dirs, *diff_dirs],
                 diff_text=diff_text,
                 diff_path=diff_path,
-                files_for=_files_for,
                 earlier_findings=earlier_findings,
                 prior_files=prior_files,
                 current_files=current_files,
@@ -732,7 +732,6 @@ def execute_run(
                 related_dirs=[*related_dirs, *diff_dirs],
                 diff_text=diff_text,
                 diff_path=diff_path,
-                files_for=_files_for,
                 earlier_findings=earlier_findings,
                 prior_files=prior_files,
                 current_files=current_files,
@@ -766,7 +765,6 @@ def execute_run(
                 reviewed_diff=_reviewed_diff(diff_text, diff_path),
                 related_pairs=related_pairs,
                 readable_dirs=[*related_dirs, *diff_dirs],
-                files=_files_for(final_challenge_seat),
                 ci_snapshot=ci_snapshot,
                 ci_block=ci_block,
                 deferred=deferred,
@@ -863,7 +861,6 @@ def _run_quick_stage2(
     related_dirs: list[Path],
     diff_text: str,
     diff_path: Path,
-    files_for: Any,
     earlier_findings: list[Finding],
     prior_files: dict[str, str | None],
     current_files: dict[str, str | None],
@@ -914,8 +911,6 @@ def _run_quick_stage2(
             prior_block=prior_block,
             reviewed_diff=_reviewed_diff(diff_text, diff_path),
             related_snapshots=related_pairs,
-            search_commands=challenger_seat.search_commands,
-            files=files_for(challenger_seat),
             ci_block=ci_block,
         )
         turn_out = runner.run_project_turn(
@@ -1063,7 +1058,6 @@ def _run_full_stages2_and_3(
     related_dirs: list[Path],
     diff_text: str,
     diff_path: Path,
-    files_for: Any,
     earlier_findings: list[Finding],
     prior_files: dict[str, str | None],
     current_files: dict[str, str | None],
@@ -1190,8 +1184,6 @@ def _run_full_stages2_and_3(
                 related_snapshots=related_pairs,
                 instructions=inputs.user_instructions,
                 reviewed_diff=_reviewed_diff(diff_text, diff_path),
-                search_commands=challenger_seat.search_commands,
-                files=files_for(challenger_seat),
                 ci_block=ci_block,
             )
             ch_out = runner.run_project_turn(
@@ -1327,8 +1319,6 @@ def _run_full_stages2_and_3(
             prior_block=prior_block,
             reviewed_diff=_reviewed_diff(diff_text, diff_path),
             related_snapshots=related_pairs,
-            search_commands=synthesizer_seat.search_commands,
-            files=files_for(synthesizer_seat),
         )
         syn_out = runner.run_project_turn(
             seat=synthesizer_seat,
@@ -1586,7 +1576,6 @@ def _run_final_challenge(
     reviewed_diff: str,
     related_pairs: list[tuple[str, str]],
     readable_dirs: list[Path],
-    files: tuple[list[str], int] | None,
     ci_snapshot: CISnapshot | None = None,
     ci_block: str = "",
     worktree: Path | None = None,
@@ -1669,8 +1658,6 @@ def _run_final_challenge(
         witnesses=witnesses,
         related_snapshots=related_pairs,
         instructions=inputs.user_instructions,
-        search_commands=seat.search_commands,
-        files=files,
         ci_block=ci_block,
         has_unclassified=bool(deferred_by_id),
     )
@@ -2384,6 +2371,7 @@ def run_discuss(
         initial_turn_counter=max_turn,
         project=repo_root,
         rejected_dir=run.rejected_outputs,
+        inspection_range=plan.target.inspection_range(meta, repo_root),
     )
 
     with tempfile.TemporaryDirectory(prefix="magoo-dig-") as tmp_dir:
@@ -2621,6 +2609,7 @@ def apply_finding_revision(
                 initial_turn_counter=max_turn,
                 project=repo_root,
                 rejected_dir=run.rejected_outputs,
+                inspection_range=plan.target.inspection_range(meta, repo_root),
             )
             final_seat = plan.final_challenge_seat()
             target_summary = (
@@ -2646,11 +2635,6 @@ def apply_finding_revision(
                         diff_path = diff_dir / "target.diff"
                         diff_path.write_text(diff_text, encoding="utf-8")
                         diff_dirs.append(diff_dir)
-                    files_for_seat = (
-                        store.project_files(wt_path, 300)
-                        if final_seat.tool in CANNOT_SEARCH_TOOLS and not final_seat.search_commands
-                        else None
-                    )
                     ci_snapshot = _load_ci_snapshot(meta)
                     ci_block = ci_snapshot.render_context_block() if ci_snapshot is not None else ""
                     gate_outcome = _run_final_challenge(
@@ -2667,7 +2651,6 @@ def apply_finding_revision(
                         reviewed_diff=_reviewed_diff(diff_text, diff_path),
                         related_pairs=related_pairs,
                         readable_dirs=[*related_dirs, *diff_dirs],
-                        files=files_for_seat,
                         ci_snapshot=ci_snapshot,
                         ci_block=ci_block,
                         worktree=wt_path,
@@ -2782,32 +2765,6 @@ def _restore_related_snapshots(
     return snapshots, pairs
 
 
-def _materialize_meta(meta: dict[str, Any], worktree: Path) -> None:
-    patch = meta.get("patch")
-    if patch:
-        from magoo.git.repo import GitError, run_git
-
-        with tempfile.TemporaryDirectory(prefix="magoo-patch-") as scratch:
-            patch_file = Path(scratch) / "target.patch"
-            patch_bytes = (
-                patch.encode("utf-8") if isinstance(patch, str) else base64.b64decode(patch["b64"])
-            )
-            patch_file.write_bytes(patch_bytes)
-            try:
-                run_git("apply", "--whitespace=nowarn", str(patch_file), cwd=worktree)
-            except GitError as exc:
-                log.warning("sandbox.patch_retry_3way", error=str(exc))
-                run_git("apply", "--3way", "--whitespace=nowarn", str(patch_file), cwd=worktree)
-
-    for entry in meta.get("untracked") or []:
-        snap = UntrackedSnapshot(
-            relative_path=Path(entry["path"]),
-            data=base64.b64decode(entry["b64"]),
-            mode=int(entry["mode"]),
-        )
-        write_untracked_snapshot(worktree, snap)
-
-
 def _finding_paths(findings: list[Finding]) -> list[str]:
     return [anchor[0] for finding in findings if (anchor := parse_anchor(finding.location))]
 
@@ -2824,16 +2781,10 @@ def _recover_files(run: store.RunFolder, missing: set[str]) -> dict[str, str | N
         plan = Plan.model_validate(store.read_json(run.plan))
         meta = store.read_json(run.target_meta)
         verify_target_material(plan, meta, run.diff.read_text(encoding="utf-8"))
-        with tempfile.TemporaryDirectory(prefix="magoo-prior-") as parent:
-            worktree = Path(parent) / "checkout"
-            create_detached_worktree(
-                run.root, worktree, plan.target.checkout_revision or meta["checkout_ref"]
-            )
-            try:
-                _materialize_meta(meta, worktree)
-                return _capture_files(worktree, missing)
-            finally:
-                Sandbox(worktree, run.root).cleanup()
+        with temporary_checkout(
+            run.root, plan.target.checkout_revision or meta["checkout_ref"], meta
+        ) as worktree:
+            return _capture_files(worktree, missing)
     except (ValueError, RuntimeError, KeyError, OSError) as exc:
         log.info("prior.material_unavailable", reason=str(exc))
         return {}
@@ -2892,7 +2843,8 @@ def _capture_files(worktree: Path, files: set[str]) -> dict[str, str | None]:
 
 
 def _restore_committed(run: store.RunFolder) -> tuple[dict[tuple[str, str], TurnOutcome], int]:
-    kept: dict[tuple[str, str], TurnOutcome] = {}
+    first: dict[tuple[str, str], TurnOutcome] = {}
+    comparisons: dict[tuple[str, str], TurnOutcome] = {}
     max_num = 0
     for event in store.read_events(run.events):
         turn = str(event.data.get("turn") or "")
@@ -2901,6 +2853,12 @@ def _restore_committed(run: store.RunFolder) -> tuple[dict[tuple[str, str], Turn
         if event.type is EventType.MESSAGE_COMMITTED:
             phase = str(event.data.get("phase") or "")
             who = str(event.data.get("participant") or "")
+            # A second interruption can leave only the replacement draft in the journal.
+            if phase in {"baseline", "reviewer"}:
+                comparisons.clear()
+                kept = first
+            else:
+                kept = comparisons
             kept[(phase, who)] = TurnOutcome(
                 turn_id=turn,
                 parsed=None,
@@ -2916,7 +2874,7 @@ def _restore_committed(run: store.RunFolder) -> tuple[dict[tuple[str, str], Turn
                 isolated=bool(event.data.get("isolated")),
                 discarded=tuple(str(note) for note in event.data.get("discarded") or ()),
             )
-    return kept, max_num
+    return first | comparisons, max_num
 
 
 def _try_reuse(

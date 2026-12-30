@@ -452,8 +452,6 @@ def _review_evidence(
         parts.append(f"<p>Stage receipts {detail} (<code>receipts.json</code>).</p>")
     else:
         seal_label = "intact" if receipts.reconciler.baseline_seal_intact else "broken"
-        isolation_label = "verified" if receipts.baseline.isolated else "unverified"
-        policy_suffix = " (required by policy)" if receipts.require_baseline_isolation else ""
         ci_counts = receipts.ci_counts or {}
         ci_sha = receipts.ci_commit_sha[:10] if receipts.ci_commit_sha else "unspecified"
         passed = receipts.overall_passed
@@ -466,9 +464,13 @@ def _review_evidence(
                 ),
             ),
             _fact(
-                "Baseline isolation",
-                _chip(receipts.firewall_status),
-                _esc(f"seal {seal_label} · read isolation {isolation_label}{policy_suffix}"),
+                "First-pass answer",
+                _chip(receipts.baseline.status),
+                _esc(
+                    f"seal {seal_label}"
+                    if receipts.baseline.status == "confirmed"
+                    else "not sealed"
+                ),
             ),
             _fact(
                 "Existing CI evidence",

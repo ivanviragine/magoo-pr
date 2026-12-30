@@ -268,15 +268,19 @@ def _reconcile_payload(
     }
 
 
-def test_standard_pipeline_enforces_isolated_baseline_and_verifies_receipts(
-    repo_with_branch: Path, magoo_home: Path, tmp_path: Path
+@pytest.mark.parametrize("tool", ["claude", "codex"])
+def test_standard_pipeline_reviews_the_project_and_verifies_receipts(
+    repo_with_branch: Path, magoo_home: Path, tmp_path: Path, tool: str
 ) -> None:
+    from threading import Barrier
+
+    together = Barrier(2, timeout=6)
     target = branch_target.resolve(repo_with_branch, "feature")
     config = resolve_run_config(
         repo_root=repo_with_branch,
         trusted_source=target.trusted_source,
         recipe_ref="standard",
-        overrides={"tool": "claude"},
+        overrides={"tool": tool},
     )
     plan, inputs = build_plan(
         repo_root=repo_with_branch,
@@ -300,13 +304,19 @@ def test_standard_pipeline_enforces_isolated_baseline_and_verifies_receipts(
         p = request.prompt
         if "Final Challenge (Phase 9)" in p:
             return _ok_result(request, _final_challenge_payload(p))
-        if "blind baseline code review" in p:
+        if "Do not invoke skills" in p:
+            together.wait()
             seen_baseline_workspace.append(request.workspace.path)
-            assert request.readable_dirs == ()
-            assert RestrictionChannel.READS_OUTSIDE_WORKSPACE in request.require_blocked
-            assert not (request.workspace.path / "app.py").exists()
+            assert request.inspection_root == run_folder.worktree
+            assert request.workspace.path == run_folder.worktree
+            assert (request.workspace.path / "app.py").is_file()
+            assert not request.allow_skills
+            assert RestrictionChannel.READS_OUTSIDE_WORKSPACE not in request.require_blocked
+            assert (request.readable_dirs[0] / "target.diff").is_file()
             return _ok_result(request, _baseline_payload())
         if "Phases 2-4" in p:
+            together.wait()
+            assert not run_folder.baseline_md.exists()
             return _ok_result(request, _reviewer_payload(list(LENSES)))
         if "Phase 5 (Adversarial Challenge)" in p:
             return _ok_result(request, _challenge_payload(["F1"]))
@@ -334,12 +344,11 @@ def test_standard_pipeline_enforces_isolated_baseline_and_verifies_receipts(
     json_output = json.loads(_as_json(result))
     assert json_output["gate_passed"] is True
     assert json_output["classification_status"] == "findings"
-    assert {seat["model"] for seat in json_output["seats"]} == {"claude-sonnet-5.6"}
+    assert {seat["model"] for seat in json_output["seats"]} == {s.model for s in plan.seats}
     for event in store.read_events(run_folder.events):
         if event.type is EventType.TURN_FINISHED:
             provenance = event.data["provenance"]
-            assert provenance["requested_model"] == "claude-sonnet-5.6"
-            assert provenance["observed_model"] == "claude-sonnet-5.6"
+            assert provenance["requested_model"] == provenance["observed_model"]
     assert "Evidence/trigger" in json_output["findings"][0]["body"]
     assert result.receipts.reconciler.baseline_seal_intact is True
     assert result.receipts.baseline.sha256 != ""
@@ -350,6 +359,10 @@ def test_standard_pipeline_enforces_isolated_baseline_and_verifies_receipts(
     assert (run_folder.path / "comments-draft.md").is_file()
     assert (run_folder.path / "report.html").is_file()
     assert "Division by zero" in (run_folder.path / "report.html").read_text(encoding="utf-8")
+    result.receipts.reconciler.baseline_seal_intact = False
+    result.receipts.evaluate(plan=plan)
+    assert not result.receipts.overall_passed
+    assert result.receipts.firewall_status == "failed"
 
 
 @pytest.mark.parametrize("explicit_final_seat", [True, False])
@@ -390,7 +403,7 @@ def test_quick_recipe_runs_every_phase_even_with_no_findings(
 
     def fake_ask(request: AskRequest, **_kwargs: object) -> AskResult:
         prompt = request.prompt
-        if "blind baseline code review" in prompt:
+        if "Do not invoke skills" in prompt:
             calls.append("baseline")
             return _ok_result(request, {"concerns": [], "no_concerns_reason": "No issues found."})
         if "Phases 2-4" in prompt:
@@ -473,13 +486,20 @@ def test_all_review_backends_use_owned_workspaces_and_the_pinned_tree(
     preview_workspaces: list[Path] = []
 
     def preflight(request: AskRequest) -> api.PreflightReport:
-        if request.readable_dirs:
+        checkout = request.inspection_root
+        assert checkout and checkout != repo and (checkout / "app.py").is_file()
+        assert all((checkout / path).is_file() for path in hook_paths)
+        if request.allow_skills:
             assert isinstance(request.workspace, api.OwnedWorkspace)
-            assert request.readable_dirs == (repo.resolve(),)
+            assert checkout.resolve() in request.readable_dirs
+            assert (request.readable_dirs[-1] / "target.diff").read_text() == target.diff
             assert all(not (request.workspace.path / item).exists() for item in hook_paths)
             preview_workspaces.append(request.workspace.path)
+        elif isinstance(request.workspace, api.ProjectWorkspace):
+            assert request.workspace.path == checkout
         else:
-            assert isinstance(request.workspace, api.ProjectWorkspace)
+            assert checkout.resolve() in request.readable_dirs
+            assert (request.readable_dirs[-1] / "target.diff").read_text() == target.diff
         return _preflight(request)
 
     plan, inputs = build_plan(
@@ -498,14 +518,18 @@ def test_all_review_backends_use_owned_workspaces_and_the_pinned_tree(
 
     def ask(request: AskRequest, **_kwargs: object) -> AskResult:
         prompt = request.prompt
-        if "blind baseline code review" in prompt:
-            assert not request.readable_dirs
-            assert isinstance(request.workspace, api.ProjectWorkspace)
+        assert request.inspection_root == worktree
+        assert not request.allow_search_commands
+        if "Do not invoke skills" in prompt:
+            assert not request.allow_skills
+            if tool in {"antigravity-cli", "cursor"}:
+                assert isinstance(request.workspace, api.OwnedWorkspace)
+                assert worktree in request.readable_dirs
             return _ok_result(request, {"concerns": [], "no_concerns_reason": "None."})
         assert isinstance(request.workspace, api.OwnedWorkspace)
         launch = request.workspace.path
         launch_paths.append(launch)
-        assert request.readable_dirs == (worktree,)
+        assert worktree in request.readable_dirs
         assert str(worktree) in prompt
         assert not launch.is_relative_to(worktree)
         assert RestrictionChannel.FILE_EDITS in request.require_blocked
@@ -513,8 +537,6 @@ def test_all_review_backends_use_owned_workspaces_and_the_pinned_tree(
         assert not request.allow_project_hooks
         assert all((worktree / item).is_file() for item in hook_paths)
         assert all(not (launch / item).exists() for item in hook_paths)
-        if tool == "antigravity-cli":
-            assert "native file reader with absolute paths" in prompt
         if "Phases 2-4" in prompt:
             return _ok_result(request, _reviewer_payload(list(LENSES), with_finding=False))
         if "Phase 5 (Adversarial Challenge)" in prompt:
@@ -528,6 +550,74 @@ def test_all_review_backends_use_owned_workspaces_and_the_pinned_tree(
     assert result.trustworthy, run.read_state()
     assert len(set(launch_paths)) == 4
     assert all(not path.exists() for path in launch_paths)
+
+
+def test_selected_tests_use_the_pinned_staged_tree_in_independent_copies(
+    repo: Path, magoo_home: Path, tmp_path: Path
+) -> None:
+    from crossby.services.inspection import git_read, search
+
+    for i in range(305):
+        (repo / f"file{i}").touch()
+    (repo / "zz-last").write_text("SYMBOL_BEYOND_300")
+    git("add", "-A", cwd=repo)
+    (repo / "zz-last").write_text("UNSTAGED")
+    target = local_target.resolve(repo, staged_only=True)
+    git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=repo)
+    recipe = tmp_path / "selected.yml"
+    recipe.write_text(
+        "name: selected\nreviewers:\n"
+        + "".join(
+            f"  - id: {seat}\n    tests:\n      - test ! -f marker && touch marker"
+            " && git branch private-test-ref && git rev-parse --verify origin/main > /dev/null"
+            ' && test -z "$(git remote)"'
+            f" && echo {seat} && cat zz-last && pwd > '{tmp_path}/{seat}'\n"
+            for seat in ("one", "two")
+        )
+    )
+    config = resolve_run_config(
+        repo_root=repo,
+        trusted_source=target.trusted_source,
+        recipe_ref=str(recipe),
+        overrides={"tool": "claude"},
+    )
+    plan, inputs = build_plan(
+        repo_root=repo, target=target, config=config, preflight=_preflight, env={}, home=tmp_path
+    )
+    assert [s.id for s in plan.seats if s.tests] == ["one", "two"]
+    run = pipeline.prepare_run(
+        repo_root=repo, target=target, config=config, plan=plan, inputs=inputs
+    )
+
+    def ask(request: AskRequest, **_: object) -> AskResult:
+        p = request.prompt
+        assert request.inspection_root == run.worktree
+        assert not (run.worktree / "marker").exists()
+        if "Phases 2-4" in p:
+            seat = "one" if "reviewer `one`" in p else "two"
+            assert git_read(run.worktree, "git_status")
+            assert "SYMBOL_BEYOND_300" in git_read(run.worktree, "git_diff", staged=True)
+            assert "zz-last" in "".join(search(run.worktree, "SYMBOL_BEYOND_300"))
+            with pytest.raises(ValueError):
+                git_read(run.worktree, "git_reset")
+            log = run.path / "test-results" / seat / "test-1.log"
+            assert log.parent in request.readable_dirs and str(log) in p
+            assert "exit 0" in p and log.read_text() == f"{seat}\nSYMBOL_BEYOND_300"
+            assert not Path((tmp_path / seat).read_text().strip()).exists()
+            return _ok_result(request, _reviewer_payload(list(LENSES), with_finding=False))
+        assert "test-results" not in p
+        if "Do not invoke skills" in p:
+            return _ok_result(request, {"concerns": [], "no_concerns_reason": "No issues."})
+        if "Phase 5 (Adversarial Challenge)" in p:
+            return _ok_result(request, _challenge_payload([]))
+        if "Phases 7-8" in p:
+            return _ok_result(request, _reconcile_payload(finding_ids=[], baseline_id=None))
+        return _ok_result(request, _final_challenge_payload(p))
+
+    result = pipeline.execute_run(run, ask=ask, target=target, config=config)
+    assert result.trustworthy, run.read_state()
+    assert not git("branch", "--list", "private-test-ref", cwd=repo).strip()
+    assert not (repo / "marker").exists() and (repo / "zz-last").read_text() == "UNSTAGED"
 
 
 def test_resume_rejects_a_legacy_workspace_plan_before_an_ask(
@@ -592,7 +682,7 @@ def test_deep_recipe_parallel_lenses_and_resume_after_partial_failure(
     def ask_with_rate_limit(request: AskRequest, **_kwargs: object) -> AskResult:
         assert request.timeout_seconds == plan.turn_timeout
         p = request.prompt
-        if "blind baseline code review" in p:
+        if "Do not invoke skills" in p:
             seat_calls_first.append("baseline")
             return _ok_result(request, _baseline_payload())
         if "reviewer `design`" in p:
@@ -632,6 +722,19 @@ def test_deep_recipe_parallel_lenses_and_resume_after_partial_failure(
     ):
         pipeline.execute_run(run_folder, ask=ask_with_rate_limit, resume=True)
 
+    original = run_folder.baseline_md.read_bytes()
+    run_folder.baseline_md.write_text("different first answer")
+    changed = pipeline.execute_run(
+        run_folder,
+        ask=lambda req, **_: _ok_result(
+            req, _reviewer_payload(["data-contracts", "interfaces"], with_finding=False)
+        ),
+        resume=True,
+    )
+    assert not changed.trustworthy
+    assert not changed.receipts.reconciler.baseline_seal_intact
+    run_folder.baseline_md.write_bytes(original)
+
     # Changing the recipe during a partial run must not change the saved budget.
     personal_recipes = magoo_home / "recipes"
     personal_recipes.mkdir(exist_ok=True)
@@ -669,12 +772,12 @@ def test_deep_recipe_parallel_lenses_and_resume_after_partial_failure(
 
     resumed = pipeline.execute_run(run_folder, ask=ask_on_resume, resume=True)
     assert resumed.trustworthy
-    assert seat_calls_resume == ["design", "challenger", "synthesizer", "final challenge"]
+    assert seat_calls_resume == ["challenger", "synthesizer", "final challenge"]
     assert run_folder.read_state()["exit_code"] == resumed.exit_code
     assert resumed.outcome is not None
     assert resumed.outcome.findings[0].raised_by == ["baseline", "correctness"]
     assert "openai" in resumed.outcome.findings[0].families
-    assert resumed.receipts.firewall_status == "unverified"
+    assert resumed.receipts.firewall_status == "confirmed"
 
 
 def test_worktree_snapshots_keep_complete_files_and_absence_distinct(
@@ -718,6 +821,17 @@ def test_run_journal_can_resume_after_a_torn_record(
     store.EventLog(run.events, str(run.id)).emit(EventType.CONVERSATION_CONTINUED)
 
     assert [event.seq for event in store.read_events(run.events)] == [1, 2]
+
+
+def test_second_resume_with_replaced_first_answer(repo: Path, magoo_home: Path) -> None:
+    run = store.create_run(repo)
+    log = store.EventLog(run.events, str(run.id))
+    for i, phase in enumerate(("baseline", "reviewer", "challenger", "synthesizer", "baseline"), 1):
+        log.emit(
+            EventType.MESSAGE_COMMITTED, phase=phase, participant=phase, turn=f"t{i}", text="{}"
+        )
+    turns, _ = pipeline._restore_committed(run)
+    assert {t.turn_id for t in turns.values()} == {"t2", "t5"}
 
 
 def test_legacy_journal_renders_and_resumes(
@@ -894,7 +1008,7 @@ def test_repair_retry_catches_invalid_challenge_output(
         p = request.prompt
         if "Final Challenge (Phase 9)" in p:
             return _ok_result(request, _final_challenge_payload(p))
-        if "blind baseline code review" in p:
+        if "Do not invoke skills" in p:
             return _ok_result(request, _baseline_payload())
         if "Phases 2-4" in p:
             return _ok_result(request, _reviewer_payload(list(LENSES)))
@@ -1001,7 +1115,7 @@ def test_prior_rerun_verifies_resolution_and_preserves_new_findings(
         p = request.prompt
         if "Final Challenge (Phase 9)" in p:
             return _ok_result(request, _final_challenge_payload(p))
-        if "blind baseline code review" in p:
+        if "Do not invoke skills" in p:
             payload = _baseline_payload()
             payload["concerns"][0]["location"] = f"{filename}:6"
             return _ok_result(request, payload)
@@ -1068,7 +1182,7 @@ def test_prior_rerun_verifies_resolution_and_preserves_new_findings(
         if "Final Challenge (Phase 9)" in p:
             stages_called.append("final challenge")
             return _ok_result(request, _final_challenge_payload(p))
-        if "blind baseline code review" in p:
+        if "Do not invoke skills" in p:
             stages_called.append("baseline")
             return _ok_result(request, {"concerns": [], "no_concerns_reason": "Looks safe now."})
         if "Phases 2-4" in p:
@@ -1270,7 +1384,7 @@ def test_checkpoint_survives_an_exception_and_reopens(
 
     def ask(request: AskRequest, **_kwargs: object) -> AskResult:
         p = request.prompt
-        if "blind baseline code review" in p:
+        if "Do not invoke skills" in p:
             return _ok_result(request, _baseline_payload())
         if "Phases 2-4" in p:
             return _ok_result(request, _reviewer_payload(list(LENSES)))
@@ -1349,7 +1463,7 @@ def test_final_challenge_reviews_baseline_promotions_and_gates_publication(
                     evidence="Inspected the actual caller at app.py:6.",
                 )
             return _ok_result(request, answer)
-        if "blind baseline code review" in prompt:
+        if "Do not invoke skills" in prompt:
             return _ok_result(request, _baseline_payload())
         if "Phases 2-4" in prompt:
             return _ok_result(request, _reviewer_payload(list(LENSES), with_finding=False))
@@ -1469,7 +1583,7 @@ def test_resuming_version_two_preserves_approved_empty_stage_shortcuts(
     def ask(request: AskRequest, **_kwargs: object) -> AskResult:
         assert request.backend.model is None, "Resume uses the approved legacy backend settings."
         prompt = request.prompt
-        if "blind baseline code review" in prompt:
+        if "Do not invoke skills" in prompt:
             calls.append("baseline")
             baseline = (
                 _baseline_payload()
@@ -1493,113 +1607,6 @@ def test_resuming_version_two_preserves_approved_empty_stage_shortcuts(
     assert calls[2:] == (["synthesizer"] if baseline_has_concern else [])
     assert result.receipts.final_challenge is None
     assert result.exit_code == EXIT_CLEAN
-
-
-def test_require_baseline_isolation_rechecks_enforcement_on_execution_and_resume(
-    repo_with_branch: Path, magoo_home: Path, tmp_path: Path
-) -> None:
-    root = repo_with_branch
-    target = branch_target.resolve(root, "feature")
-    config = resolve_run_config(
-        repo_root=root,
-        trusted_source=target.trusted_source,
-        recipe_ref="standard",
-        overrides={"tool": "codex", "require_baseline_isolation": True},
-    )
-
-    def enforcing_preflight(request: AskRequest, **_kwargs: object) -> api.PreflightReport:
-        return api.PreflightReport(
-            provenance=CliProvenance(tool=request.backend.tool, installed_version="1.0.0"),
-            restrictions=tuple(
-                Restriction(channel=channel, state=RestrictionState.ENFORCED)
-                for channel in request.require_blocked
-            ),
-            unmet=(),
-        )
-
-    plan, inputs = build_plan(
-        repo_root=root,
-        target=target,
-        config=config,
-        preflight=enforcing_preflight,
-        env={},
-        home=tmp_path,
-    )
-    assert plan.require_baseline_isolation is True
-    assert plan.refusals == []
-
-    # 1) Enforced non-Claude backend passes with confirmed firewall status.
-    run_ok = pipeline.prepare_run(
-        repo_root=root, target=target, config=config, plan=plan, inputs=inputs
-    )
-
-    def ask_enforced(request: AskRequest, **_kwargs: object) -> AskResult:
-        p = request.prompt
-        if "blind baseline code review" in p:
-            assert RestrictionChannel.READS_OUTSIDE_WORKSPACE in request.require_blocked
-            return _ok_result(request, _baseline_payload())
-        if "Phases 2-4" in p:
-            return _ok_result(request, _reviewer_payload(list(LENSES)))
-        if "Phase 5 (Adversarial Challenge)" in p:
-            return _ok_result(request, _challenge_payload(["F1"]))
-        if "Final Challenge (Phase 9)" in p:
-            return _ok_result(request, _final_challenge_payload(p))
-        return _ok_result(request, _reconcile_payload(finding_ids=["F1"]))
-
-    res_ok = pipeline.execute_run(run_ok, ask=ask_enforced, target=target, config=config)
-    assert res_ok.trustworthy, res_ok.receipts.reasons
-    assert res_ok.receipts.firewall_status == "confirmed"
-    assert res_ok.receipts.baseline.isolated is True
-    assert res_ok.receipts.require_baseline_isolation is True
-
-    # 2) Saved plan executed/resumed after backend loses outside-workspace read enforcement fails.
-    run_drop = pipeline.prepare_run(
-        repo_root=root, target=target, config=config, plan=plan, inputs=inputs
-    )
-
-    def ask_dropped_capability(request: AskRequest, **_kwargs: object) -> AskResult:
-        p = request.prompt
-        if "blind baseline code review" in p:
-            assert RestrictionChannel.READS_OUTSIDE_WORKSPACE in request.require_blocked
-            return AskResult(
-                status=AskStatus.SUCCEEDED,
-                output=JsonOutput(value=_baseline_payload()),
-                duration_seconds=0.2,
-                usage=UsageReport(tool_steps=0, source="test"),
-                provenance=CliProvenance(tool=request.backend.tool, installed_version="1.0.0"),
-                delivery="prompt",
-                restrictions=(
-                    Restriction(
-                        channel=RestrictionChannel.FILE_EDITS, state=RestrictionState.ENFORCED
-                    ),
-                    Restriction(
-                        channel=RestrictionChannel.SHELL_WRITES, state=RestrictionState.ENFORCED
-                    ),
-                ),
-            )
-        if "Phases 2-4" in p:
-            return _ok_result(request, _reviewer_payload(list(LENSES)))
-        raise AssertionError(f"Unexpected downstream call: {p[:80]}")
-
-    res_drop = pipeline.execute_run(run_drop, ask=ask_dropped_capability, resume=True)
-    assert not res_drop.trustworthy
-    assert res_drop.exit_code == EXIT_GATE_FAILED
-    assert res_drop.receipts.firewall_status == "failed"
-    assert any("outside-workspace read isolation" in r for r in res_drop.receipts.reasons)
-
-    # 3) Receipt evaluation keeps seal integrity distinct from read isolation.
-    from magoo.engine.receipts import RunReceipts
-
-    receipts_unverified = RunReceipts.model_validate(res_ok.receipts.model_dump())
-    receipts_unverified.baseline.isolated = False
-    receipts_unverified.reconciler.baseline_seal_intact = True
-    receipts_unverified.evaluate(plan=plan)
-    assert not receipts_unverified.overall_passed
-    assert receipts_unverified.firewall_status == "failed"
-    assert any(
-        "Baseline seal matched" in r and "outside-workspace read isolation" in r
-        for r in receipts_unverified.reasons
-    )
 
 
 def test_phase9_zero_tool_steps_warning_distinguishes_zero_from_unavailable() -> None:
@@ -1685,10 +1692,10 @@ def test_full_review_checks_challenge_citations_before_synthesis(
     def ask(request: AskRequest, **_kwargs: object) -> AskResult:
         nonlocal stage_two, phase_nine
         prompt = request.prompt
-        if "blind baseline code review" in prompt:
-            assert not request.readable_dirs
+        if "Do not invoke skills" in prompt:
+            assert request.inspection_root and (request.inspection_root / "app.py").is_file()
             return _ok_result(request, _baseline_payload())
-        assert "only the registered read-only snapshots" in prompt
+        assert "registered read-only snapshots" in prompt
         if "Phases 2-4" in prompt:
             return _ok_result(request, _reviewer_payload(list(LENSES)))
         if "Phase 5 (Adversarial Challenge)" in prompt:
@@ -1846,7 +1853,7 @@ def test_reconciliation_hands_omitted_evidence_to_final_challenge(
                 verdicts[refuted_id].update(verdict="refuted", priority=None, code_evidence=[valid])
             return _ok_result(request, payload)
         assert not resuming, "Resume should reuse all stages before the final challenge."
-        if "blind baseline code review" in prompt:
+        if "Do not invoke skills" in prompt:
             return _ok_result(request, _baseline_payload())
         if "Phases 2-4" in prompt:
             payload = _reviewer_payload(list(LENSES))
@@ -1937,7 +1944,7 @@ def test_verified_context_without_a_trigger_stays_an_observation(
     def ask(request: AskRequest, **_kwargs: object) -> AskResult:
         nonlocal challenge_calls, synthesis_calls
         prompt = request.prompt
-        if "blind baseline code review" in prompt:
+        if "Do not invoke skills" in prompt:
             return _ok_result(request, _baseline_payload())
         if "Phases 2-4" in prompt:
             return _ok_result(request, _reviewer_payload(list(LENSES)))
@@ -2169,7 +2176,7 @@ def test_phase9_verifies_outside_diff_evidence_for_blocking_findings(
 
         def fake_ask(request: AskRequest, **_kwargs: object) -> AskResult:
             p = request.prompt
-            if "blind baseline code review" in p:
+            if "Do not invoke skills" in p:
                 return _ok_result(request, _baseline_payload())
             if "Phases 2-4" in p:
                 return _ok_result(request, _reviewer_payload(list(LENSES)))
@@ -2357,7 +2364,7 @@ def test_discuss_and_apply_official_revision_verifies_evidence_and_rechecks_fina
 
     def initial_ask(request: AskRequest, **_kwargs: object) -> AskResult:
         p = request.prompt
-        if "blind baseline code review" in p:
+        if "Do not invoke skills" in p:
             return _ok_result(request, _baseline_payload())
         if "Phases 2-4" in p:
             return _ok_result(request, _reviewer_payload(list(LENSES)))
@@ -2638,7 +2645,7 @@ def test_ci_evidence_flows_read_only_and_verifies_commit_and_trigger_path_proven
 
         def fake_ask(request: AskRequest, **_kwargs: object) -> AskResult:
             p = request.prompt
-            if "blind baseline code review" in p:
+            if "Do not invoke skills" in p:
                 prompts_seen["baseline"] = p
                 return _ok_result(request, _baseline_payload())
             if "Phases 2-4" in p:
@@ -2877,7 +2884,7 @@ def test_ci_evidence_flows_read_only_and_verifies_commit_and_trigger_path_proven
 
     def ask_phase5_ci(request: AskRequest, **_kwargs: object) -> AskResult:
         p = request.prompt
-        if "blind baseline code review" in p:
+        if "Do not invoke skills" in p:
             return _ok_result(request, _baseline_payload())
         if "Phases 2-4" in p:
             return _ok_result(request, _reviewer_payload(list(LENSES)))
@@ -2937,7 +2944,7 @@ def test_ci_evidence_flows_read_only_and_verifies_commit_and_trigger_path_proven
 
     def ask_bad_phase5_drop(request: AskRequest, **_kwargs: object) -> AskResult:
         p = request.prompt
-        if "blind baseline code review" in p:
+        if "Do not invoke skills" in p:
             return _ok_result(request, _baseline_payload())
         if "Phases 2-4" in p:
             return _ok_result(request, _reviewer_payload(list(LENSES)))
@@ -3021,7 +3028,7 @@ def test_schemaless_challenger_recovers_from_malformed_evidence_without_hiding_f
         if "Final Challenge (Phase 9)" in p:
             prompts_seen["final"] = p
             return _ok_result(request, _final_challenge_payload(p))
-        if "blind baseline code review" in p:
+        if "Do not invoke skills" in p:
             return _ok_result(request, _baseline_payload())
         if "Phases 2-4" in p:
             prompts_seen["reviewer"] = p

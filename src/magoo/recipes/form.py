@@ -53,6 +53,7 @@ class SeatForm(_FormModel):
 
 
 class ReviewerForm(SeatForm):
+    tests: list[str] = Field(default_factory=list)
     id: str = "reviewer"
     lenses: Literal["all"] | list[str] = "all"
     lens_instructions: dict[str, str] = Field(default_factory=dict)
@@ -78,7 +79,6 @@ class RecipeForm(_FormModel):
     synthesizer: SeatForm | None = None
     final_challenge: SeatForm | None = None
     combine_challenge_and_classify: bool = False
-    require_baseline_isolation: bool = False
     turn_timeout: str = "15m"
     reporting: ReportingForm = Field(default_factory=ReportingForm)
 
@@ -109,7 +109,6 @@ def recipe_form(recipe: Recipe) -> dict[str, Any]:
             else _seat_form(recipe.final_challenge, inherit=True)
         ),
         "combine_challenge_and_classify": recipe.combine_challenge_and_classify,
-        "require_baseline_isolation": recipe.require_baseline_isolation,
         "turn_timeout": format_timeout(recipe.turn_timeout),
         "reporting": {
             "min_priority": recipe.reporting.min_priority,
@@ -154,6 +153,7 @@ def _reviewer_form(seat: Any) -> dict[str, Any]:
         "id": seat.id,
         "lenses": lenses,
         "lens_instructions": dict(seat.lens_instructions),
+        "tests": list(seat.tests),
     }
 
 
@@ -170,8 +170,6 @@ def _document(form: RecipeForm, *, name: str) -> dict[str, Any]:
         document["final_challenge"] = _seat_document(form.final_challenge, inherit=True)
     if form.combine_challenge_and_classify:
         document["combine_challenge_and_classify"] = True
-    if form.require_baseline_isolation:
-        document["require_baseline_isolation"] = True
     document["turn_timeout"] = form.turn_timeout.strip() or "15m"
     reporting: dict[str, Any] = {
         "min_priority": form.reporting.min_priority,
@@ -208,6 +206,8 @@ def _reviewer_document(seat: ReviewerForm) -> dict[str, Any]:
     data = {"id": seat.id.strip(), **_seat_document(seat)}
     chosen = "all" if lenses == "all" else [item.strip() for item in lenses if item.strip()]
     data["lenses"] = chosen
+    if seat.tests:
+        data["tests"] = seat.tests
     assigned = set(LENSES) if chosen == "all" else set(chosen)
     custom = {
         slug: text.strip()

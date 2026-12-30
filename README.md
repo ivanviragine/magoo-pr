@@ -230,7 +230,8 @@ lists each tool with its own models and effort options. Crossby also supports
 GitHub Copilot CLI and OpenCode as Magoo review backends.
 [Crossby](https://github.com/ivanviragine/crossby)
 
-Every managed review starts with a blind, diff-only baseline and a lens-focused pass.
+Every managed review starts a plain project review alongside the lens reviewers.
+They can read the same pinned code. The first answer stays separate until comparison.
 A fresh challenger tries to refute draft findings, then a second challenge
 checks the proposed final report. Magoo reports findings only after receipts
 verify that the required stages completed and every candidate was accounted for.

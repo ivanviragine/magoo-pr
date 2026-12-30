@@ -145,13 +145,7 @@ def _plan_brief(plan: Plan) -> dict[str, Any]:
     ]
     companies = ", ".join(plan.company_labels) or "unknown"
     access = [f"Companies on route: {companies}"]
-    isolation = "required" if plan.require_baseline_isolation else "best effort"
-    access.append(f"Baseline isolation: {isolation}")
-    if plan.repo_workspace == "owned":
-        access.append(
-            "Read access to the pinned checkout. Hooks and project settings stay outside "
-            "the launch folder."
-        )
+    access.append("First pass and reviewers can read the pinned checkout in parallel.")
     access.extend(
         f"Read-only context: {repo['name']}@{repo['revision'][:12]}"
         for repo in plan.related_repositories

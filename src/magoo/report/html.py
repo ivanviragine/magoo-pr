@@ -70,10 +70,13 @@ def render_markdown(data: dict[str, Any]) -> str:
         lines.append(f"- **Held back by reporting policy:** {len(held_back)}")
         if data.get("held_blockers"):
             lines.append(f"- **Held blockers included in the verdict:** {data['held_blockers']}")
+    seal = "intact" if data["receipts"]["reconciler"]["baseline_seal_intact"] else "broken"
+    if data["receipts"]["baseline"]["status"] != "confirmed":
+        seal = "missing"
     lines.extend(
         [
             f"- **Receipts:** {'PASSED' if data['receipts']['overall_passed'] else 'FAILED'} "
-            f"(firewall: {data['receipts']['firewall_status']})",
+            f"(first-pass seal: {seal})",
             f"- **HTML report:** `{data['html']}`",
             "",
         ]
