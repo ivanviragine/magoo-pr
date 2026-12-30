@@ -40,7 +40,7 @@ def _preview(target: api.CapacityTarget, remaining: float) -> api.CapacityPrevie
     )
 
 
-def test_check_pins_only_the_reviewer_and_rejects_a_changed_choice(
+def test_check_selects_the_reviewer_again_at_launch(
     repo_with_branch: Path, magoo_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     recipe = tmp_path / "quick.yml"
@@ -95,20 +95,25 @@ challenger: {tool: grok, model: composer-2.5}
     assert seats["reviewer"]["model_source"] == CAPACITY_MODEL_SOURCE
     assert seats["baseline"]["model_source"] != CAPACITY_MODEL_SOURCE
     assert "--capacity-candidate" in plan["run_command"]
-    assert store.was_shown(repo_with_branch, plan["plan_id"])
+    assert store.previous_preview(repo_with_branch, plan["plan_id"])["seats"] == plan["seats"]
 
     remaining["composer-2.5"] = 65
     second = runner.invoke(app, ["check", *args])
     assert second.exit_code == 0, second.output
     assert json.loads(second.stdout)["plan_id"] == plan["plan_id"]
 
-    rejected = runner.invoke(app, args)
-    assert rejected.exit_code == 2, rejected.output
-    assert "magoo check" in rejected.output
+    selected = []
+
+    def capture(*, plan, **_kwargs):
+        selected.append(plan.seat("reviewer").model)
+        raise RuntimeError("reached launch")
+
+    monkeypatch.setattr("magoo.engine.pipeline.prepare_run", capture)
     remaining["composer-2.5"] = 0
-    invalidated = runner.invoke(app, [*args, "--plan", plan["plan_id"]])
-    assert invalidated.exit_code == 2, invalidated.output
-    assert "Plan changed" in invalidated.output
+    refreshed = runner.invoke(app, [*args, "--plan", plan["plan_id"]])
+    assert "reached launch" in refreshed.output
+    assert "Refreshed plan" in refreshed.output
+    assert selected == ["grok-4.7"]
 
 
 @pytest.mark.parametrize("known", [False, True])

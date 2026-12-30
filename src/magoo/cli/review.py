@@ -54,7 +54,7 @@ def _run(
 ) -> None:
     from magoo import store
     from magoo.engine import pipeline
-    from magoo.engine.plan import PlanError, build_plan, render_plan
+    from magoo.engine.plan import PlanError, build_plan, describe_refresh, render_plan
     from magoo.findings.policy import EXIT_CLEAN
     from magoo.git.repo import GitError, get_repo_root
     from magoo.recipes.loader import ConfigError, resolve_run_config
@@ -146,20 +146,9 @@ def _run(
                 as_json=as_json,
             )
 
-        if plan_id is not None:
-            if plan_id != plan.plan_id:
-                _exit_error(
-                    f"Plan changed since `magoo check`: current plan is `{plan.plan_id}`, "
-                    f"not `{plan_id}`. Re-run `magoo check` and confirm the updated plan.",
-                    code=2,
-                    as_json=as_json,
-                )
-            if not store.was_shown(repo_root, plan_id):
-                _exit_error(
-                    f"Plan `{plan_id}` was not shown by `magoo check` in this repository.",
-                    code=2,
-                    as_json=as_json,
-                )
+        if plan_id is not None and plan_id != plan.plan_id:
+            previous = store.previous_preview(repo_root, plan_id)
+            console.warn(describe_refresh(plan_id, previous, plan))
 
         if not as_json:
             render_run_header(plan, target, config)
@@ -208,7 +197,7 @@ def _run(
                 result, repo_root=repo_root, post_mode=mode, post_mod=post_mod
             )
         if as_json:
-            console.raw(_as_json(result, delivery=delivery))
+            console.raw(_as_json(result, delivery=delivery, previous_plan_id=plan_id))
         else:
             render_result(result)
         raise typer.Exit(result.exit_code if delivery_exit is None else delivery_exit)
@@ -298,7 +287,9 @@ def _handle_delivery(
     return revised_exit_code, delivery
 
 
-def _as_json(result: Any, *, delivery: dict[str, Any] | None = None) -> str:
+def _as_json(
+    result: Any, *, delivery: dict[str, Any] | None = None, previous_plan_id: str | None = None
+) -> str:
     checkpoint = result.checkpoint if not result.trustworthy else None
     outcome = result.outcome if result.trustworthy else (checkpoint.outcome if checkpoint else None)
     partial = (
@@ -340,6 +331,11 @@ def _as_json(result: Any, *, delivery: dict[str, Any] | None = None) -> str:
             "recipe": result.plan.recipe,
             "seats": [seat.model_dump(mode="json") for seat in result.plan.seats],
             "plan_id": result.plan.plan_id,
+            **(
+                {"previous_plan_id": previous_plan_id, "effective_preview": result.plan.dump()}
+                if previous_plan_id and previous_plan_id != result.plan.plan_id
+                else {}
+            ),
             "prior": result.plan.prior,
             "receipts": result.receipts.model_dump(mode="json"),
             "target": result.plan.target.model_dump(mode="json"),

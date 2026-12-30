@@ -258,7 +258,7 @@ Prior = Annotated[
 ]
 PlanId = Annotated[
     str | None,
-    typer.Option("--plan", help="Verify plan ID matches `magoo check` before running."),
+    typer.Option("--plan", help="Compare with a previous check and run the current plan."),
 ]
 Timeout = Annotated[
     int | None,
