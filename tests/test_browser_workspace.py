@@ -36,7 +36,7 @@ from magoo.method.lenses import LENSES
 from magoo.recipes import loader, starter_defaults
 from magoo.report import walk
 from magoo.review_events import ConversationEvent, EventType
-from magoo.targets import branch, discussion, pr
+from magoo.targets import branch, pr
 from magoo.targets.base import PullRequestIdentity
 from magoo.ui import pull_requests, review_requests, workspace
 from magoo.ui.execution import estimate
@@ -63,17 +63,6 @@ def _ask(request: AskRequest, **kwargs: Any) -> AskResult:
 def services(
     repo_with_branch: Path, magoo_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[dict[str, str], list[dict[str, object]]]:
-    monkeypatch.setattr(
-        discussion,
-        "_read",
-        lambda url: {
-            "state": "OPEN",
-            "headRefOid": "abc",
-            "reviewThreads": {"nodes": [], "totalCount": 0},
-            "reviews": {"nodes": [], "totalCount": 0},
-            "comments": {"nodes": [], "totalCount": 0},
-        },
-    )
     target = branch.resolve(repo_with_branch, "feature")
     target.kind = "pr"
     target.label = "#123 Add div"

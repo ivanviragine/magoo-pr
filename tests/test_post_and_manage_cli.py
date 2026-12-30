@@ -609,7 +609,7 @@ def test_tools_report_open_setup_global_and_interactive_recipe_wizard(
 
     copilot_setup = runner.invoke(app, ["setup", "--skills-only", "--global", "--tool", "copilot"])
     assert copilot_setup.exit_code == 0, copilot_setup.output
-    for name in ("magoo", "magoo-recipe", "magoo-light"):
+    for name in ("magoo", "magoo-recipe", "magoo-ask"):
         assert (fake_home / ".copilot" / "skills" / name / "SKILL.md").is_file()
     assert not (fake_home / ".github").exists()
 
