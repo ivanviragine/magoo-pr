@@ -102,6 +102,7 @@ class ReconcilerReceipt(_Model):
     confirmed_ids_accounted: list[str] = Field(default_factory=list)
     promoted_ids: list[str] = Field(default_factory=list)
     missing_ids: list[str] = Field(default_factory=list)
+    deferred_evidence_ids: list[str] = Field(default_factory=list)
     tool: str = ""
     model: str = ""
     version: str = ""
@@ -113,7 +114,7 @@ class ReconcilerReceipt(_Model):
 
 class FinalChallengeBlocker(_Model):
     id: str
-    priority: Priority
+    priority: Priority | None
     title: str
     evidence: str
     evidence_failed: bool
@@ -242,6 +243,11 @@ class RunReceipts(_Model):
             reasons.append(
                 f"Reconciler/classifier dropped ID(s) without accounting: "
                 f"{', '.join(self.reconciler.missing_ids)}"
+            )
+        if self.reconciler.deferred_evidence_ids:
+            warnings.append(
+                "Magoo carried candidates without a reconciliation finding into Phase 9: "
+                + ", ".join(self.reconciler.deferred_evidence_ids)
             )
 
         if (
@@ -443,16 +449,11 @@ def validate_reconcile_output(
     )
 
     classified_sources = {sid for f in output.findings for sid in f.source_ids}
-    if missing_evidence := pending - classified_sources:
-        errors.append(
-            "Keep candidates with unresolved evidence in findings for Phase 9: "
-            + ", ".join(sorted(missing_evidence))
-        )
     dropped_ids = {d.id for d in output.dropped}
     duplicates = classified_sources & dropped_ids
     if duplicates:
         errors.append(f"Classified and dropped ID(s): {', '.join(sorted(duplicates))}")
-    unclassified = sorted(must_classify - classified_sources - dropped_ids)
+    unclassified = sorted(must_classify - classified_sources - dropped_ids - pending)
     if unclassified:
         errors.append(
             f"Kept/promoted ID(s) missing from findings[*].source_ids and dropped: "

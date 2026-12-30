@@ -28,6 +28,7 @@
       <p class="side-label">Reviews</p>
       <div id="review-tabs" role="tablist" aria-label="Reviews"></div>
       <nav id="app-nav" aria-label="Workspace">
+        <button type="button" data-page="home">Home</button>
         <button type="button" data-page="runs">Runs</button>
         <button type="button" data-page="recipes">Recipes</button>
         <button type="button" data-page="lenses">Lenses</button>
@@ -138,6 +139,13 @@
             <p id="review-requests-warning" class="muted" role="status" hidden></p>
             <div id="review-requests-list" class="browse-results"></div>
           </section>
+          <section id="recent-prs" class="browse" aria-labelledby="recent-prs-title" hidden>
+            <div class="section-heading">
+              <h2 id="recent-prs-title">Recent pull requests</h2>
+            </div>
+            <p id="recent-prs-warning" class="muted" role="status" hidden></p>
+            <ul id="recent-pr-list" class="browse-list"></ul>
+          </section>
         </section>
         <section id="report" hidden>
           <div id="report-host"></div>
@@ -195,7 +203,11 @@
       </div>
     </div>
     <section id="runs" class="browse" hidden>
-      <h1>Recent runs</h1>
+      <div class="section-heading">
+        <h1>Recent runs</h1>
+        <button id="refresh-run-prs" type="button" hidden>Refresh PR statuses</button>
+      </div>
+      <p id="run-prs-warning" class="muted" role="status" hidden></p>
       <div id="run-tools"></div>
       <p id="run-count" class="muted" role="status"></p>
       <div id="run-list" class="browse-results"></div>

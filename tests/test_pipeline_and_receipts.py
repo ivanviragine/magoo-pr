@@ -1564,6 +1564,149 @@ def test_full_review_checks_challenge_citations_before_synthesis(
         assert resumed.receipts.challenger.evidence_pending_ids == ["F1"]
 
 
+@pytest.mark.parametrize(
+    ("tool", "model", "fail_first"),
+    [("cursor", "composer-2.5-fast", False), ("grok", "grok-4.7", True)],
+)
+def test_reconciliation_hands_omitted_evidence_to_final_challenge(
+    repo_with_branch: Path,
+    magoo_home: Path,
+    tmp_path: Path,
+    tool: str,
+    model: str,
+    fail_first: bool,
+) -> None:
+    target = branch_target.resolve(repo_with_branch, "feature")
+    config = resolve_run_config(
+        repo_root=repo_with_branch,
+        trusted_source=target.trusted_source,
+        recipe_ref="standard",
+        overrides={"tool": tool, "model": model, "effort": None},
+    )
+    plan, inputs = build_plan(
+        repo_root=repo_with_branch,
+        target=target,
+        config=config,
+        preflight=_preflight,
+        env={},
+        home=tmp_path,
+    )
+    run = pipeline.prepare_run(
+        repo_root=repo_with_branch, target=target, config=config, plan=plan, inputs=inputs
+    )
+    valid = {"path": "app.py", "start_line": 6, "end_line": 6, "excerpt": "return a / b"}
+    invalid = {**valid, "excerpt": "return a / 1"}
+    phase_nine_attempts = 0
+    deferred_id = ""
+    refuted_id = ""
+    resuming = False
+
+    def ask(request: AskRequest, **_kwargs: object) -> AskResult:
+        nonlocal phase_nine_attempts, deferred_id, refuted_id
+        prompt = request.prompt
+        assert request.backend.tool.value == tool
+        if "Final Challenge (Phase 9)" in prompt:
+            phase_nine_attempts += 1
+            body = prompt.split("<untrusted-proposed-findings>\n", 1)[1]
+            rows = json.loads(body.split("\n</untrusted-proposed-findings>", 1)[0])
+            assert len({item["id"] for item in rows}) == 3
+            by_source = {row.get("source_id"): row for row in rows}
+            carried, refuted = by_source["F1"], by_source["F2"]
+            assert carried["id"] != "F1" and carried["priority"] is None
+            assert "Evidence verification failed" in carried["challenge_summary"]
+            assert "Baseline overlap: B1: Same zero-div bug." in carried["challenge_summary"]
+            assert carried["quote"] == "return a / b"
+            assert "Reconciler: Omitted pending evidence." in refuted["challenge_summary"]
+            deferred_id, refuted_id = carried["id"], refuted["id"]
+            evidence = [invalid if fail_first and not resuming else valid]
+            payload = _final_challenge_payload(prompt)
+            verdicts = {entry["id"]: entry for entry in payload["verdicts"]}
+            verdicts[deferred_id].update(
+                priority="P2",
+                code_evidence=evidence,
+                assessment={
+                    "confidence": 91,
+                    "introduced": "introduced",
+                    "impact": "A zero denominator causes an exception.",
+                    "action": "Reject zero before dividing.",
+                },
+            )
+            if resuming and phase_nine_attempts == ATTEMPTS_PER_TURN + 1:
+                # Verified citations alone cannot turn an unclassified draft into a finding.
+                del verdicts[deferred_id]["assessment"]
+            elif resuming:
+                assert f"{deferred_id}: a confirmed draft with no provisional priority" in prompt
+            if fail_first:
+                verdicts[refuted_id].update(
+                    verdict="unconfirmed",
+                    priority=None,
+                    code_evidence=evidence,
+                    max_unconfirmed_priority="P2",
+                )
+            else:
+                verdicts[refuted_id].update(verdict="refuted", priority=None, code_evidence=[valid])
+            return _ok_result(request, payload)
+        assert not resuming, "Resume should reuse all stages before the final challenge."
+        if "blind baseline code review" in prompt:
+            return _ok_result(request, _baseline_payload())
+        if "Phases 2-4" in prompt:
+            payload = _reviewer_payload(list(LENSES))
+            first = payload["findings"][0]
+            first["title"] = "Draft carried to final challenge"
+            payload["findings"].extend(
+                [
+                    {**first, "title": "Draft to refute"},
+                    {**first, "title": "Ordinary classified finding"},
+                ]
+            )
+            return _ok_result(request, payload)
+        if "Phase 5 (Adversarial Challenge)" in prompt:
+            payload = _challenge_payload(["F1", "F2", "F3"])
+            for entry in payload["verdicts"][:2]:
+                entry.update(depends_on_outside_diff=True, code_evidence=[invalid])
+            return _ok_result(request, payload)
+        assert "Phases 7-8" in prompt and "Candidates with unresolved evidence" in prompt
+        assert "CORRECTION REQUIRED" not in prompt
+        payload = _reconcile_payload(finding_ids=["F3"])
+        payload["reconciliation"]["in_both"][0]["finding_ids"].append("F1")
+        payload["dropped"] = [{"id": "F2", "reason": "Omitted pending evidence."}]
+        return _ok_result(request, payload)
+
+    result = pipeline.execute_run(run, ask=ask, target=target, config=config)
+    assert result.receipts.challenger.evidence_pending_ids == ["F1", "F2"]
+    assert result.receipts.reconciler.deferred_evidence_ids == ["F1", "F2"]
+    assert result.receipts.reconciler.status == "confirmed"
+    if fail_first:
+        assert result.exit_code == EXIT_GATE_FAILED and not run.findings_json.exists()
+        final = result.receipts.final_challenge
+        assert final is not None
+        assert [(b.id, b.priority, b.evidence_failed) for b in final.blockers] == [
+            (deferred_id, None, True),
+            (refuted_id, None, True),
+        ]
+        assert phase_nine_attempts == ATTEMPTS_PER_TURN
+        resuming = True
+        result = pipeline.execute_run(run, ask=ask, resume=True)
+    assert result.trustworthy
+    outcome = load_completed_outcome(run)
+    assert set(finding.id for finding in outcome.findings) == {"F1", deferred_id}
+    carried_finding = outcome.get(deferred_id)
+    assert carried_finding.title == "Draft carried to final challenge"
+    assert carried_finding.priority == "P2" and carried_finding.confidence == 91
+    assert carried_finding.requires_snapshot_evidence
+    assert carried_finding.raised_by == ["baseline", "reviewer"]
+    assert {turn.participant for turn in carried_finding.turns} == {
+        "baseline",
+        "reviewer",
+        "final-challenge",
+    }
+    assert carried_finding.quote == "return a / b"
+    disposition = "unconfirmed" if fail_first else "refuted"
+    assert outcome.dropped == [
+        f"{refuted_id} — {disposition} in Phase 9: Rechecked the triggering path at app.py:6."
+    ]
+
+
 @pytest.mark.parametrize("case", ["valid", "repaired", "stale_receipt"])
 def test_verified_context_without_a_trigger_stays_an_observation(
     repo_with_branch: Path, magoo_home: Path, tmp_path: Path, case: str

@@ -28,6 +28,7 @@ query($endCursor: String) {
         number
         title
         state
+        headRefOid
         isDraft
         reviewDecision
         createdAt
@@ -72,6 +73,7 @@ class ReviewRequest(TypedDict):
     author: str
     draft: bool
     decision: str
+    head: str
     created: str
     updated: str
     labels: list[str]
@@ -175,6 +177,7 @@ def pending_review_requests() -> dict[str, Any]:
                 "author": (node.get("author") or {}).get("login") or "",
                 "draft": bool(node.get("isDraft")),
                 "decision": node.get("reviewDecision") or "",
+                "head": node.get("headRefOid") or "",
                 "created": node.get("createdAt") or "",
                 "updated": node.get("updatedAt") or "",
                 "labels": [label["name"] for label in labels.get("nodes") or [] if label],

@@ -305,6 +305,9 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json(workspace.lens_catalog())
             elif path == "/api/status":
                 self._json({"tabs": workspace.review_tabs(), "runs": workspace.runs()})
+            elif path == "/api/run-pull-requests":
+                refresh = parse_qs(request.query).get("refresh") == ["1"]
+                self._json(dict(workspace.run_pull_requests(refresh=refresh)))
             elif path == "/api/review-requests":
                 self._json(self.server.inbox.load())
             elif path == "/api/recipes":

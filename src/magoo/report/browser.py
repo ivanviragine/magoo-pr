@@ -804,8 +804,9 @@ def _incomplete_summary(
         summary.append("<ul class='blocking-findings'>")
         for blocker in final.blockers:
             label = "" if blocker.evidence_failed else " · Unconfirmed"
+            priority = blocker.priority or "priority unverified"
             summary.append(
-                f"<li><strong>{_esc(blocker.id)} ({_esc(blocker.priority)}) · "
+                f"<li><strong>{_esc(blocker.id)} ({_esc(priority)}) · "
                 f"{_esc(blocker.title)}</strong>{label}<p>{_esc(blocker.evidence)}</p></li>"
             )
         summary.append("</ul>")

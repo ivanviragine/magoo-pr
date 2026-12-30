@@ -9,7 +9,9 @@ from functools import partial
 from http.client import HTTPConnection
 from pathlib import Path
 from queue import Queue
+from subprocess import CompletedProcess, TimeoutExpired
 from threading import Event, Thread
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -36,7 +38,7 @@ from magoo.report import walk
 from magoo.review_events import ConversationEvent, EventType
 from magoo.targets import branch, discussion, pr
 from magoo.targets.base import PullRequestIdentity
-from magoo.ui import review_requests, workspace
+from magoo.ui import pull_requests, review_requests, workspace
 from magoo.ui.execution import estimate
 from magoo.ui.server import ReviewServer
 
@@ -175,6 +177,7 @@ def test_review_requests_match_current_viewer_and_their_teams(
         return {
             "repository": {"nameWithOwner": repository},
             "number": number,
+            "headRefOid": "a" * 40,
             "title": f"PR {number}",
             "author": {"login": "writer"},
             "createdAt": "2026-09-01T01:23:45Z",
@@ -264,6 +267,7 @@ def test_review_requests_match_current_viewer_and_their_teams(
     assert bool(payload["warnings"]) == (not team_access)
     row = payload["requests"][0]
     assert row["author"] == "writer" and row["draft"]
+    assert row["head"] == "a" * 40
     assert row["prior_activity"]["action"] == "commented"
     assert row["prior_activity"]["url"] == row["url"] + "#issuecomment-12"
     assert payload["requests"][-1]["prior_activity"] is None
@@ -285,6 +289,79 @@ def test_review_requests_match_current_viewer_and_their_teams(
     rows = _request(server, "/api/review-requests")[1]["requests"]
     assert rows[0]["tags"] == ["Follow up"] and rows[-1]["tags"] == []
     assert _request(server, endpoint, {**edit, "tags": []}) == (200, {"tags": []})
+
+
+def test_run_pull_request_statuses_are_batched_and_independent_of_local_polling(
+    server: ReviewServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for repository, number, host, head in (
+        ("Acme/demo", 123, "github.com", "a" * 40),
+        ("acme/Demo", 123, "github.com", "b" * 40),
+        ("acme/private", 456, "github.com", "c" * 40),
+        ("acme/demo", 123, "github.example.com", "d" * 40),
+    ):
+        run = store.create_run(server.workspace.root)
+        store.write_json(run.plan, {})
+        store.write_json(
+            run.target_meta,
+            {
+                "pull_request": {
+                    "number": number,
+                    "base_nwo": repository,
+                    "hostname": host,
+                    "reviewed_head_sha": head,
+                    "reviewed_base_sha": "e" * 40,
+                }
+            },
+        )
+        run.update_state(status="failed", target=f"pr: #{number}")
+    legacy = store.create_run(server.workspace.root)
+    store.write_json(legacy.plan, {})
+    legacy.update_state(status="failed", target="pr: #789")
+
+    hosts = []
+
+    def gh(args: list[str], *, input: str, **kwargs: Any) -> CompletedProcess[str]:
+        host = args[args.index("--hostname") + 1]
+        hosts.append(host)
+        if host == "github.example.com":
+            raise TimeoutExpired(args, kwargs["timeout"])
+        query = json.loads(input)["query"]
+        assert query.count("pullRequest(number: 123)") == 1
+        assert query.count("pullRequest(number: 456)") == 1
+        data = {
+            "pr0": {"pullRequest": {"state": "MERGED", "headRefOid": "b" * 40}},
+            "pr1": None,
+        }
+        return CompletedProcess(args, 1, json.dumps({"data": data, "errors": [{}]}))
+
+    monkeypatch.setattr(
+        pull_requests, "subprocess", SimpleNamespace(run=gh, TimeoutExpired=TimeoutExpired)
+    )
+    endpoint = "/api/run-pull-requests"
+    assert _request(server, endpoint, token=False)[0] == 401
+    status, payload = _request(server, "/api/status")
+    assert status == 200 and hosts == []
+    assert payload["runs"][0]["pull_request"] is None
+    assert payload["runs"][3]["pull_request"] == {
+        "url": "https://github.com/acme/Demo/pull/123",
+        "reviewed_head": "b" * 40,
+    }
+    expected = (
+        200,
+        {
+            "pull_requests": {
+                "https://github.com/acme/demo/pull/123": {"state": "MERGED", "head": "b" * 40},
+            },
+            "unavailable_hosts": ["github.example.com"],
+        },
+    )
+    assert _request(server, endpoint) == expected
+    assert sorted(hosts) == ["github.com", "github.example.com"]
+    assert _request(server, endpoint) == expected
+    assert len(hosts) == 2
+    assert _request(server, endpoint + "?refresh=1") == expected
+    assert len(hosts) == 4
 
 
 def test_recipe_library_and_repair_preserve_draft_revision(

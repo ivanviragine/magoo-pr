@@ -10,7 +10,7 @@ import os
 import stat
 import tempfile
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -621,6 +621,7 @@ def execute_run(
         # ------------------------------------------------------------------
         challenger_seat = plan.seat("challenger")
         rigor = _challenger_rigor(config, plan)
+        deferred: list[_UnreconciledDraft] = []
 
         if plan.combine_challenge_and_classify:
             outcome = _run_quick_stage2(
@@ -649,7 +650,7 @@ def execute_run(
                 ci_block=ci_block,
             )
         else:
-            outcome = _run_full_stages2_and_3(
+            outcome, deferred = _run_full_stages2_and_3(
                 run=run,
                 plan=plan,
                 inputs=inputs,
@@ -703,6 +704,7 @@ def execute_run(
                 files=_files_for(final_challenge_seat),
                 ci_snapshot=ci_snapshot,
                 ci_block=ci_block,
+                deferred=deferred,
             )
             receipts.reconciler.baseline_seal_intact = rc.verify_baseline_seal(
                 run, receipts.baseline.sha256
@@ -918,6 +920,53 @@ def _run_quick_stage2(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class _UnreconciledDraft:
+    draft: IndexedDraft
+    challenge: str
+    reviewer_turn_id: str
+    baseline_turn: TurnRef | None
+    baseline_family: str | None
+
+    def confirmed_finding(self, verdict: FinalChallengeVerdict, turn: TurnRef) -> Finding:
+        assessment = verdict.assessment
+        assert verdict.priority is not None and assessment is not None
+        draft = self.draft
+        turns = [turn]
+        if self.reviewer_turn_id:
+            turns.insert(
+                0, TurnRef(run=turn.run, turn=self.reviewer_turn_id, participant=draft.seat_id)
+            )
+        raised_by = [draft.seat_id]
+        families = [draft.family] if draft.family else []
+        if self.baseline_turn is not None:
+            raised_by.insert(0, "baseline")
+            turns.insert(0, self.baseline_turn)
+            if self.baseline_family and self.baseline_family not in families:
+                families.insert(0, self.baseline_family)
+        return Finding(
+            id=verdict.id,
+            title=draft.title,
+            location=draft.location,
+            priority=verdict.priority,
+            quote=draft.quote,
+            evidence=verdict.evidence,
+            impact=assessment.impact,
+            action=assessment.action,
+            confidence=assessment.confidence,
+            introduced=assessment.introduced,
+            first_run=turn.run,
+            raised_by=raised_by,
+            families=families,
+            lenses=[draft.lens],
+            turns=turns,
+            challenge_summary=f"{self.challenge}\nFinal challenge: {verdict.evidence}",
+            requires_snapshot_evidence=True,
+            ci_evidence=verdict.ci_evidence,
+            history=[HistoryEntry(run=turn.run, status="open", note="Confirmed in Phase 9")],
+        )
+
+
 def _run_full_stages2_and_3(
     *,
     run: store.RunFolder,
@@ -948,7 +997,7 @@ def _run_full_stages2_and_3(
     receipts: rc.RunReceipts,
     ci_snapshot: CISnapshot | None = None,
     ci_block: str = "",
-) -> RunOutcome | None:
+) -> tuple[RunOutcome | None, list[_UnreconciledDraft]]:
     """Full Stage 2 (fresh Challenger) + Stage 3 (Reconciler & Classifier)."""
     draft_ids = [d.id for d in drafts]
     baseline_ids = [c.id for c in baseline_concerns]
@@ -970,7 +1019,7 @@ def _run_full_stages2_and_3(
                 status="confirmed",
                 baseline_seal_intact=rc.verify_baseline_seal(run, receipts.baseline.sha256),
             )
-            return RunOutcome(run=run.id, prior=plan.prior, status="clean")
+            return RunOutcome(run=run.id, prior=plan.prior, status="clean"), []
 
     # --- Stage 2: Adversarial Challenge ---
     confirmed: list[ConfirmedDraft] = []
@@ -1098,7 +1147,7 @@ def _run_full_stages2_and_3(
                 baseline_seal_intact=rc.verify_baseline_seal(run, receipts.baseline.sha256),
                 error="blocked because Stage 2 challenger failed",
             )
-            return None
+            return None, []
 
         ch_parsed: ChallengeOutput = ch_out.parsed
         challenge_ci_by_id = _verified_challenge_ci(ch_parsed.verdicts, ci_snapshot)
@@ -1233,7 +1282,7 @@ def _run_full_stages2_and_3(
             tool_steps=syn_out.tool_steps,
             error=syn_out.error or "reconciler/classifier failed",
         )
-        return None
+        return None, []
 
     syn_parsed: ReconcileClassifyOutput = syn_out.parsed
     rec = syn_parsed.reconciliation
@@ -1248,6 +1297,46 @@ def _run_full_stages2_and_3(
     promoted_b = sorted(item.baseline_id for item in rec.baseline_only if item.promoted)
     run.reconciliation_md.write_text(art.render_reconciliation_md(rec), encoding="utf-8")
 
+    classified_sources = {
+        source for finding in syn_parsed.findings for source in finding.source_ids
+    }
+    deferred_ids = evidence_pending_ids - classified_sources
+    synthesized_drops = {item.id: item.reason for item in syn_parsed.dropped}
+    overlaps: dict[str, list[str]] = {}
+    for overlap in rec.in_both:
+        for finding_id in deferred_ids.intersection(overlap.finding_ids):
+            overlaps.setdefault(finding_id, []).append(f"{overlap.baseline_id}: {overlap.note}")
+    reconciliation_notes = {item.finding_id: item.reason for item in rec.method_only}
+    reconciliation_notes.update(synthesized_drops)
+    deferred = [
+        _UnreconciledDraft(
+            draft=draft,
+            challenge=verdict.challenge
+            + (
+                f" Missing snapshot: {verdict.missing_snapshot}."
+                if verdict.missing_snapshot
+                else ""
+            )
+            + (
+                " Baseline overlap: " + "; ".join(overlaps[draft.id])
+                if draft.id in overlaps
+                else ""
+            )
+            + (
+                f" Reconciler: {reconciliation_notes[draft.id]}"
+                if draft.id in reconciliation_notes
+                else ""
+            ),
+            reviewer_turn_id=reviewer_turns.get(draft.seat_id, ""),
+            baseline_turn=TurnRef(run=run.id, turn=baseline_turn_id, participant="baseline")
+            if baseline_turn_id and draft.id in overlaps
+            else None,
+            baseline_family=baseline_family,
+        )
+        for draft, verdict in dropped_in_challenge
+        if draft.id in deferred_ids
+    ]
+
     receipts.reconciler = rc.ReconcilerReceipt(
         status="confirmed",
         baseline_seal_intact=seal_intact,
@@ -1256,6 +1345,7 @@ def _run_full_stages2_and_3(
         confirmed_ids_expected=confirmed_ids,
         confirmed_ids_accounted=accounted_f,
         promoted_ids=promoted_b,
+        deferred_evidence_ids=sorted(deferred_ids),
         tool=syn_out.tool,
         model=syn_out.model,
         version=syn_out.version,
@@ -1264,14 +1354,17 @@ def _run_full_stages2_and_3(
         turn_id=syn_out.turn_id,
     )
 
-    synthesized_drops = {item.id for item in syn_parsed.dropped}
     dropped_lines = [
         *(
             f"{d.id} — {v.verdict} in Phase 5: {v.challenge}"
             for d, v in dropped_in_challenge
             if d.id not in evidence_pending_ids and d.id not in synthesized_drops
         ),
-        *(f"{d.id} — {d.reason}" for d in syn_parsed.dropped),
+        *(
+            f"{item.id} — {item.reason}"
+            for item in syn_parsed.dropped
+            if item.id not in deferred_ids
+        ),
     ]
     disagreements = [
         Disagreement(
@@ -1282,7 +1375,7 @@ def _run_full_stages2_and_3(
         )
         for item in syn_parsed.disagreements
     ]
-    return _assemble_outcome(
+    outcome = _assemble_outcome(
         run_id=run.id,
         plan=plan,
         reporting=reporting,
@@ -1303,6 +1396,7 @@ def _run_full_stages2_and_3(
         challenge_ci_by_id=challenge_ci_by_id,
         snapshot_evidence_ids=snapshot_evidence_ids | evidence_pending_ids,
     )
+    return outcome, deferred
 
 
 def _location_outside_diff(location: str, diff_index: DiffIndex) -> bool:
@@ -1321,8 +1415,12 @@ def _location_outside_diff(location: str, diff_index: DiffIndex) -> bool:
 
 @dataclass(frozen=True, slots=True)
 class _FinalEvidenceFailure:
-    priority: Priority
+    priority: Priority | None
     code_errors: list[ev.EvidenceIssue]
+
+    @property
+    def blocking(self) -> bool:
+        return self.priority is None or PRIORITY_ORDER[self.priority] <= 1
 
 
 def _verify_final_verdicts(
@@ -1338,13 +1436,15 @@ def _verify_final_verdicts(
     verified: list[FinalChallengeVerdict] = []
     evidence_failures: dict[str, _FinalEvidenceFailure] = {}
     for verdict in verdicts:
-        finding = candidates[verdict.id]
-        is_blocking = finding.rank <= 1 or verdict.priority in {"P0", "P1"}
-        if verdict.verdict in {"confirmed", "refuted"}:
+        finding = candidates.get(verdict.id)
+        is_blocking = finding is None or finding.rank <= 1 or verdict.priority in {"P0", "P1"}
+        bounded_draft = finding is None and verdict.max_unconfirmed_priority is not None
+        if verdict.verdict in {"confirmed", "refuted"} or bounded_draft:
             errors: list[str] = []
             code_errors: list[ev.EvidenceIssue] = []
             outside_diff = (
-                finding.requires_snapshot_evidence
+                finding is None
+                or finding.requires_snapshot_evidence
                 or verdict.depends_on_outside_diff
                 or (is_blocking and _location_outside_diff(finding.location, diff_index))
             )
@@ -1373,16 +1473,18 @@ def _verify_final_verdicts(
                 errors.extend(message for _, message in code_errors)
             if errors:
                 reason = "; ".join(errors)
+                priority = finding.priority if finding is not None else None
+                if verdict.priority in {"P0", "P1"}:
+                    priority = verdict.priority
                 evidence_failures[verdict.id] = _FinalEvidenceFailure(
-                    priority=(
-                        verdict.priority if verdict.priority in {"P0", "P1"} else finding.priority
-                    ),
+                    priority=priority,
                     code_errors=code_errors,
                 )
                 verdict = verdict.model_copy(
                     update={
                         "verdict": "unconfirmed",
                         "priority": None,
+                        "max_unconfirmed_priority": None,
                         "evidence": (
                             f"{verdict.evidence} [Evidence verification failed: {reason}]"
                         ).strip(),
@@ -1413,34 +1515,62 @@ def _run_final_challenge(
     worktree: Path | None = None,
     write_final_md: bool = True,
     final_md_out: list[str] | None = None,
+    deferred: Sequence[_UnreconciledDraft] = (),
 ) -> RunOutcome | None:
     active_worktree = worktree or run.worktree
     candidates = {
         finding.id: finding for finding in outcome.raw_findings if finding.status == "open"
     }
-    ids = list(candidates)
-    candidate_json = json.dumps(
-        [
-            finding.model_dump(
-                mode="json",
-                include={
-                    "id",
-                    "title",
-                    "location",
-                    "priority",
-                    "evidence",
-                    "impact",
-                    "action",
-                    "introduced",
-                    "raised_by",
-                    "challenge_summary",
-                    "requires_snapshot_evidence",
-                },
-            )
-            for finding in candidates.values()
-        ],
-        ensure_ascii=False,
-    )
+    occupied_ids = {finding.id.upper() for finding in outcome.raw_findings}
+    deferred_by_id: dict[str, _UnreconciledDraft] = {}
+    numbers = [finding.number for finding in outcome.raw_findings]
+    numbers.extend(int(item.draft.id[1:]) for item in deferred)
+    next_number = max(numbers, default=0) + 1
+    for item in deferred:
+        # A synthesized or carried-over finding can already use this draft's ID.
+        candidate_id = item.draft.id
+        if candidate_id in occupied_ids:
+            candidate_id = f"F{next_number}"
+            next_number += 1
+        deferred_by_id[candidate_id] = item
+    ids = [*candidates, *deferred_by_id]
+    candidate_rows = [
+        finding.model_dump(
+            mode="json",
+            include={
+                "id",
+                "title",
+                "location",
+                "priority",
+                "evidence",
+                "impact",
+                "action",
+                "introduced",
+                "raised_by",
+                "challenge_summary",
+                "requires_snapshot_evidence",
+            },
+        )
+        for finding in candidates.values()
+    ]
+    for candidate_id, item in deferred_by_id.items():
+        candidate_rows.append(
+            {
+                "id": candidate_id,
+                "source_id": item.draft.id,
+                "title": item.draft.title,
+                "location": item.draft.location,
+                "priority": None,
+                "evidence": item.draft.evidence,
+                "quote": item.draft.quote,
+                "why": item.draft.why,
+                "raised_by": (["baseline"] if item.baseline_turn is not None else [])
+                + [item.draft.seat_id],
+                "challenge_summary": item.challenge,
+                "requires_snapshot_evidence": True,
+            }
+        )
+    candidate_json = json.dumps(candidate_rows, ensure_ascii=False)
     witness_artifacts = (
         run.baseline_md,
         run.findings_draft_md,
@@ -1465,6 +1595,7 @@ def _run_final_challenge(
         search_commands=seat.search_commands,
         files=files,
         ci_block=ci_block,
+        has_unclassified=bool(deferred_by_id),
     )
     # The related snapshot directory is newly provisioned on resume. Hash the material
     # that informs the decision, with the upstream turn IDs tying it to this execution.
@@ -1505,7 +1636,7 @@ def _run_final_challenge(
         errors = [
             f"{finding_id} code_evidence: {error}"
             for finding_id, failure in failures.items()
-            if PRIORITY_ORDER[failure.priority] <= 1
+            if failure.blocking
             for _, error in failure.code_errors
         ]
         if errors:
@@ -1513,14 +1644,18 @@ def _run_final_challenge(
             if any(
                 kind == "citation"
                 for failure in failures.values()
-                if PRIORITY_ORDER[failure.priority] <= 1
+                if failure.blocking
                 for kind, _ in failure.code_errors
             ):
                 errors.append(
                     "Reread the pinned snapshot. Quote contiguous verbatim excerpts, including "
                     "intervening comments, and use separate references for disjoint excerpts."
                 )
-        return errors
+        return errors + [
+            f"{item.id}: a confirmed draft with no provisional priority needs an assessment."
+            for item in parsed.verdicts
+            if item.id in deferred_by_id and item.verdict == "confirmed" and item.assessment is None
+        ]
 
     previous = receipts.final_challenge
     turn = None
@@ -1570,7 +1705,12 @@ def _run_final_challenge(
         _, rejected_failures = verify(rejected_output)
         for index, verdict in enumerate(verified_verdicts):
             failure = rejected_failures.get(verdict.id)
-            if verdict.verdict == "unconfirmed" and failure and failure.code_errors:
+            if (
+                verdict.verdict == "unconfirmed"
+                and verdict.max_unconfirmed_priority is None
+                and failure
+                and failure.code_errors
+            ):
                 explanation = "; ".join(message for _, message in failure.code_errors)
                 verified_verdicts[index] = verdict.model_copy(
                     update={
@@ -1605,19 +1745,28 @@ def _run_final_challenge(
     if write_final_md:
         run.final_challenge_md.write_text(rendered_md, encoding="utf-8")
 
-    blocking_priorities = {
+    blocking_priorities: dict[str, Priority | None] = {
         finding.id: finding.priority for finding in candidates.values() if finding.rank <= 1
     }
     blocking_priorities.update(
+        dict.fromkeys(
+            verdict.id
+            for verdict in verified_verdicts
+            if verdict.id in deferred_by_id and verdict.max_unconfirmed_priority is None
+        )
+    )
+    blocking_priorities.update(
         (finding_id, failure.priority)
         for finding_id, failure in evidence_failures.items()
-        if PRIORITY_ORDER[failure.priority] <= 1
+        if failure.blocking
     )
+    titles = {finding.id: finding.title for finding in candidates.values()}
+    titles.update((candidate_id, item.draft.title) for candidate_id, item in deferred_by_id.items())
     receipt.blockers = [
         rc.FinalChallengeBlocker(
             id=verdict.id,
             priority=blocking_priorities[verdict.id],
-            title=candidates[verdict.id].title,
+            title=titles[verdict.id],
             evidence=verdict.evidence,
             evidence_failed=verdict.id in evidence_failures,
         )
@@ -1626,7 +1775,8 @@ def _run_final_challenge(
     ]
     if receipt.blockers:
         receipt.error = rc.UNRESOLVED_BLOCKERS_PREFIX + "; ".join(
-            f"{blocker.id} ({blocker.priority}): {blocker.evidence}" for blocker in receipt.blockers
+            f"{blocker.id} ({blocker.priority or 'priority unverified'}): {blocker.evidence}"
+            for blocker in receipt.blockers
         )
         return None
     if turn.turn_id is None:
@@ -1666,6 +1816,14 @@ def _run_final_challenge(
                     f"{finding.id} — {decision.verdict} in Phase 9: {decision.evidence}"
                 )
             verified.append(finding.model_copy(update=details))
+    for candidate_id, item in deferred_by_id.items():
+        decision = decisions[candidate_id]
+        if decision.verdict != "confirmed":
+            outcome.dropped.append(
+                f"{candidate_id} — {decision.verdict} in Phase 9: {decision.evidence}"
+            )
+            continue
+        verified.append(item.confirmed_finding(decision, turn_ref))
     outcome.raw_findings = verified
     outcome.findings, outcome.held_back = apply_policy(verified, reporting)
     outcome.status = (

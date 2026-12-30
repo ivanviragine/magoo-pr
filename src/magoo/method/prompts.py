@@ -398,7 +398,9 @@ Set `depends_on_outside_diff` when settling a candidate requires code outside th
 diff, including when you return `unconfirmed` because that code is unavailable.
 For a `confirmed` or `dropped` verdict that relies on such code, cite the lines verbatim
 in `code_evidence`. Cite any context already inspected for an `unconfirmed` verdict the
-same way. For another repository, use `snapshot:<id>/<path>` and its approved ID.
+same way. Open the pinned file and copy short, contiguous excerpts with exact line numbers.
+Keep intervening comments and use separate references for disjoint excerpts. For another
+repository, use `snapshot:<id>/<path>` and its approved ID.
 When a specific unregistered repository is needed to test the claim, use `unconfirmed`
 and name the repository in `missing_snapshot`. Use null when the available sources leave
 the triggering condition speculative.
@@ -536,7 +538,8 @@ def reconcile_classify_prompt(
     )
     pending_block = (
         "\n## Candidates with unresolved evidence\n"
-        "Keep each ID below in `findings[*].source_ids` for Phase 9 to adjudicate. "
+        "Include an ID in `findings[*].source_ids` if the available evidence supports a "
+        "provisional classification. Magoo will send the remaining candidates to Phase 9. "
         "Describe the outstanding evidence. Use P0/P1 only when available evidence establishes "
         "a realistic triggering path with the required impact.\n"
         f"{pending}\n"
@@ -768,6 +771,7 @@ def final_challenge_prompt(
     search_commands: bool,
     files: tuple[Sequence[str], int] | None,
     ci_block: str = "",
+    has_unclassified: bool = False,
 ) -> str:
     """Phase 9 — independently challenge the whole proposed report."""
     example = {
@@ -795,12 +799,35 @@ def final_challenge_prompt(
                         "relevance": "Unit suite passed; does not exercise zero denominator.",
                     }
                 ],
+                "assessment": {
+                    "confidence": 92,
+                    "introduced": "introduced",
+                    "impact": "A zero divisor raises an exception on the verified request path.",
+                    "action": "Reject zero at the request boundary before dividing.",
+                }
+                if has_unclassified
+                else None,
+                "max_unconfirmed_priority": None,
             }
         ],
         "review_complete": True,
         "summary": "What was independently checked across the report and both witnesses.",
     }
     instruction_text = "\n".join(instructions)
+    unclassified_note = (
+        "\nCandidates with `priority: null` are reviewer drafts forwarded for independent "
+        "verification. Confirm them only with exact pinned code citations and an `assessment` "
+        "containing the confidence, whether the change introduced or worsened the issue, "
+        "the verified impact, and a concrete action. A refutation needs verified code or "
+        "commit-matched CI evidence covering the trigger. Use `unconfirmed` if the evidence "
+        "cannot settle the claim. An unconfirmed draft blocks the review unless exact "
+        "pinned code shows that the maximum plausible impact is P2 or P3. In that case "
+        "explain the bound, include `code_evidence`, and set `max_unconfirmed_priority` to "
+        "P2 or P3. Leave it null whenever the maximum impact cannot be verified. "
+        "Set `assessment` to null for other verdicts.\n"
+        if has_unclassified
+        else ""
+    )
     return f"""\
 You are the independent **Final Challenge (Phase 9)**. The report is provisional.
 
@@ -839,6 +866,7 @@ source is missing, record it and use `unconfirmed`. Each excerpt must be contigu
 verbatim, including intervening comments. Use separate references for disjoint excerpts.
 Magoo verifies these references against the pinned snapshot; unverified blocking claims
 are downgraded to `unconfirmed`.
+{unclassified_note}
 
 Compare the entire result with both witnesses and the reconciliation. If a material
 omission or contradiction makes the report incomplete, set review_complete to false

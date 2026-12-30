@@ -325,6 +325,15 @@ class QuickChallengeClassifyOutput(_StrictModel):
 # --- Phase 10 Interactive Dig ----------------------------------------------
 
 
+class FinalChallengeAssessment(_StrictModel):
+    """Classification needed when Phase 9 confirms a draft omitted by reconciliation."""
+
+    confidence: int = Field(ge=0, le=100)
+    introduced: Literal["introduced", "worsened"]
+    impact: NonEmpty
+    action: NonEmpty
+
+
 class FinalChallengeVerdict(_StrictModel):
     id: NonEmpty
     verdict: Literal["confirmed", "refuted", "unconfirmed"]
@@ -333,11 +342,15 @@ class FinalChallengeVerdict(_StrictModel):
     depends_on_outside_diff: bool = False
     code_evidence: list[CodeEvidenceRef] = Field(default_factory=list)
     ci_evidence: list[CIEvidenceRef] = Field(default_factory=list)
+    assessment: FinalChallengeAssessment | None = None
+    max_unconfirmed_priority: Literal["P2", "P3"] | None = None
 
     @model_validator(mode="after")
     def _priority_for_confirmed_only(self) -> FinalChallengeVerdict:
         if (self.verdict == "confirmed") != (self.priority is not None):
             raise ValueError("Set a priority only for a confirmed finding.")
+        if self.max_unconfirmed_priority is not None and self.verdict != "unconfirmed":
+            raise ValueError("Set max_unconfirmed_priority only for an unconfirmed draft.")
         return self
 
 
