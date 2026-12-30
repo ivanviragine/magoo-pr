@@ -25,7 +25,7 @@ if TYPE_CHECKING:
     from magoo.method.schemas import CodeEvidenceRef
 
 MIN_EVIDENCE_CHARS = 12
-SNAPSHOT_VERSION = 1
+SNAPSHOT_VERSION = 2
 _QUOTE_MARKS = " \t\n\"'`\u201c\u201d\u2018\u2019\u2026."
 EvidenceIssue = tuple[Literal["scope", "citation"], str]
 
@@ -212,12 +212,22 @@ def material_files(run: store.RunFolder) -> dict[str, str | None]:
         mapping = store.read_json(run.touched_files)
     except store.StoreError:
         return {}
-    if not isinstance(mapping, dict) or mapping.get("version") != SNAPSHOT_VERSION:
+    if not isinstance(mapping, dict) or not isinstance(files := mapping.get("files"), dict):
         return {}
-    files = mapping.get("files")
-    if not isinstance(files, dict):
+    if mapping.get("version") == 1:
+        return {key: body for key, body in files.items() if isinstance(body, str) or body is None}
+    if mapping.get("version") != SNAPSHOT_VERSION:
         return {}
-    return {key: body for key, body in files.items() if isinstance(body, str) or body is None}
+    result: dict[str, str | None] = {}
+    for path, digest in files.items():
+        if digest is None:
+            result[path] = None
+        elif isinstance(digest, str) and len(digest) == 64 and digest.isalnum():
+            with contextlib.suppress(OSError, UnicodeDecodeError):
+                data = (run.path / "snapshots" / digest).read_bytes()
+                if store.sha256(data) == digest:
+                    result[path] = data.decode("utf-8")
+    return result
 
 
 def load_checkpoint(path: Path, run_id: int, plan_id: str) -> ReviewCheckpoint | None:

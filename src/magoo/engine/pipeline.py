@@ -94,7 +94,6 @@ log = structlog.get_logger(__name__)
 _MAX_INLINE_BASELINE_DIFF_BYTES = 180_000
 _MAX_PRIOR_DIFF_LINES = 400
 _MAX_PARALLEL_SEATS = 5
-_MAX_SNAPSHOT_BYTES = 512 * 1024
 
 
 @dataclass(slots=True)
@@ -349,8 +348,14 @@ def execute_run(
             prior_files = ev.material_files(prior_folder)
             if prior_folder.diff.is_file():
                 prior_diff = prior_folder.diff.read_text(encoding="utf-8", errors="replace")
-        touched = [*_finding_paths(earlier_findings), *meta.get("files", [])]
-        current_files = _snapshot_touched_files(run, run.worktree, touched)
+        touched = [*_finding_paths(earlier_findings), *meta.get("files", []), *prior_files]
+        if plan.prior is not None:
+            with contextlib.suppress(store.StoreError):
+                touched.extend(store.read_json(prior_folder.target_meta).get("files", []))
+            missing = set(touched).difference(prior_files)
+            if missing:
+                prior_files.update(_recover_files(prior_folder, missing))
+        current_files = _snapshot_touched_files(run, run.worktree, touched, checkout_revision)
 
         # Precompute file list once for Antigravity CLI seats.
         file_list_cache: tuple[list[str], int] | None = None
@@ -755,7 +760,10 @@ def execute_run(
 
         if outcome is not None and receipts.overall_passed:
             _snapshot_touched_files(
-                run, run.worktree, [*_finding_paths(outcome.raw_findings), *touched]
+                run,
+                run.worktree,
+                [*_finding_paths(outcome.raw_findings), *touched],
+                checkout_revision,
             )
             _persist_outcome_artifacts(run, plan, receipts, outcome, reporting)
 
@@ -2788,14 +2796,55 @@ def _reviewed_diff(text: str, path: Path) -> str:
     return f"Read the reviewed patch at `{path}` to verify introduction and removed code."
 
 
+def _recover_files(run: store.RunFolder, missing: set[str]) -> dict[str, str | None]:
+    """Rebuild missing earlier snapshots from the saved checkout, patch and untracked files."""
+    try:
+        plan = Plan.model_validate(store.read_json(run.plan))
+        meta = store.read_json(run.target_meta)
+        verify_target_material(plan, meta, run.diff.read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory(prefix="magoo-prior-") as parent:
+            worktree = Path(parent) / "checkout"
+            create_detached_worktree(
+                run.root, worktree, plan.target.checkout_revision or meta["checkout_ref"]
+            )
+            try:
+                _materialize_meta(meta, worktree)
+                return _capture_files(worktree, missing)
+            finally:
+                Sandbox(worktree, run.root).cleanup()
+    except (ValueError, RuntimeError, KeyError, OSError) as exc:
+        log.info("prior.material_unavailable", reason=str(exc))
+        return {}
+
+
 def _snapshot_touched_files(
-    run: store.RunFolder, worktree: Path, files: list[str]
+    run: store.RunFolder, worktree: Path, files: list[str], revision: str = ""
 ) -> dict[str, str | None]:
+    snapshots = _capture_files(worktree, set(files))
+    folder = run.path / "snapshots"
+    folder.mkdir(exist_ok=True)
+    index: dict[str, str | None] = {}
+    for rel, text in snapshots.items():
+        if text is None:
+            index[rel] = None
+        else:
+            data = text.encode("utf-8")
+            digest = store.sha256(data)
+            path = folder / digest
+            if not path.exists():
+                path.write_bytes(data)
+            index[rel] = digest
+    store.write_json(
+        run.touched_files, {"version": ev.SNAPSHOT_VERSION, "revision": revision, "files": index}
+    )
+    return snapshots
+
+
+def _capture_files(worktree: Path, files: set[str]) -> dict[str, str | None]:
     snapshots: dict[str, str | None] = {}
     if os.open not in os.supports_dir_fd or not hasattr(os, "O_NOFOLLOW"):
-        store.write_json(run.touched_files, {"version": ev.SNAPSHOT_VERSION, "files": snapshots})
         return snapshots
-    for rel in list(dict.fromkeys(files))[:200]:
+    for rel in sorted(files):
         path = Path(rel)
         if path.is_absolute() or not path.parts or ".." in path.parts:
             continue
@@ -2810,14 +2859,11 @@ def _snapshot_touched_files(
                 with os.fdopen(fd, "rb") as handle:
                     if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
                         continue
-                    data = handle.read(_MAX_SNAPSHOT_BYTES + 1)
-                    if len(data) <= _MAX_SNAPSHOT_BYTES:
-                        snapshots[rel] = data.decode("utf-8")
+                    snapshots[rel] = handle.read().decode("utf-8")
         except FileNotFoundError:
             snapshots[rel] = None
         except (OSError, UnicodeDecodeError):
             continue
-    store.write_json(run.touched_files, {"version": ev.SNAPSHOT_VERSION, "files": snapshots})
     return snapshots
 
 

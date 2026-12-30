@@ -677,7 +677,7 @@ def test_deep_recipe_parallel_lenses_and_resume_after_partial_failure(
     assert resumed.receipts.firewall_status == "unverified"
 
 
-def test_worktree_snapshots_bound_reads_and_keep_absence_distinct(
+def test_worktree_snapshots_keep_complete_files_and_absence_distinct(
     repo: Path, magoo_home: Path, tmp_path: Path
 ) -> None:
     outside = tmp_path / "outside"
@@ -685,7 +685,7 @@ def test_worktree_snapshots_bound_reads_and_keep_absence_distinct(
     (outside / "secret.txt").write_text("outside", encoding="utf-8")
     (repo / "subdir").symlink_to(outside, target_is_directory=True)
     (repo / "linked.txt").symlink_to(outside / "secret.txt")
-    (repo / "oversized.txt").write_bytes(b"x" * (pipeline._MAX_SNAPSHOT_BYTES + 1))
+    (repo / "oversized.txt").write_bytes(b"x" * 1_100_000)
     (repo / "safe.txt").write_text("review material", encoding="utf-8")
     run = store.create_run(repo)
 
@@ -693,7 +693,17 @@ def test_worktree_snapshots_bound_reads_and_keep_absence_distinct(
         run, repo, ["subdir/secret.txt", "linked.txt", "oversized.txt", "safe.txt", "missing.txt"]
     )
 
-    assert snapshots == {"safe.txt": "review material", "missing.txt": None}
+    from magoo.findings.evidence import material_files
+
+    assert snapshots == {
+        "safe.txt": "review material",
+        "missing.txt": None,
+        "oversized.txt": "x" * 1_100_000,
+    }
+    assert material_files(run) == snapshots
+    assert run.touched_files.stat().st_size < 1024
+    store.write_json(run.touched_files, {"version": 1, "files": {"a": "old", "b": None}})
+    assert material_files(run) == {"a": "old", "b": None}
 
 
 @pytest.mark.parametrize("tail", [b'{"incomplete":', b'{"text":"\xe2'])
