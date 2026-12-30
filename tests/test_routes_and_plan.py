@@ -321,6 +321,60 @@ def test_plan_explains_unsupported_explicit_effort(
         assert all(available_levels in reason for reason in plan.refusals)
 
 
+@pytest.mark.parametrize(("tool", "model"), [("claude", "opus"), ("opencode", "company/alias")])
+def test_unlisted_alias_reaches_preflight_and_launch(
+    repo_with_branch: Path, tmp_path: Path, tool: str, model: str
+) -> None:
+    from threading import Event
+
+    from tests.test_pipeline_and_receipts import _ok_result, _reviewer_payload
+
+    from magoo.engine.runner import TurnRunner
+    from magoo.method.lenses import LENSES
+    from magoo.method.schemas import ReviewerOutput
+
+    target = branch_target.resolve(repo_with_branch, "feature")
+    config = resolve_run_config(
+        repo_root=repo_with_branch,
+        trusted_source=target.trusted_source,
+        recipe_ref="quick",
+        overrides={"tool": tool, "model": model, "effort": "high"},
+    )
+
+    def check(request: api.AskRequest) -> PreflightReport:
+        assert request.backend.model == model
+        assert request.backend.effort == api.EffortLevel.HIGH
+        return fake_preflight(request)
+
+    plan, _ = plan_mod.build_plan(
+        repo_root=repo_with_branch,
+        target=target,
+        config=config,
+        preflight=check,
+        env={},
+        home=tmp_path,
+    )
+    assert not plan.refusals
+    if tool == "opencode":
+        assert not plan.companies and all(s.family is None for s in plan.seats)
+
+    def ask(request: api.AskRequest, **_kwargs: object) -> api.AskResult:
+        check(request)
+        return _ok_result(request, _reviewer_payload(list(LENSES)))
+
+    runner = TurnRunner(
+        log=store.EventLog(tmp_path / "events", "1"), ask_fn=ask, cancel=Event(), turn_timeout=30
+    )
+    result = runner.run_turn(
+        seat=plan.seat("reviewer"),
+        phase="reviewer",
+        prompt="Review",
+        workspace=api.ProjectWorkspace(path=tmp_path),
+        model_cls=ReviewerOutput,
+    )
+    assert result.parsed is not None
+
+
 def test_cursor_catalog_lists_only_exact_model_efforts() -> None:
     from magoo.engine import catalog
 

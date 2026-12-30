@@ -67,8 +67,6 @@ def _backend(turn: Turn) -> api.CliBackend:
     if not capability:
         raise ValueError("Choose an installed AI tool. Check magoo tools for available options.")
     selected: dict[str, Any] = next((m for m in capability["models"] if m["id"] == turn.model), {})
-    if turn.model and not selected:
-        raise ValueError("Choose a model listed for the selected tool.")
     if turn.effort and (
         turn.effort not in selected.get("efforts", capability["efforts"])
         or (not turn.model and capability.get("effort_requires_model"))

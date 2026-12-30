@@ -167,15 +167,15 @@ class _Setup:
         model_ids = info["model_ids"]
         candidates: list[str] = []
         user_model = self.user.get("model") if self.user.get("tool") == tool else None
-        if isinstance(user_model, str) and (not info["discovered"] or user_model in model_ids):
+        if isinstance(user_model, str) and user_model:
             candidates.append(user_model)
-        if preferred_model and preferred_model in model_ids:
+        if preferred_model and (original.tool == tool or preferred_model in model_ids):
             candidates.append(preferred_model)
         default = model_defaults.default_model(name, tool)
         if default and (not info["discovered"] or default in model_ids):
             candidates.append(default)
         known = [model for model in model_ids if routes.family_of(model)]
-        candidates.extend(known[:3])
+        candidates.extend(known or model_ids)
         for model in dict.fromkeys(candidates):
             allowed_efforts: list[EffortLevel | None] = []
             desired = original.effort or self.user.get("effort")
@@ -210,6 +210,8 @@ class _Setup:
             ids = info["model_ids"]
             existing_id = current.model if current and current.tool == tool else None
             suggested = existing_id or model_defaults.default_model(name, tool.value)
+            if existing_id and existing_id not in ids:
+                ids = [existing_id, *ids]
             model_options = [*ids, "Enter a model ID"]
             index = prompts.select(
                 f"Model for {label}",

@@ -129,7 +129,6 @@ def test_no_dispatch_for_invalid_inputs(
         {"runs": [1, 1]},
         {"mode": "local", "runs": [1]},
         {"mode": "runs", "runs": []},
-        {"mode": "staged", "model": "invalid"},
     ]:
         with pytest.raises((ValueError, RuntimeError)):
             answer(
@@ -226,11 +225,11 @@ def test_lightweight_uses_explicit_model_without_managed_defaults(
 ) -> None:
     from magoo.engine import catalog
 
-    model = "opencode/muse-ember-1.1"
+    model = "private/alias"
     monkeypatch.setattr(
         catalog,
         "tools",
-        lambda: [{"id": "opencode", "installed": True, "models": [{"id": model}], "efforts": []}],
+        lambda: [{"id": "opencode", "installed": True, "models": [], "efforts": []}],
     )
     turn = Turn(tool="opencode", model=model, mode="pr", target="123", question="Review")
     answer(repo_with_branch, turn, Event())

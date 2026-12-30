@@ -495,7 +495,10 @@
       <fieldset id="ask-settings">
         <div id="ask-options">
           <label>AI tool<select id="ask-tool"></select></label>
-          <label>Model<select id="ask-model"></select></label>
+          <label>Model
+            <input id="ask-model" list="ask-models" placeholder="Default">
+            <datalist id="ask-models"></datalist>
+          </label>
           <label>Effort<select id="ask-effort"></select></label>
         </div>
         <div class="ask-modes">

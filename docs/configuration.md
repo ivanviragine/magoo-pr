@@ -37,7 +37,8 @@ takes precedence over a compatible saved or recipe model, then an applicable
 user model. A seat still missing a model uses Magoo's default for its tool and
 review profile. An older setup choice with an empty model uses that same
 default. OpenCode requires an explicit provider/model choice. Plan previews
-and `magoo explain` show each model's source.
+and `magoo explain` show each model's source. You can pass a native alias like
+`--tool claude --model opus --effort high` even when `magoo tools` does not list it.
 The event journal records the model the tool observed when available.
 Resume uses the model settings saved in the original plan.
 

@@ -48,7 +48,7 @@ recipe** to pick one tool, model, and effort for its seats, or edit them individ
    magoo recipe list --json
    ```
    - Only pick tools with `"installed": true` (unless the user is authoring a recipe for CI or teammates).
-   - Use exact model IDs from `magoo tools --json` (and note `supports_response_schema` and `efforts`).
+   - Keep the user’s model ID or alias. Use `magoo tools --json` for suggestions and effort levels.
    - For `cursor`, `grok`, `copilot`, and `opencode`, set an explicit `model`.
      See `magoo tools` for available Grok Build models.
 

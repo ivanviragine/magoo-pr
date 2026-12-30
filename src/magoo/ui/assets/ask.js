@@ -94,8 +94,9 @@ window.askMagoo = (() => {
       indicator.replaceChildren(toolIcon(selected.id));
     }
     const choices = selected?.models || [];
-    model.replaceChildren(new Option("Default", ""), ...choices.map(m => new Option(m.id, m.id)));
-    model.disabled = !choices.length;
+    model.value = "";
+    $("ask-models").replaceChildren(...choices.map(m => new Option(m.id, m.id)));
+    model.disabled = !selected?.takes_model;
     efforts();
   }
 
@@ -220,7 +221,7 @@ window.askMagoo = (() => {
     const text = question.value.trim() || (light && !scope ? "Review this diff and prioritize the findings." : "");
     if (!text) { question.focus(); return; }
     const turn = {
-      tool: tool.value, model: model.value, effort: effort.value,
+      tool: tool.value, model: model.value.trim(), effort: effort.value,
       mode: light ? mode.value : "runs", runs: light ? [] : runs,
       target: light && mode.value === "pr" ? pr.value.trim() : "",
       github: !$("ask-github-option").hidden && $("ask-github").checked,
@@ -262,7 +263,7 @@ window.askMagoo = (() => {
   $("ask-light").onclick = () => { light = true; refresh(); };
   select.onchange = () => { if (select.value) runs.push(Number(select.value)); refresh(); };
   tool.onchange = models;
-  model.onchange = efforts;
+  model.oninput = efforts;
   mode.onchange = refresh;
   $("ask-github").onchange = refresh;
   $("ask-form").onsubmit = send;
