@@ -367,9 +367,10 @@ def execute_run(
                         cwd=repo_root,
                         text=False,
                     )
-                    touched.extend(
-                        os.fsdecode(path) for path in changed.stdout.split(b"\0") if path
-                    )
+                    for path in changed.stdout.split(b"\0"):
+                        if path:
+                            with contextlib.suppress(UnicodeDecodeError):
+                                touched.append(path.decode("utf-8"))
             missing = set(touched).difference(prior_files)
             if missing:
                 prior_files.update(_recover_files(prior_folder, missing))

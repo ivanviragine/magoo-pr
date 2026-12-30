@@ -68,25 +68,34 @@ def check_evidence(
             wanted = normalise(text.strip(_QUOTE_MARKS))
         if not wanted or wanted not in haystack:
             continue
-        offsets = [0]
-        for line in new:
-            offsets.append(offsets[-1] + len(line) + bool(line))
-        # Keep blank lines for alignment, then count exact occurrences in each changed hunk.
+
+        def offsets(lines: list[str]) -> list[int]:
+            result = [0]
+            for line in lines:
+                result.append(result[-1] + len(line) + bool(line))
+            return result
+
+        # Include quotes straddling either edge of a hunk, on both sides of the diff.
+        def occurrences(body: str, start: int, stop: int, wanted: str = wanted) -> list[int]:
+            found = []
+            index = max(0, start - len(wanted) + 1)
+            while (index := body.find(wanted, index, stop + len(wanted) - 1)) >= 0:
+                found.append(index)
+                index += 1
+            return found
+
+        previous = normalise(before)
+        starts, ends = offsets(old), offsets(new)
         for tag, a, b, c, d in difflib.SequenceMatcher(None, old, new).get_opcodes():
-            if tag not in {"insert", "replace"} or offsets[c] == offsets[d]:
+            if tag not in {"insert", "replace"} or ends[c] == ends[d]:
                 continue
-            start, stop = offsets[c], offsets[d] - 1
-            index = haystack.find(wanted, max(0, start - len(wanted) + 1), stop + len(wanted) - 1)
-            if index < 0:
+            added = occurrences(haystack, ends[c], ends[d] - 1)
+            if not added:
                 continue
-            if start <= index and index + len(wanted) <= stop:
-                existing = normalise(" ".join(old[a:b])).count(wanted)
-                if haystack.count(wanted, start, stop) <= existing:
-                    continue
-                for _ in range(existing):
-                    index = haystack.find(wanted, index + len(wanted), stop)
-            matches.append(f"{name}:{bisect_right(offsets, index)}")
-            break
+            existing = occurrences(previous, starts[a], starts[b] - 1)
+            if len(added) > len(existing):
+                matches.append(f"{name}:{bisect_right(ends, added[len(existing)])}")
+                break
     return matches
 
 

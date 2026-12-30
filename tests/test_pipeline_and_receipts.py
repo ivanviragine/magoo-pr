@@ -949,6 +949,21 @@ def test_evidence_tracks_changed_occurrences_in_known_pairs() -> None:
     assert check_evidence(
         "quote", "beta", prior={"test": "alpha\n\nbeta"}, current={"test": "beta\n\nbeta"}
     ) == ["test:1"]
+    assert (
+        check_evidence(
+            "quote",
+            "start() finish()",
+            prior={"test": "start()\nfinish() # old"},
+            current={"test": "start()\nfinish() # new"},
+        )
+        == []
+    )
+    assert check_evidence(
+        "quote",
+        "foo bar",
+        prior={"test": "foo bar original\nquux\nbar tail"},
+        current={"test": "foo bar revised\nfoo\nbar tail"},
+    ) == ["test:2"]
     repeated = {"test": "x = 1\n" * 201}
     updated = {"test": "y = 2\n" + "x = 1\n" * 200}
     assert check_evidence("quote", "x = 1", current=updated, prior=repeated) == []
