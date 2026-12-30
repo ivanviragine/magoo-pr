@@ -27,6 +27,7 @@ class ResolvedEvidence(_Model):
     """Checked proof of a resolved finding against the current run's code."""
 
     kind: Literal["quote", "deletion"]
+    locations: list[str] = Field(default_factory=list)
     text: str
     turn: TurnRef
     run: int
@@ -82,6 +83,7 @@ class Finding(_Model):
     turns: list[TurnRef] = Field(default_factory=list)
     notes: list[AuthorNote] = Field(default_factory=list)
     dismissal: Dismissal | None = None
+    author_resolution: AuthorNote | None = None
     resolved_evidence: ResolvedEvidence | None = None
     remarks: list[str] = Field(default_factory=list)
     history: list[HistoryEntry] = Field(default_factory=list)

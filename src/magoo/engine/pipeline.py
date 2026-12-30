@@ -94,7 +94,6 @@ log = structlog.get_logger(__name__)
 _MAX_INLINE_BASELINE_DIFF_BYTES = 180_000
 _MAX_PRIOR_DIFF_LINES = 400
 _MAX_PARALLEL_SEATS = 5
-_MAX_SNAPSHOT_BYTES = 512 * 1024
 
 
 @dataclass(slots=True)
@@ -338,7 +337,7 @@ def execute_run(
             receipts.context_sha256 = store.sha256(context_bytes) if context_bytes.strip() else ""
         earlier_findings: list[Finding] = []
         prior_files: dict[str, str | None] = {}
-        prior_diff = ""
+        prior_diff = None
         if plan.prior is not None:
             prior_folder = store.RunFolder(repo_root, plan.prior)
             prior_outcome = ev.load_completed_outcome(prior_folder)
@@ -349,8 +348,33 @@ def execute_run(
             prior_files = ev.material_files(prior_folder)
             if prior_folder.diff.is_file():
                 prior_diff = prior_folder.diff.read_text(encoding="utf-8", errors="replace")
-        touched = [*_finding_paths(earlier_findings), *meta.get("files", [])]
-        current_files = _snapshot_touched_files(run, run.worktree, touched)
+        touched = [*_finding_paths(earlier_findings), *meta.get("files", []), *prior_files]
+        if plan.prior is not None:
+            from magoo.git.repo import GitError, run_git
+
+            with contextlib.suppress(store.StoreError, GitError):
+                previous = store.read_json(prior_folder.target_meta)
+                touched.extend(previous.get("files", []))
+                if prior_revision := previous.get("checkout_ref"):
+                    changed = run_git(
+                        "diff",
+                        "--name-only",
+                        "--no-renames",
+                        "-z",
+                        prior_revision,
+                        checkout_revision,
+                        "--",
+                        cwd=repo_root,
+                        text=False,
+                    )
+                    for path in changed.stdout.split(b"\0"):
+                        if path:
+                            with contextlib.suppress(UnicodeDecodeError):
+                                touched.append(path.decode("utf-8"))
+            missing = set(touched).difference(prior_files)
+            if missing:
+                prior_files.update(_recover_files(prior_folder, missing))
+        current_files = _snapshot_touched_files(run, run.worktree, touched, checkout_revision)
 
         # Precompute file list once for Antigravity CLI seats.
         file_list_cache: tuple[list[str], int] | None = None
@@ -465,7 +489,7 @@ def execute_run(
 
         diff_dirs: list[Path] = []
         diff_path = run.diff
-        if len(diff_text.encode("utf-8")) > prompts.MAX_INLINE_DIFF_BYTES:
+        if plan.prior is not None or len(diff_text.encode("utf-8")) > prompts.MAX_INLINE_DIFF_BYTES:
             diff_dir = run.path / "review-material"
             diff_dir.mkdir(exist_ok=True)
             diff_path = diff_dir / "target.diff"
@@ -649,7 +673,9 @@ def execute_run(
                 dismissed_findings=[
                     f.model_dump(mode="json") for f in earlier_findings if f.status == "dismissed"
                 ],
-                material_diff=_short_diff(prior_diff, diff_text),
+                material_diff=_prior_comparison(
+                    prior_diff, diff_text, diff_path.with_name("comparison.diff")
+                ),
             )
 
         # ------------------------------------------------------------------
@@ -755,7 +781,10 @@ def execute_run(
 
         if outcome is not None and receipts.overall_passed:
             _snapshot_touched_files(
-                run, run.worktree, [*_finding_paths(outcome.raw_findings), *touched]
+                run,
+                run.worktree,
+                [*_finding_paths(outcome.raw_findings), *touched],
+                checkout_revision,
             )
             _persist_outcome_artifacts(run, plan, receipts, outcome, reporting)
 
@@ -2007,22 +2036,18 @@ def _assemble_outcome(
                     HistoryEntry(run=run_id, status="open", note="missing evidence")
                 )
             else:
-                anchor = parse_anchor(earlier.location)
-                path = anchor[0] if anchor is not None else ""
-                why: str | None
-                if path not in current_files or path not in prior_files:
-                    ok, why = False, "the earlier or current file snapshot is unavailable"
-                else:
-                    ok, why = ev.check_evidence(
-                        verdict.evidence_kind,
-                        verdict.evidence_text,
-                        current=current_files[path] or "",
-                        prior=prior_files[path] or "",
-                    )
-                if ok:
+                locations = ev.check_evidence(
+                    verdict.evidence_kind,
+                    verdict.evidence_text,
+                    current=current_files,
+                    prior=prior_files,
+                    path=verdict.evidence_path,
+                )
+                if locations:
                     earlier.status = "resolved"
                     earlier.resolved_evidence = ResolvedEvidence(
                         kind=verdict.evidence_kind,
+                        locations=locations,
                         text=verdict.evidence_text,
                         turn=judge_ref,
                         run=run_id,
@@ -2031,7 +2056,9 @@ def _assemble_outcome(
                         earlier.turns.append(judge_ref)
                     earlier.history.append(HistoryEntry(run=run_id, status="resolved"))
                 else:
-                    earlier.remarks.append(f"called resolved, but evidence failed check: {why}")
+                    earlier.remarks.append(
+                        "called resolved, but no changed occurrence could be verified"
+                    )
                     earlier.history.append(
                         HistoryEntry(run=run_id, status="open", note="evidence check failed")
                     )
@@ -2353,7 +2380,7 @@ def run_discuss(
         log=event_log,
         ask_fn=ask,
         cancel=threading.Event(),
-        turn_timeout=min(plan.turn_timeout, 300.0),
+        turn_timeout=plan.turn_timeout,
         initial_turn_counter=max_turn,
         project=repo_root,
         rejected_dir=run.rejected_outputs,
@@ -2369,13 +2396,15 @@ def run_discuss(
             _materialize_meta(meta, wt_path)
             snapshots, related_pairs = _restore_related_snapshots(plan, meta)
             readable = [Path(path) for _, path in related_pairs]
+            material = Path(tmp_dir).resolve() / "discussion"
+            material.mkdir()
+            full_diff = material / "target.diff"
+            full_diff.write_text(diff_text, encoding="utf-8")
+            readable.append(material)
             if current_draft and len(current_draft.encode()) > prompts.MAX_INLINE_DIFF_BYTES:
-                material = Path(tmp_dir) / "discussion"
-                material.mkdir()
                 draft_file = material / "current-draft.md"
                 draft_file.write_text(current_draft, encoding="utf-8")
                 current_draft = f"Read the complete draft at {draft_file.resolve()}"
-                readable.append(material)
             prompt_text = prompts.dig_prompt(
                 finding_id=finding.id,
                 title=finding.title,
@@ -2386,6 +2415,7 @@ def run_discuss(
                 action=finding.action,
                 challenge_summary=finding.challenge_summary,
                 diff_excerpt=diff_excerpt,
+                diff_path=str(full_diff),
                 worktree_path=str(wt_path),
                 related_snapshots=related_pairs,
                 question=question.strip() or None,
@@ -2587,7 +2617,7 @@ def apply_finding_revision(
                 log=event_log,
                 ask_fn=ask,
                 cancel=threading.Event(),
-                turn_timeout=min(plan.turn_timeout, 300.0),
+                turn_timeout=plan.turn_timeout,
                 initial_turn_counter=max_turn,
                 project=repo_root,
                 rejected_dir=run.rejected_outputs,
@@ -2788,14 +2818,57 @@ def _reviewed_diff(text: str, path: Path) -> str:
     return f"Read the reviewed patch at `{path}` to verify introduction and removed code."
 
 
+def _recover_files(run: store.RunFolder, missing: set[str]) -> dict[str, str | None]:
+    """Rebuild missing earlier snapshots from the saved checkout, patch and untracked files."""
+    try:
+        plan = Plan.model_validate(store.read_json(run.plan))
+        meta = store.read_json(run.target_meta)
+        verify_target_material(plan, meta, run.diff.read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory(prefix="magoo-prior-") as parent:
+            worktree = Path(parent) / "checkout"
+            create_detached_worktree(
+                run.root, worktree, plan.target.checkout_revision or meta["checkout_ref"]
+            )
+            try:
+                _materialize_meta(meta, worktree)
+                return _capture_files(worktree, missing)
+            finally:
+                Sandbox(worktree, run.root).cleanup()
+    except (ValueError, RuntimeError, KeyError, OSError) as exc:
+        log.info("prior.material_unavailable", reason=str(exc))
+        return {}
+
+
 def _snapshot_touched_files(
-    run: store.RunFolder, worktree: Path, files: list[str]
+    run: store.RunFolder, worktree: Path, files: list[str], revision: str = ""
 ) -> dict[str, str | None]:
+    snapshots = _capture_files(worktree, set(files))
+    folder = run.path / "snapshots"
+    folder.mkdir(exist_ok=True)
+    index: dict[str, str | None] = {}
+    for rel, text in snapshots.items():
+        if text is None:
+            index[rel] = None
+        else:
+            data = text.encode("utf-8")
+            digest = store.sha256(data)
+            path = folder / digest
+            if not path.is_file() or path.read_bytes() != data:
+                temporary = path.with_suffix(".tmp")
+                temporary.write_bytes(data)
+                temporary.replace(path)
+            index[rel] = digest
+    store.write_json(
+        run.touched_files, {"version": ev.SNAPSHOT_VERSION, "revision": revision, "files": index}
+    )
+    return snapshots
+
+
+def _capture_files(worktree: Path, files: set[str]) -> dict[str, str | None]:
     snapshots: dict[str, str | None] = {}
     if os.open not in os.supports_dir_fd or not hasattr(os, "O_NOFOLLOW"):
-        store.write_json(run.touched_files, {"version": ev.SNAPSHOT_VERSION, "files": snapshots})
         return snapshots
-    for rel in list(dict.fromkeys(files))[:200]:
+    for rel in sorted(files):
         path = Path(rel)
         if path.is_absolute() or not path.parts or ".." in path.parts:
             continue
@@ -2810,14 +2883,11 @@ def _snapshot_touched_files(
                 with os.fdopen(fd, "rb") as handle:
                     if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
                         continue
-                    data = handle.read(_MAX_SNAPSHOT_BYTES + 1)
-                    if len(data) <= _MAX_SNAPSHOT_BYTES:
-                        snapshots[rel] = data.decode("utf-8")
+                    snapshots[rel] = handle.read().decode("utf-8")
         except FileNotFoundError:
             snapshots[rel] = None
         except (OSError, UnicodeDecodeError):
             continue
-    store.write_json(run.touched_files, {"version": ev.SNAPSHOT_VERSION, "files": snapshots})
     return snapshots
 
 
@@ -2893,7 +2963,9 @@ def _challenger_rigor(config: ResolvedRunConfig | None, plan: Plan) -> str:
     return "standard"
 
 
-def _short_diff(prior: str, current: str) -> str:
+def _prior_comparison(prior: str | None, current: str, path: Path) -> str:
+    if prior is None:
+        return "Earlier patch unavailable. Use the current checkout and captured evidence."
     lines = list(
         difflib.unified_diff(
             prior.splitlines(),
@@ -2906,12 +2978,13 @@ def _short_diff(prior: str, current: str) -> str:
     )
     if not lines:
         return "(no diff change)"
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     if len(lines) > _MAX_PRIOR_DIFF_LINES:
         lines = [
             *lines[:_MAX_PRIOR_DIFF_LINES],
             f"... ({len(lines) - _MAX_PRIOR_DIFF_LINES} more lines)",
         ]
-    return "\n".join(lines)
+    return f"Complete comparison at `{path}`. Preview follows.\n" + "\n".join(lines)
 
 
 def _finish_run(

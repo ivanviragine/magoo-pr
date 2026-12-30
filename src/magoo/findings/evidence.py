@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import contextlib
+import difflib
 import json
 import os
 import stat
+from bisect import bisect_right
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -23,10 +25,7 @@ from magoo.findings.models import (
 if TYPE_CHECKING:
     from magoo.method.schemas import CodeEvidenceRef
 
-MIN_EVIDENCE_CHARS = 12
-SNAPSHOT_VERSION = 1
-_MAX_EVIDENCE_FILE_BYTES = 1024 * 1024
-_MAX_EVIDENCE_SPAN_LINES = 100
+SNAPSHOT_VERSION = 2
 _QUOTE_MARKS = " \t\n\"'`\u201c\u201d\u2018\u2019\u2026."
 EvidenceIssue = tuple[Literal["scope", "citation"], str]
 
@@ -44,35 +43,60 @@ def check_evidence(
     kind: str,
     text: str,
     *,
-    current: str,
-    prior: str | None,
-) -> tuple[bool, str | None]:
-    """Verify a reviewer's ``resolved`` proof word-for-word against the saved corpora.
+    current: Mapping[str, str | None],
+    prior: Mapping[str, str | None],
+    path: str | None = None,
+) -> list[str]:
+    """Find changed occurrences in known before/after pairs. None represents verified absence."""
+    if kind not in {"quote", "deletion"} or not text.strip():
+        return []
+    paths = prior.keys() & current.keys()
+    if path:
+        paths &= {_clean_rel_path(path)}
+    matches = []
+    for name in sorted(paths):
+        before, after = prior[name] or "", current[name] or ""
+        if kind == "deletion":
+            before, after = after, before
+        if before == after:
+            continue
+        old = [normalise(line) for line in before.splitlines()]
+        new = [normalise(line) for line in after.splitlines()]
+        haystack = normalise(after)
+        wanted = normalise(text)
+        if wanted not in haystack:
+            wanted = normalise(text.strip(_QUOTE_MARKS))
+        if not wanted or wanted not in haystack:
+            continue
 
-    - ``quote`` must appear in ``current`` and MUST NOT appear in ``prior``.
-    - ``deletion`` must appear in ``prior`` and MUST NOT appear in ``current``.
-    """
-    if prior is None:
-        return False, "the earlier run's code snapshot is unavailable"
-    wanted = normalise(text.strip(_QUOTE_MARKS))
-    if len(wanted) < MIN_EVIDENCE_CHARS:
-        return False, f"evidence is shorter than {MIN_EVIDENCE_CHARS} characters"
-    now_text, before_text = normalise(current), normalise(prior)
-    if now_text == before_text:
-        return False, "the reviewed diff and touched files did not change"
-    if kind == "quote":
-        if wanted not in now_text:
-            return False, "the quoted text does not appear in the revised diff or touched files"
-        if wanted in before_text:
-            return False, "the quoted text was already present in the earlier run"
-        return True, None
-    if kind == "deletion":
-        if wanted not in before_text:
-            return False, "the text cited as deleted was not present in the earlier run"
-        if wanted in now_text:
-            return False, "the text cited as deleted is still present"
-        return True, None
-    return False, f"`{kind}` is not a valid evidence kind (expected `quote` or `deletion`)"
+        def offsets(lines: list[str]) -> list[int]:
+            result = [0]
+            for line in lines:
+                result.append(result[-1] + len(line) + bool(line))
+            return result
+
+        # Include quotes straddling either edge of a hunk, on both sides of the diff.
+        def occurrences(body: str, start: int, stop: int, wanted: str = wanted) -> list[int]:
+            found = []
+            index = max(0, start - len(wanted) + 1)
+            while (index := body.find(wanted, index, stop + len(wanted) - 1)) >= 0:
+                found.append(index)
+                index += 1
+            return found
+
+        previous = normalise(before)
+        starts, ends = offsets(old), offsets(new)
+        for tag, a, b, c, d in difflib.SequenceMatcher(None, old, new).get_opcodes():
+            if tag not in {"insert", "replace"} or ends[c] == ends[d]:
+                continue
+            added = occurrences(haystack, ends[c], ends[d] - 1)
+            if not added:
+                continue
+            existing = occurrences(previous, starts[a], starts[b] - 1)
+            if len(added) > len(existing):
+                matches.append(f"{name}:{bisect_right(ends, added[len(existing)])}")
+                break
+    return matches
 
 
 def _clean_rel_path(rel_path: str) -> str:
@@ -103,10 +127,7 @@ def _read_snapshot_file(root: Path, rel_path: str) -> str | None:
             with os.fdopen(fd, "rb") as handle:
                 if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
                     return None
-                data = handle.read(_MAX_EVIDENCE_FILE_BYTES + 1)
-                if len(data) > _MAX_EVIDENCE_FILE_BYTES:
-                    return None
-                return data.decode("utf-8", errors="replace")
+                return handle.read().decode("utf-8", errors="replace")
     except OSError:
         return None
 
@@ -117,7 +138,7 @@ def code_evidence_issues(
     worktree: Path,
     related_roots: Mapping[str, Path] | None = None,
 ) -> list[EvidenceIssue]:
-    """Verify structured file/line/excerpt references against the pinned snapshot."""
+    """Check pinned citations, correcting uniquely relocated line numbers in place."""
     if not refs:
         return [("citation", "no code_evidence references were provided")]
     errors: list[EvidenceIssue] = []
@@ -156,16 +177,6 @@ def code_evidence_issues(
                 )
             )
             continue
-        span = ref.end_line - ref.start_line + 1
-        if span > _MAX_EVIDENCE_SPAN_LINES:
-            errors.append(
-                (
-                    "citation",
-                    f"`{ref.path}:{ref.start_line}-{ref.end_line}` spans {span} lines "
-                    f"(maximum is {_MAX_EVIDENCE_SPAN_LINES})",
-                )
-            )
-            continue
         content = None if explicit else _read_snapshot_file(worktree, cleaned)
         if content is None and sep and prefix in extra:
             content = _read_snapshot_file(extra[prefix], rest)
@@ -173,30 +184,37 @@ def code_evidence_issues(
             errors.append(("citation", f"`{ref.path}` was not found in the pinned snapshot"))
             continue
         lines = content.splitlines()
-        if ref.start_line > len(lines) or ref.end_line > len(lines):
-            errors.append(
-                (
-                    "citation",
-                    f"`{ref.path}:{ref.start_line}-{ref.end_line}` is out of bounds "
-                    f"(file has {len(lines)} line(s))",
-                )
-            )
-            continue
         wanted = normalise(ref.excerpt.strip(_QUOTE_MARKS))
         if not wanted:
             errors.append(
                 ("citation", f"`{ref.path}:{ref.start_line}-{ref.end_line}` excerpt is empty")
             )
             continue
-        window = normalise("\n".join(lines[ref.start_line - 1 : ref.end_line]))
-        if wanted not in window:
-            errors.append(
-                (
-                    "citation",
-                    f"`{ref.path}:{ref.start_line}-{ref.end_line}` excerpt did not match "
-                    "the pinned snapshot",
-                )
-            )
+        in_bounds = ref.end_line <= len(lines)
+        if in_bounds and wanted in normalise("\n".join(lines[ref.start_line - 1 : ref.end_line])):
+            continue
+
+        # A repeated quote at the supplied range is valid. Move only unambiguous citations.
+        offsets: list[int] = []
+        numbers: list[int] = []
+        parts: list[str] = []
+        size = 0
+        for number, line in enumerate(lines, start=1):
+            if part := normalise(line):
+                offsets.append(size)
+                numbers.append(number)
+                parts.append(part)
+                size += len(part) + 1
+        whole = " ".join(parts)
+        match = whole.find(wanted)
+        if match >= 0 and whole.find(wanted, match + 1) < 0:
+            ref.start_line = numbers[bisect_right(offsets, match) - 1]
+            ref.end_line = numbers[bisect_right(offsets, match + len(wanted) - 1) - 1]
+            continue
+        reason = "excerpt did not match the pinned snapshot" if in_bounds else "is out of bounds"
+        if match >= 0:
+            reason += " and the excerpt occurs more than once"
+        errors.append(("citation", f"`{ref.path}:{ref.start_line}-{ref.end_line}` {reason}"))
     return errors
 
 
@@ -219,12 +237,22 @@ def material_files(run: store.RunFolder) -> dict[str, str | None]:
         mapping = store.read_json(run.touched_files)
     except store.StoreError:
         return {}
-    if not isinstance(mapping, dict) or mapping.get("version") != SNAPSHOT_VERSION:
+    if not isinstance(mapping, dict) or not isinstance(files := mapping.get("files"), dict):
         return {}
-    files = mapping.get("files")
-    if not isinstance(files, dict):
+    if mapping.get("version") == 1:
+        return {key: body for key, body in files.items() if isinstance(body, str) or body is None}
+    if mapping.get("version") != SNAPSHOT_VERSION:
         return {}
-    return {key: body for key, body in files.items() if isinstance(body, str) or body is None}
+    result: dict[str, str | None] = {}
+    for path, digest in files.items():
+        if digest is None:
+            result[path] = None
+        elif isinstance(digest, str) and len(digest) == 64 and digest.isalnum():
+            with contextlib.suppress(OSError, UnicodeDecodeError):
+                data = (run.path / "snapshots" / digest).read_bytes()
+                if store.sha256(data) == digest:
+                    result[path] = data.decode("utf-8")
+    return result
 
 
 def load_checkpoint(path: Path, run_id: int, plan_id: str) -> ReviewCheckpoint | None:
@@ -279,6 +307,12 @@ def load_outcome(run: store.RunFolder) -> RunOutcome:
                 finding.history.append(
                     HistoryEntry(run=run.id, status="dismissed", note="dismissed by author")
                 )
+            elif entry.get("kind") == "resolve":
+                finding.status = "resolved"
+                finding.author_resolution = AuthorNote(text=str(entry["text"]), at=str(entry["at"]))
+                finding.history.append(
+                    HistoryEntry(run=run.id, status="resolved", note="resolved by author")
+                )
             elif entry.get("kind") == "note":
                 finding.notes.append(AuthorNote(text=str(entry["text"]), at=str(entry["at"])))
     outcome.refresh_status()
@@ -324,18 +358,25 @@ def add_note(run: store.RunFolder, finding_id: str, text: str) -> Finding:
 
 
 def dismiss_finding(run: store.RunFolder, finding_id: str, note: str = "") -> Finding:
-    """Record the author's dismissal for this run and follow-up reviews."""
-    outcome = load_outcome(run)
-    try:
-        finding = outcome.get(finding_id)
-    except KeyError as exc:
-        raise FindingError(str(exc)) from None
-    if finding.status != "open":
-        raise FindingError(
-            f"{finding.id} is already {finding.status}; only open findings can be dismissed."
+    return close_finding(run, finding_id, "dismiss", note)
+
+
+def close_finding(
+    run: store.RunFolder, finding_id: str, kind: Literal["dismiss", "resolve"], note: str = ""
+) -> Finding:
+    """Record the author's decision separately from reviewer evidence."""
+    with store.run_lock(run, "author", wait_seconds=1):
+        outcome = load_outcome(run)
+        try:
+            finding = outcome.get(finding_id)
+        except KeyError as exc:
+            raise FindingError(str(exc)) from None
+        if finding.status != "open":
+            raise FindingError(
+                f"{finding.id} is already {finding.status}; only open findings can be closed."
+            )
+        _append_author(
+            run,
+            {"kind": kind, "finding": finding.id, "text": note.strip(), "at": store.now()},
         )
-    _append_author(
-        run,
-        {"kind": "dismiss", "finding": finding.id, "text": note.strip(), "at": store.now()},
-    )
-    return load_outcome(run).get(finding.id)
+        return load_outcome(run).get(finding.id)

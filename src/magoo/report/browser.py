@@ -314,9 +314,12 @@ def _finding(
         history_body += (
             f"<p>Dismissed · {_esc(finding.dismissal.at)} · {_esc(finding.dismissal.note)}</p>"
         )
+    if decision := finding.author_resolution:
+        history_body += f"<p>Resolved by author · {_esc(decision.at)} · {_esc(decision.text)}</p>"
     if resolved := finding.resolved_evidence:
         history_body += (
-            f"<p>Resolution verified in run {resolved.run} · {_esc(resolved.kind)}</p>"
+            f"<p>Resolution verified in run {resolved.run} · {_esc(resolved.kind)} "
+            f"{_esc(', '.join(resolved.locations))}</p>"
             f"<pre>{_esc(resolved.text)}</pre>"
         )
     objections = []
@@ -1040,12 +1043,18 @@ def render_html(
     elif trusted and not held_back:
         parts.append("<p class='muted'>No open findings reported.</p>")
     if held_back:
-        reasons = [
-            f"{item.finding.id} · {item.finding.priority} · {item.finding.title} · {item.reason}"
-            for item in held_back
-        ]
-        details = _list("Held back by reporting policy", reasons)
-        parts.append(f"<section id='held-back'>{details}</section>")
+        parts.append("<section id='held-back'><h3>Held back by reporting policy</h3><ul>")
+        for item in held_back:
+            f = item.finding
+            status = "resolved by author" if f.author_resolution else f.status
+            parts.append(
+                f"<li id='finding-{_esc(f.id)}' data-status='{f.status}'>"
+                f"{_esc(f.id)} · {_esc(f.priority)} · {_esc(f.title)} · "
+                f"{_esc(item.reason)} · {status}"
+                + ("<span class='row-action'></span>" if trusted else "")
+                + "</li>"
+            )
+        parts.append("</ul></section>")
     if outcome is not None:
         parts.append("</div></details>")
     parts.append(

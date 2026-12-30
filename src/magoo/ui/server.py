@@ -126,9 +126,12 @@ class _ConfirmPost(_Input):
     approval: str
 
 
-class _Discuss(_Input):
+class _Finding(_Input):
     run: int = Field(gt=0)
-    finding_id: str = Field(min_length=1, max_length=64)
+    finding_id: str
+
+
+class _Discuss(_Finding):
     question: str = ""
     current_draft: str = ""
 
@@ -453,6 +456,10 @@ class _Handler(BaseHTTPRequestHandler):
                 approval = _ConfirmPost.model_validate_json(body)
                 workspace.cancel_post(approval.run, approval.approval)
                 self._json({"status": "cancelled"})
+            elif self.path == "/api/resolve":
+                decision = _Finding.model_validate_json(body)
+                workspace.resolve_finding(decision.run, decision.finding_id)
+                self._json({"status": "resolved"})
             elif self.path == "/api/discuss":
                 discuss_req = _Discuss.model_validate_json(body)
                 self._json(

@@ -677,7 +677,7 @@ def test_deep_recipe_parallel_lenses_and_resume_after_partial_failure(
     assert resumed.receipts.firewall_status == "unverified"
 
 
-def test_worktree_snapshots_bound_reads_and_keep_absence_distinct(
+def test_worktree_snapshots_keep_complete_files_and_absence_distinct(
     repo: Path, magoo_home: Path, tmp_path: Path
 ) -> None:
     outside = tmp_path / "outside"
@@ -685,7 +685,7 @@ def test_worktree_snapshots_bound_reads_and_keep_absence_distinct(
     (outside / "secret.txt").write_text("outside", encoding="utf-8")
     (repo / "subdir").symlink_to(outside, target_is_directory=True)
     (repo / "linked.txt").symlink_to(outside / "secret.txt")
-    (repo / "oversized.txt").write_bytes(b"x" * (pipeline._MAX_SNAPSHOT_BYTES + 1))
+    (repo / "oversized.txt").write_bytes(b"x" * 1_100_000)
     (repo / "safe.txt").write_text("review material", encoding="utf-8")
     run = store.create_run(repo)
 
@@ -693,7 +693,17 @@ def test_worktree_snapshots_bound_reads_and_keep_absence_distinct(
         run, repo, ["subdir/secret.txt", "linked.txt", "oversized.txt", "safe.txt", "missing.txt"]
     )
 
-    assert snapshots == {"safe.txt": "review material", "missing.txt": None}
+    from magoo.findings.evidence import material_files
+
+    assert snapshots == {
+        "safe.txt": "review material",
+        "missing.txt": None,
+        "oversized.txt": "x" * 1_100_000,
+    }
+    assert material_files(run) == snapshots
+    assert run.touched_files.stat().st_size < 1024
+    store.write_json(run.touched_files, {"version": 1, "files": {"a": "old", "b": None}})
+    assert material_files(run) == {"a": "old", "b": None}
 
 
 @pytest.mark.parametrize("tail", [b'{"incomplete":', b'{"text":"\xe2'])
@@ -877,6 +887,7 @@ def test_repair_retry_catches_invalid_challenge_output(
     )
 
     challenge_attempts = 0
+    retries: list[Path] = []
 
     def fake_ask(request: AskRequest, **_kwargs: object) -> AskResult:
         nonlocal challenge_attempts
@@ -893,7 +904,7 @@ def test_repair_retry_catches_invalid_challenge_output(
                 if invalid_output:
                     return AskResult(
                         status=AskStatus.INVALID_OUTPUT,
-                        output=TextOutput(text="{"),
+                        output=TextOutput(text="{" + "x" * 80000 + "END"),
                         error="Malformed native output.",
                         duration_seconds=0.1,
                         provenance=CliProvenance(tool=request.backend.tool),
@@ -901,6 +912,11 @@ def test_repair_retry_catches_invalid_challenge_output(
                     )
                 return _ok_result(request, {"verdicts": []})
             assert "CORRECTION REQUIRED" in p
+            path = request.readable_dirs[-1] / "previous-output.txt"
+            assert str(path) in p and path.is_file()
+            if invalid_output:
+                assert path.read_text().endswith("END") and "xxxEND" not in p
+            retries.append(path)
             return _ok_result(request, _challenge_payload(["F1"]))
         if "Phases 7-8" in p:
             return _ok_result(request, _reconcile_payload(finding_ids=["F1"]))
@@ -908,10 +924,57 @@ def test_repair_retry_catches_invalid_challenge_output(
 
     result = pipeline.execute_run(run_folder, ask=fake_ask, target=target, config=config)
     assert challenge_attempts == 2
+    assert retries and not retries[0].exists()
     assert result.trustworthy
 
 
-@pytest.mark.parametrize("scenario", ["resolved", "distinct", "relocated", "cursor_retry"])
+def test_complete_comparison_is_readable_after_preview(tmp_path: Path) -> None:
+    path = tmp_path / "comparison.diff"
+    preview = pipeline._prior_comparison("old", "new\n" * 1000 + "tail", path)
+    assert str(path) in preview and "tail" not in preview
+    assert "+tail" in path.read_text()
+    assert "unavailable" in pipeline._prior_comparison(None, "current", path)
+
+
+def test_evidence_tracks_changed_occurrences_in_known_pairs() -> None:
+    from magoo.findings.evidence import check_evidence
+
+    before = {"other": "x=1", "a": "x=2", "b": None, "gone": "x=2", "same": "x=2\ndone"}
+    after = {"other": "x=2", "a": "x=2\nx=2", "b": "x=2", "gone": None, "same": "x=2\nchanged"}
+    assert check_evidence("quote", "2", current=after, prior=before) == ["a:2", "b:1", "other:1"]
+    assert check_evidence("quote", "x=2", current=after, prior=before, path="a") == ["a:2"]
+    assert check_evidence("deletion", "2", current=after, prior=before) == ["gone:1"]
+    assert check_evidence("deletion", "2", current={}, prior=before) == []
+    assert check_evidence("quote", "x", current=after, prior=before, path="other") == []
+    assert check_evidence(
+        "quote", "beta", prior={"test": "alpha\n\nbeta"}, current={"test": "beta\n\nbeta"}
+    ) == ["test:1"]
+    assert (
+        check_evidence(
+            "quote",
+            "start() finish()",
+            prior={"test": "start()\nfinish() # old"},
+            current={"test": "start()\nfinish() # new"},
+        )
+        == []
+    )
+    assert check_evidence(
+        "quote",
+        "foo bar",
+        prior={"test": "foo bar original\nquux\nbar tail"},
+        current={"test": "foo bar revised\nfoo\nbar tail"},
+    ) == ["test:2"]
+    repeated = {"test": "x = 1\n" * 201}
+    updated = {"test": "y = 2\n" + "x = 1\n" * 200}
+    assert check_evidence("quote", "x = 1", current=updated, prior=repeated) == []
+    assert check_evidence(
+        "quote", "one two", current={"test": "\none\n\ntwo"}, prior={"test": None}
+    ) == ["test:2"]
+
+
+@pytest.mark.parametrize(
+    "scenario", ["resolved", "distinct", "relocated", "cursor_retry", "other_file", "manual"]
+)
 def test_prior_rerun_verifies_resolution_and_preserves_new_findings(
     repo: Path, magoo_home: Path, tmp_path: Path, scenario: str
 ) -> None:
@@ -955,6 +1018,14 @@ def test_prior_rerun_verifies_resolution_and_preserves_new_findings(
     res1 = pipeline.execute_run(r1_folder, ask=ask_run1, target=t1, config=cfg1)
     assert res1.trustworthy
     add_note(r1_folder, "F1", "Added zero check in div()")
+    if scenario == "manual":
+        from magoo.findings.evidence import close_finding
+
+        close_finding(r1_folder, "F1", "resolve", "handled manually")
+    if scenario == "other_file":
+        (repo / "helper.py").write_text("if b == 0: return 0")
+        # Earlier runs can lack this newly introduced path.
+        store.write_json(r1_folder.touched_files, {"version": 1, "files": {filename: original}})
 
     # Run 2: fix the original finding. A new finding can reuse its draft ID.
     revised = (
@@ -1047,6 +1118,10 @@ def test_prior_rerun_verifies_resolution_and_preserves_new_findings(
                 }
             ],
         )
+        if scenario == "manual":
+            payload["prior_verdicts"] = []
+        if scenario == "other_file":
+            payload["prior_verdicts"][0].update(evidence_path="helper.py", evidence_text="0")
         if with_new_finding:
             payload["reconciliation"]["method_only"] = [
                 {"finding_id": "F1", "kept": True, "reason": "Verified division by zero."}
@@ -1075,7 +1150,7 @@ def test_prior_rerun_verifies_resolution_and_preserves_new_findings(
             assert "F1 (dropped)" in p and "Open findings from Run 1" in p
             example = p.split("## Output format (strict JSON)", 1)[1].split("```json\n", 1)[1]
             verdict_example = json.loads(example.split("\n```", 1)[0])["prior_verdicts"][0]
-            assert set(verdict_example) == set(payload["prior_verdicts"][0])
+            assert set(verdict_example) == set(payload["prior_verdicts"][0]) | {"evidence_path"}
             assert verdict_example["id"] == "F1" and verdict_example["verdict"] == "still_open"
             if fail_reconcile:
                 if synthesis_attempts == 2:
@@ -1105,6 +1180,12 @@ def test_prior_rerun_verifies_resolution_and_preserves_new_findings(
     assert res2.exit_code == (EXIT_P1 if with_new_finding else EXIT_CLEAN)
     loaded2 = load_outcome(r2_folder)
     f1 = loaded2.get("F1")
+    if scenario == "manual":
+        assert f1.status == "resolved" and f1.author_resolution is not None
+        assert f1.resolved_evidence is None
+        return
+    if scenario == "other_file":
+        assert f1.resolved_evidence and f1.resolved_evidence.locations == ["helper.py:1"]
     if relocated:
         assert [finding.id for finding in loaded2.findings] == ["F1"]
         assert f1.status == "open"
@@ -1872,6 +1953,7 @@ def test_verified_context_without_a_trigger_stays_an_observation(
             }
             if case == "repaired" and challenge_calls == 1:
                 ref["end_line"] = 99
+                ref["excerpt"] = "missing from the checkout"
             output = _challenge_payload(["F1"])
             output["verdicts"][0].update(
                 verdict="unconfirmed",
@@ -1977,16 +2059,25 @@ def test_verify_code_evidence_checks_worktree_related_and_safety(tmp_path: Path)
     assert not ok_empty and "no code_evidence" in errs_empty[0]
 
     ok_mismatch, errs_mismatch = verify_code_evidence(
-        [CodeEvidenceRef(path="src/auth.py", start_line=1, end_line=2, excerpt="return True")],
+        [CodeEvidenceRef(path="src/auth.py", start_line=1, end_line=2, excerpt="return Missing")],
         worktree=wt,
     )
     assert not ok_mismatch and "did not match" in errs_mismatch[0]
 
     ok_oob, errs_oob = verify_code_evidence(
-        [CodeEvidenceRef(path="src/auth.py", start_line=1, end_line=99, excerpt="def guard")],
+        [CodeEvidenceRef(path="src/auth.py", start_line=1, end_line=99, excerpt="def bad")],
         worktree=wt,
     )
     assert not ok_oob and "out of bounds" in errs_oob[0]
+
+    (wt / "big.txt").write_text("a" * 1_100_000 + "\n" + "again\n" * 104 + "try   here\n\n  done\n")
+    moved = CodeEvidenceRef(path="big.txt", start_line=500, end_line=500, excerpt="try here done")
+    repeated = moved.model_copy(update={"excerpt": "again"})
+    exact = repeated.model_copy(update={"start_line": 2, "end_line": 105})
+    assert verify_code_evidence([moved, exact], worktree=wt) == (True, [])
+    assert (moved.start_line, moved.end_line) == (106, 108)
+    assert (exact.start_line, exact.end_line) == (2, 105)
+    assert not verify_code_evidence([repeated], worktree=wt)[0]
 
     ok_traversal, _ = verify_code_evidence(
         [CodeEvidenceRef(path="../secret.txt", start_line=1, end_line=1, excerpt="top-secret")],
@@ -2286,6 +2377,12 @@ def test_discuss_and_apply_official_revision_verifies_evidence_and_rechecks_fina
 
     def unverified_discuss(request: AskRequest, **_kwargs: object) -> AskResult:
         assert "Does caller.py already guard y == 0?" in request.prompt
+        full_diff = request.readable_dirs[-1] / "target.diff"
+        assert (
+            str(full_diff) in request.prompt
+            and full_diff.read_text() == run_folder.diff.read_text()
+        )
+        assert request.timeout_seconds == plan.turn_timeout
         draft_path = request.readable_dirs[-1] / "current-draft.md"
         assert str(draft_path) in request.prompt and draft_path.read_text() == long_draft
         return _ok_result(

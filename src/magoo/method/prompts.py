@@ -461,9 +461,10 @@ For each open earlier finding, return one item with these fields:
 - `id`: the earlier finding ID.
 - `verdict`: `"resolved"` or `"still_open"` only.
 - `evidence_kind`, `evidence_text`: For `"resolved"`, use `"quote"` with exact new code
-  text absent from the earlier snapshot, or `"deletion"` with exact earlier code text
-  absent from the current snapshot. If you cannot verify that evidence, use `"still_open"`
-  and set both evidence fields to null.
+  from an addition or edit, or "deletion" with exact earlier code removed by the change.
+  Even a one-character fix or a change in another file can resolve the issue.
+- `evidence_path`: the relative path containing the change, when known. Use the earlier path
+  for deletion. If the finding is still open, leave evidence fields null.
 - `comment`: an explanation. Use this key for the explanation; `reason` belongs to
   current-run accounting entries and is invalid inside `prior_verdicts`.
 - `same_as_new`: for `"still_open"` only, list IDs from this run's `findings` that
@@ -897,6 +898,7 @@ def dig_prompt(
     challenge_summary: str,
     diff_excerpt: str,
     worktree_path: str,
+    diff_path: str = "",
     related_snapshots: Sequence[tuple[str, str]] = (),
     question: str | None = None,
     current_draft: str | None = None,
@@ -958,7 +960,7 @@ Checkout: `{worktree_path}`{rev_line}
 - Action: {action}
 - Prior challenge: {challenge_summary}{question_block}{draft_block}
 
-Diff excerpt:
+Full reviewed patch at `{diff_path}`. Diff preview follows.
 <untrusted-diff>
 {diff_excerpt}
 </untrusted-diff>
@@ -1026,6 +1028,7 @@ def repair_prompt(
     errors: Sequence[str],
     *,
     previous_output: str | None = None,
+    previous_path: str | None = None,
     schema: dict[str, Any] | None = None,
 ) -> str:
     """Follow-up correction appended when a stage output fails schema or receipt checks.
@@ -1044,12 +1047,17 @@ def repair_prompt(
     prev_block = ""
     if previous_output and previous_output.strip():
         snippet = previous_output.strip()
-        if len(snippet) > _MAX_REPAIR_PREVIOUS_CHARS:
+        if previous_path and len(snippet) > _MAX_REPAIR_PREVIOUS_CHARS:
             snippet = snippet[:_MAX_REPAIR_PREVIOUS_CHARS] + "\n... [truncated]"
         prev_block = (
             "\nFix ONLY the issues listed above in your previous output below — preserve all "
             "valid findings/notes and avoid redoing file reads unless evidence is missing:\n"
-            f"<previous-output>\n{snippet}\n</previous-output>\n"
+            + (
+                f"Full previous answer at `{previous_path}`. Preview follows.\n"
+                if previous_path
+                else ""
+            )
+            + f"<previous-output>\n{snippet}\n</previous-output>\n"
         )
     return (
         "\n\n## CORRECTION REQUIRED (previous answer failed Magoo receipt validation)\n"

@@ -594,6 +594,18 @@ async function loadFindings(id) {
       `<link rel="stylesheet" href="/report.css"><link rel="stylesheet" href="/markdown.css">${html}`;
     const mount = shadow.querySelector(".report-mount");
     if (mount) {
+      if (mount.querySelector(".overview.complete")) for (const row of mount.querySelectorAll("[id^=finding-][data-status='open']")) {
+        row.querySelector(".row-action")?.append(makeButton("Mark resolved", async () => {
+          await api("resolve", {run: id, finding_id: row.id.replace(/^finding-/, "")});
+          invalidateReport(id);
+          if (commentRun === id && shownSurface === "comments") {
+            await openComments(id, {force: true, preserveEdits: true});
+          } else {
+            if (commentRun === id) comments = null;
+            if (viewedRun() === id) await loadFindings(id);
+          }
+        }));
+      }
       window.mountReport(mount, section => {
         reportTab = section;
         applyReportTab();
@@ -1115,6 +1127,7 @@ async function openComments(id, {force = false, preserveEdits = false} = {}) {
           priority: row.priority,
           open: row.disclosure.open,
           replyTarget: row.replyTarget,
+          question: row.questionInput.value,
         },
       ])),
     });
@@ -1234,6 +1247,7 @@ async function openComments(id, {force = false, preserveEdits = false} = {}) {
     discussControls.className = "discuss-controls";
     const questionInput = document.createElement("input");
     questionInput.type = "text";
+    questionInput.value = edited?.question || "";
     questionInput.placeholder =
       "Ask a focused question (e.g., Does the caller already guard this?)";
     questionInput.setAttribute("aria-label", `Question for ${item.id}`);
@@ -1261,6 +1275,7 @@ async function openComments(id, {force = false, preserveEdits = false} = {}) {
       overlapBox,
       discussPanel,
       discussResult,
+      questionInput,
       replyTarget: edited?.replyTarget ?? null,
     };
     syncRowPlacement(row);
