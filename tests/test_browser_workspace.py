@@ -1546,14 +1546,11 @@ def test_browser_explicit_approve_clean_run_and_request_changes_confirmation(
     status, drafts = _request(server, f"/api/drafts?run={run_id}")
     assert status == 200, drafts
     held_summary = drafts["approval_summary"]["markdown"]
-    assert (
-        "**Bottom line:** No open findings met the reporting policy. P0: 0 · P1: 0 · P2: 0"
-        in held_summary
-    )
-    assert (
-        "and found no open findings that met the reporting policy. "
-        "The reporting policy held back 1 finding."
-    ) in held_summary
+    assert "**Bottom line:** 1 finding to fix before merge. P0: 0 · P1: 1" in held_summary
+    assert "The reporting policy held back 1 finding." in held_summary
+    (draft,) = drafts["comments"]
+    assert draft["id"] == held["id"] and not draft["preselected"]
+    assert draft["held_reason"] == "confidence 0.5 is below 0.8"
     assert "Nothing to change to merge." not in held_summary
 
 

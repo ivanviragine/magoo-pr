@@ -231,9 +231,7 @@ def execute_run(
         if state.get("status") == "done":
             saved_result = ev.load_completed_outcome(run)
             saved_receipts = rc.RunReceipts.model_validate(store.read_json(run.receipts))
-            code = state.get("exit_code")
-            if not isinstance(code, int):
-                code = exit_code_for(receipts_passed=True, outcome=saved_result)
+            code = exit_code_for(receipts_passed=True, outcome=saved_result)
             return SessionResult(run.id, code, run.path, plan, saved_receipts, outcome=saved_result)
     if plan.repo_workspace != "owned":
         raise PlanError(
@@ -1889,9 +1887,7 @@ def _apply_final_decisions(
         verified.append(item.confirmed_finding(decision, turn_ref))
     outcome.raw_findings = verified
     outcome.findings, outcome.held_back = apply_policy(verified, reporting)
-    outcome.status = (
-        "findings" if any(item.status == "open" for item in outcome.findings) else "clean"
-    )
+    outcome.refresh_status()
     return outcome
 
 
@@ -2146,12 +2142,9 @@ def _assemble_outcome(
 
     all_raw = [*(refreshed.get(f.id, f) for f in earlier_findings), *new_findings]
     filtered, held_back = apply_policy(all_raw, reporting)
-    open_filtered = [f for f in filtered if f.status == "open"]
-    status = "findings" if open_filtered else "clean"
-    return RunOutcome(
+    outcome = RunOutcome(
         run=run_id,
         prior=plan.prior,
-        status=status,
         findings=filtered,
         raw_findings=all_raw,
         held_back=held_back,
@@ -2159,6 +2152,8 @@ def _assemble_outcome(
         dropped=list(dropped),
         disagreements=disagreements,
     )
+    outcome.refresh_status()
+    return outcome
 
 
 def _persist_outcome_artifacts(
@@ -2561,9 +2556,7 @@ def apply_finding_revision(
 
     base_outcome.raw_findings = updated_raw
     base_outcome.findings, base_outcome.held_back = apply_policy(updated_raw, reporting)
-    base_outcome.status = (
-        "findings" if any(f.status == "open" for f in base_outcome.findings) else "clean"
-    )
+    base_outcome.refresh_status()
 
     receipts_copy = rc.RunReceipts.model_validate(receipts.model_dump())
     final_md_buf: list[str] = []

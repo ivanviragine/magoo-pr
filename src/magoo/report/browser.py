@@ -933,6 +933,8 @@ def render_html(
         parts.append(
             f"<p><a href='#held-back'>{len(held_back)} {noun} held back by reporting policy</a></p>"
         )
+    if outcome and outcome.held_blockers:
+        parts.append(f"<p>Held blockers included in the verdict: {outcome.held_blockers}</p>")
     if usage and usage.get("count"):
         cost = usage.get("reported_cost_usd")
         cost_text = f" · ${cost:.2f} reported [Provider]" if cost is not None else ""
@@ -1035,7 +1037,7 @@ def render_html(
                     )
                 )
         parts.append("</div>")
-    elif trusted:
+    elif trusted and not held_back:
         parts.append("<p class='muted'>No open findings reported.</p>")
     if held_back:
         reasons = [

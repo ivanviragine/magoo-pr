@@ -281,6 +281,7 @@ def load_outcome(run: store.RunFolder) -> RunOutcome:
                 )
             elif entry.get("kind") == "note":
                 finding.notes.append(AuthorNote(text=str(entry["text"]), at=str(entry["at"])))
+    outcome.refresh_status()
     return outcome
 
 

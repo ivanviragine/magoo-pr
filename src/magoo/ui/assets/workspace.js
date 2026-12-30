@@ -1175,6 +1175,7 @@ async function openComments(id, {force = false, preserveEdits = false} = {}) {
     disclosure.open = edited?.open ?? index === 0;
     const summary = document.createElement("summary");
     summary.textContent = `${item.priority} ${item.id} · ${item.title}`;
+    if (item.held_reason) summary.textContent += " · Held back: " + item.held_reason;
     const editor = document.createElement("textarea");
     editor.setAttribute("aria-label", "Markdown draft " + item.id);
     editor.value = (edited && (!priorityChanged || userEditedText)) ? edited.text : item.body;

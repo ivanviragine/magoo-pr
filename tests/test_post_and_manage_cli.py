@@ -61,6 +61,7 @@ def _seed_pr_run(
     tmp_path: Path,
     *,
     priority: str = "P1",
+    confidence: int = 95,
     comparison_base_sha: str | None = None,
 ) -> store.RunFolder:
     target = branch_target.resolve(repo_with_branch, "feature")
@@ -160,7 +161,7 @@ def _seed_pr_run(
                         "priority": priority,
                         "severity": "Major",
                         "introduced": "introduced",
-                        "confidence": 95,
+                        "confidence": confidence,
                         "location": "app.py:6",
                         "side": "RIGHT",
                         "quote": "return a / b",
@@ -211,6 +212,32 @@ def test_resume_completed_review_keeps_saved_blocking_exit_code(
     assert payload["exit_code"] == exit_code
     assert payload["counts"][priority] == 1
     assert folder.events.read_bytes() == events
+
+
+@pytest.mark.parametrize(("priority", "code"), [("P0", 2), ("P1", 1), ("P3", 0)])
+def test_held_findings_remain_selectable_and_blockers_count(
+    repo_with_branch: Path, magoo_home: Path, tmp_path: Path, priority: str, code: int
+) -> None:
+    from magoo.findings.evidence import dismiss_finding
+    from magoo.report import post
+
+    run = _seed_pr_run(repo_with_branch, tmp_path, priority=priority, confidence=60)
+    report = store.read_json(run.report_json)
+    assert report["findings"] == [] and report["held_count"] == 1
+    assert report["held_blockers"] == int(code != 0)
+    assert report["counts"][priority] == int(code != 0)
+    assert run.read_state()["exit_code"] == code
+    assert post._select_findings(load_outcome(run), None) == []
+    runner = CliRunner()
+    args = ["post", "last", "-C", str(repo_with_branch), "--finding", "F1", "--markdown"]
+    preview = runner.invoke(app, args)
+    assert preview.exit_code == 0, preview.output
+    assert "Division by zero" in preview.output
+    assert not run.posts.exists()
+    dismiss_finding(run, "F1", "handled separately")
+    assert runner.invoke(app, args).exit_code != 0
+    resumed = runner.invoke(app, ["resume", str(run.id), "-C", str(repo_with_branch), "--json"])
+    assert resumed.exit_code == 0 and json.loads(resumed.stdout)["held_blockers"] == 0
 
 
 def test_reports_show_findings_held_back_by_policy(

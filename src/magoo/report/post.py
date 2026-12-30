@@ -165,14 +165,15 @@ def _select_findings(
     *,
     include_p2: bool = False,
 ) -> list[Finding]:
-    eligible = {f.id.upper(): f for f in outcome.findings if f.status == "open"}
     if wanted is None:
         allowed = _WITH_P2_PRIORITIES if include_p2 else DEFAULT_DRAFT_PRIORITIES
-        return [item for item in eligible.values() if item.priority in allowed]
+        return [f for f in outcome.findings if f.status == "open" and f.priority in allowed]
+    eligible = {f.id.upper(): f for f in outcome.open_findings(include_all_held=True)}
     selected: list[Finding] = []
     seen: set[str] = set()
     for fid in wanted:
-        item = eligible.get(fid.strip().upper())
+        key = fid.strip().upper()
+        item = eligible.get(f"F{key}" if key.isdecimal() else key)
         if item is None:
             raise PostServiceError(f"Finding `{fid}` is not an open, reportable finding.")
         if item.id not in seen:
@@ -289,7 +290,7 @@ def load_draft_review(
     outcome = load_completed_outcome(run)
     _check_browser_destination(plan, pr_identity_from_run(run))
     cap = int(plan.reporting.get("max_comments") or 10)
-    findings = [f for f in outcome.findings if f.status == "open"]
+    findings = outcome.open_findings(include_all_held=True)
     drafts = prepared_drafts(
         run,
         findings,
@@ -350,7 +351,7 @@ def load_thread_overlaps(
         raise PostServiceError(str(exc)) from None
 
     cap = int(plan.reporting.get("max_comments") or 10)
-    findings = [f for f in outcome.findings if f.status == "open"]
+    findings = outcome.open_findings(include_all_held=True)
     if not findings or not snapshot.review_threads:
         return {"overlaps": {}, "warning": None}
     items = prepared_drafts(
@@ -582,10 +583,10 @@ def execute_post(
         prepared_drafts(
             run,
             selected,
-            cap=cap,
+            cap=max(cap, len(selected)) if effective_finding_ids is not None else cap,
             saved_cap=saved_cap,
-            use_saved=finding_ids is None or edited_bodies is not None,
-            supplement_unsaved=include_p2 or edited_bodies is not None or bool(normalized_replies),
+            use_saved=True,
+            supplement_unsaved=include_p2 or effective_finding_ids is not None,
             expected_diff_sha256=plan.target.diff_sha256 if edited_bodies is not None else None,
         )
         if selected
@@ -795,7 +796,7 @@ def execute_post(
 
     def _reload_live_findings() -> dict[str, Finding]:
         reloaded = load_completed_outcome(run)
-        live = {f.id.upper(): f for f in reloaded.findings if f.status == "open"}
+        live = {f.id.upper(): f for f in reloaded.open_findings(include_all_held=True)}
         findings_by_id.clear()
         findings_by_id.update({f.id: f for f in live.values()})
         return live

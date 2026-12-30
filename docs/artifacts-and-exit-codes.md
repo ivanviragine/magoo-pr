@@ -82,12 +82,17 @@ automatic repair retry). New plans require the full sequence.
 
 | Code | Meaning |
 | --- | --- |
-| `0` | Empty target, or completed review with no reported open P0/P1 findings |
-| `1` | One or more reported open P1 findings and no P0 |
-| `2` | One or more reported open P0 findings, or a refused plan or plan ID |
+| `0` | Empty target, or completed review with no open P0/P1 findings |
+| `1` | One or more open P1 findings and no P0 |
+| `2` | One or more open P0 findings, or a refused plan or plan ID |
 | `3` | Configuration, target, or execution harness error |
 | `4` | Method gate failed, including missing or invalid stage output after retry |
 | `5` | Unattended GitHub delivery failed or could not be confirmed |
+
+An open P0 or P1 counts toward the verdict even if a reporting filter held
+it back. `held_blockers` counts these entries. They remain in `held_back` only.
+Upgrade WADE before Magoo if you use them together. WADE 2.5.0 only checks
+visible findings and can miss a held blocker.
 
 A completed, trustworthy review with open findings records its `--post auto`
 or `--post walk` attempt in `state.json` under `delivery`. Read the original

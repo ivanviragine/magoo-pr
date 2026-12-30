@@ -1048,10 +1048,12 @@ class Workspace:
         cap, items = post.load_draft_review(run)
         identity = post.pr_identity_from_run(run)
         assert identity is not None
+        outcome = load_completed_outcome(run)
+        held = {item.finding.id: item.reason for item in outcome.held_back}
         approval_summary = summary.render_review_summary(
             run,
             Plan.model_validate(store.read_json(run.plan)),
-            load_completed_outcome(run),
+            outcome,
             event="APPROVE",
             reviewed_commit=identity.reviewed_head_sha,
         )
@@ -1075,7 +1077,9 @@ class Workspace:
         serialized_comments: list[dict[str, Any]] = []
         for finding, item in items:
             default_selected = (
-                finding.priority in post.DEFAULT_DRAFT_PRIORITIES and preselected_count < cap
+                finding.id not in held
+                and finding.priority in post.DEFAULT_DRAFT_PRIORITIES
+                and preselected_count < cap
             )
             if default_selected:
                 preselected_count += 1
@@ -1085,6 +1089,7 @@ class Workspace:
                     "title": finding.title,
                     "priority": finding.priority,
                     "preselected": default_selected,
+                    "held_reason": held.get(finding.id),
                     "placement": f"{item.path}:{item.line}"
                     if isinstance(item, walk.DraftComment)
                     else "Review body note",

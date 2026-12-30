@@ -332,6 +332,8 @@ def _as_json(result: Any) -> str:
             "receipts": result.receipts.model_dump(mode="json"),
             "target": result.plan.target.model_dump(mode="json"),
             "counts": outcome.counts() if outcome else {},
+            "held_count": len(outcome.held_back) if outcome else 0,
+            "held_blockers": outcome.held_blockers if outcome else 0,
             "status": outcome.status if outcome and result.trustworthy else "incomplete",
             "findings": [{**f.model_dump(mode="json"), "body": f.body} for f in outcome.findings]
             if outcome

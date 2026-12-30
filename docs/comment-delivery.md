@@ -9,6 +9,9 @@ body-note fallback. Use `--post never` for a review with no delivery step, or
 to review the comments interactively, or explicitly pass `--post auto` for
 unattended delivery.
 
+Use `magoo post last --finding F3 --markdown` to preview a held finding by ID.
+You can also select it in the browser. Held findings remain unchecked by default.
+
 ## Preview and post a completed review
 
 In `magoo ui`, choose **Post to GitHub** from a completed run or its report.

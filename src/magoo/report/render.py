@@ -145,7 +145,11 @@ def render_outcome(
         console.empty()
         console.info(f"{len(outcome.held_back)} valid finding(s) held back by reporting policy.")
         for hb in outcome.held_back:
-            console.untrusted(f"  · {hb.finding.priority} — {hb.finding.title}: {hb.reason}")
+            console.untrusted(
+                f"  · {hb.finding.id} {hb.finding.priority} — {hb.finding.title}: {hb.reason}"
+            )
+        if outcome.held_blockers:
+            console.warn(f"{outcome.held_blockers} held blocker(s) count toward the verdict.")
 
     if outcome.release_checks:
         console.empty()
