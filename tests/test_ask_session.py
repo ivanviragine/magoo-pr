@@ -1,0 +1,64 @@
+"""Interactive Ask Magoo opens the checkout using native adapter arguments."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+import pytest
+from tests.conftest import git
+from typer.testing import CliRunner
+
+from magoo import session
+from magoo.cli.main import app
+
+
+@pytest.mark.parametrize("tool", ["claude", "codex"])
+def test_native_checkout_access(
+    repo_with_branch: Path,
+    tmp_path: Path,
+    magoo_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tool: str,
+) -> None:
+    folder = tmp_path / "dirty linked checkout"
+    git("worktree", "add", str(folder), "feature", cwd=repo_with_branch)
+    (folder / "app.py").write_text("uncommitted")
+    (tmp_path / "brief.txt").write_text("outside the checkout")
+    # A recording executable receives the actual Crossby command and works as the user.
+    binary = tmp_path / tool
+    binary.write_text("""#!/usr/bin/env python3
+import json, sys
+from pathlib import Path
+Path("argv.json").write_text(json.dumps(sys.argv[1:]))
+if "Draft a task" in sys.argv:
+    Path("draft.md").write_text(Path("app.py").read_text() + " " + Path("../brief.txt").read_text())
+""")
+    binary.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+    monkeypatch.chdir(folder)
+    for question in [[], ["Draft a task"]]:
+        result = CliRunner().invoke(app, ["ask", "--tool", tool, "--local", *question])
+        assert result.exit_code == 0, result.output
+        argv = json.loads((folder / "argv.json").read_text())
+        assert argv.count("Draft a task") == len(question)
+        assert "magoo-ask" in str(argv)
+        assert str(folder) in str(argv) and "uncommitted" in str(argv)
+        assert not any("sandbox" in arg or "allowedTools" in arg for arg in argv)
+        assert (folder / "draft.md").exists() == bool(question)
+    assert (folder / "draft.md").read_text() == "uncommitted outside the checkout"
+
+
+def test_multiple_runs(repo: Path, magoo_home: Path) -> None:
+    from magoo import store
+
+    for i in range(1, 6):
+        run = store.RunFolder(repo, i)
+        run.path.mkdir(parents=True)
+        run.plan.write_text(json.dumps({"target": {"checkout_revision": str(i)}}))
+        run.state.write_text('{"status":"partial"}')
+    fields = session.context(repo, repo, runs=["1", "2", "3", "4", "last"])
+    assert fields["run 5 reviewed SHA"] == "5"
+    assert fields["run 1"] == "partial"
+    assert fields["run 3 artifacts"] == str(store.RunFolder(repo, 3).path)
