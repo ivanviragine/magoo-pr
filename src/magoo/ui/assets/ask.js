@@ -213,6 +213,7 @@ window.askMagoo = (() => {
     event.preventDefault();
     if (running || launching || $("ask-send").disabled) return;
     launching = true;
+    const startingPage = JSON.stringify(current());
     question.readOnly = true;
     $("ask-send").disabled = true;
     error.textContent = "";
@@ -223,7 +224,8 @@ window.askMagoo = (() => {
       display(data);
       if (!running) throw new Error("The tool exited. Check the installation or start magoo ask in a terminal.");
       question.value = "";
-      lastPage = JSON.stringify(current());
+      lastPage = startingPage;
+      await refresh();
       terminal.focus();
     } catch (err) {
       error.textContent = err.message;
