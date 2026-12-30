@@ -1977,16 +1977,25 @@ def test_verify_code_evidence_checks_worktree_related_and_safety(tmp_path: Path)
     assert not ok_empty and "no code_evidence" in errs_empty[0]
 
     ok_mismatch, errs_mismatch = verify_code_evidence(
-        [CodeEvidenceRef(path="src/auth.py", start_line=1, end_line=2, excerpt="return True")],
+        [CodeEvidenceRef(path="src/auth.py", start_line=1, end_line=2, excerpt="return Missing")],
         worktree=wt,
     )
     assert not ok_mismatch and "did not match" in errs_mismatch[0]
 
     ok_oob, errs_oob = verify_code_evidence(
-        [CodeEvidenceRef(path="src/auth.py", start_line=1, end_line=99, excerpt="def guard")],
+        [CodeEvidenceRef(path="src/auth.py", start_line=1, end_line=99, excerpt="def bad")],
         worktree=wt,
     )
     assert not ok_oob and "out of bounds" in errs_oob[0]
+
+    (wt / "big.txt").write_text("a" * 1_100_000 + "\n" + "again\n" * 104 + "try   here\n\n  done\n")
+    moved = CodeEvidenceRef(path="big.txt", start_line=500, end_line=500, excerpt="try here done")
+    repeated = moved.model_copy(update={"excerpt": "again"})
+    exact = repeated.model_copy(update={"start_line": 2, "end_line": 105})
+    assert verify_code_evidence([moved, exact], worktree=wt) == (True, [])
+    assert (moved.start_line, moved.end_line) == (106, 108)
+    assert (exact.start_line, exact.end_line) == (2, 105)
+    assert not verify_code_evidence([repeated], worktree=wt)[0]
 
     ok_traversal, _ = verify_code_evidence(
         [CodeEvidenceRef(path="../secret.txt", start_line=1, end_line=1, excerpt="top-secret")],

@@ -6,6 +6,7 @@ import contextlib
 import json
 import os
 import stat
+from bisect import bisect_right
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -25,8 +26,6 @@ if TYPE_CHECKING:
 
 MIN_EVIDENCE_CHARS = 12
 SNAPSHOT_VERSION = 1
-_MAX_EVIDENCE_FILE_BYTES = 1024 * 1024
-_MAX_EVIDENCE_SPAN_LINES = 100
 _QUOTE_MARKS = " \t\n\"'`\u201c\u201d\u2018\u2019\u2026."
 EvidenceIssue = tuple[Literal["scope", "citation"], str]
 
@@ -103,10 +102,7 @@ def _read_snapshot_file(root: Path, rel_path: str) -> str | None:
             with os.fdopen(fd, "rb") as handle:
                 if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
                     return None
-                data = handle.read(_MAX_EVIDENCE_FILE_BYTES + 1)
-                if len(data) > _MAX_EVIDENCE_FILE_BYTES:
-                    return None
-                return data.decode("utf-8", errors="replace")
+                return handle.read().decode("utf-8", errors="replace")
     except OSError:
         return None
 
@@ -117,7 +113,7 @@ def code_evidence_issues(
     worktree: Path,
     related_roots: Mapping[str, Path] | None = None,
 ) -> list[EvidenceIssue]:
-    """Verify structured file/line/excerpt references against the pinned snapshot."""
+    """Check pinned citations, correcting uniquely relocated line numbers in place."""
     if not refs:
         return [("citation", "no code_evidence references were provided")]
     errors: list[EvidenceIssue] = []
@@ -156,16 +152,6 @@ def code_evidence_issues(
                 )
             )
             continue
-        span = ref.end_line - ref.start_line + 1
-        if span > _MAX_EVIDENCE_SPAN_LINES:
-            errors.append(
-                (
-                    "citation",
-                    f"`{ref.path}:{ref.start_line}-{ref.end_line}` spans {span} lines "
-                    f"(maximum is {_MAX_EVIDENCE_SPAN_LINES})",
-                )
-            )
-            continue
         content = None if explicit else _read_snapshot_file(worktree, cleaned)
         if content is None and sep and prefix in extra:
             content = _read_snapshot_file(extra[prefix], rest)
@@ -173,30 +159,37 @@ def code_evidence_issues(
             errors.append(("citation", f"`{ref.path}` was not found in the pinned snapshot"))
             continue
         lines = content.splitlines()
-        if ref.start_line > len(lines) or ref.end_line > len(lines):
-            errors.append(
-                (
-                    "citation",
-                    f"`{ref.path}:{ref.start_line}-{ref.end_line}` is out of bounds "
-                    f"(file has {len(lines)} line(s))",
-                )
-            )
-            continue
         wanted = normalise(ref.excerpt.strip(_QUOTE_MARKS))
         if not wanted:
             errors.append(
                 ("citation", f"`{ref.path}:{ref.start_line}-{ref.end_line}` excerpt is empty")
             )
             continue
-        window = normalise("\n".join(lines[ref.start_line - 1 : ref.end_line]))
-        if wanted not in window:
-            errors.append(
-                (
-                    "citation",
-                    f"`{ref.path}:{ref.start_line}-{ref.end_line}` excerpt did not match "
-                    "the pinned snapshot",
-                )
-            )
+        in_bounds = ref.end_line <= len(lines)
+        if in_bounds and wanted in normalise("\n".join(lines[ref.start_line - 1 : ref.end_line])):
+            continue
+
+        # A repeated quote at the supplied range is valid. Move only unambiguous citations.
+        offsets: list[int] = []
+        numbers: list[int] = []
+        parts: list[str] = []
+        size = 0
+        for number, line in enumerate(lines, start=1):
+            if part := normalise(line):
+                offsets.append(size)
+                numbers.append(number)
+                parts.append(part)
+                size += len(part) + 1
+        whole = " ".join(parts)
+        match = whole.find(wanted)
+        if match >= 0 and whole.find(wanted, match + 1) < 0:
+            ref.start_line = numbers[bisect_right(offsets, match) - 1]
+            ref.end_line = numbers[bisect_right(offsets, match + len(wanted) - 1) - 1]
+            continue
+        reason = "excerpt did not match the pinned snapshot" if in_bounds else "is out of bounds"
+        if match >= 0:
+            reason += " and the excerpt occurs more than once"
+        errors.append(("citation", f"`{ref.path}:{ref.start_line}-{ref.end_line}` {reason}"))
     return errors
 
 
