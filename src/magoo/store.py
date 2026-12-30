@@ -149,6 +149,7 @@ class RunFolder:
         self.final_challenge_md = self.path / "final-challenge.md"
         self.classification_json = self.path / "classification.json"
         self.findings_json = self.path / "findings.json"
+        self.checkpoint = self.path / "checkpoint.json"
         self.author = self.path / "author.jsonl"
         self.discussions = self.path / "discussions.jsonl"
         self.revisions = self.path / "revisions.jsonl"

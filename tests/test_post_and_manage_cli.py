@@ -477,7 +477,7 @@ def test_report_opens_failed_gate_diagnostics_without_replacing_findings(
 
     result = CliRunner().invoke(app, ["report", "last", "--open", "-C", str(repo_with_branch)])
 
-    assert result.exit_code == 1
+    assert result.exit_code == 4
     diagnostic = folder.path / "report-incomplete.html"
     assert opened == [diagnostic.as_uri()]
     report = diagnostic.read_text(encoding="utf-8")

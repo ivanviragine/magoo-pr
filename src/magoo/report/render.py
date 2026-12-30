@@ -52,6 +52,18 @@ def render_result(result: SessionResult) -> None:
         for reason in result.receipts.reasons:
             console.detail(reason)
         console.empty()
+        if checkpoint := result.checkpoint:
+            console.warn(f"Incomplete review. Saved through {checkpoint.phase}.")
+            for item in checkpoint.unclassified:
+                console.untrusted(f"{item.id} (unclassified) {item.title} · {item.location}")
+                console.untrusted(item.evidence)
+            if checkpoint.outcome:
+                render_outcome(
+                    checkpoint.outcome,
+                    run_id=result.run_id,
+                    run_dir=str(result.run_dir),
+                    incomplete=True,
+                )
         console.kv("run", f"#{result.run_id}")
         console.kv("artifacts", str(result.run_dir))
         console.hint(f"Resume from completed stages: magoo resume {result.run_id}")
@@ -81,14 +93,18 @@ def render_receipt_summary(receipts: RunReceipts) -> None:
         console.warn(warn)
 
 
-def render_outcome(outcome: RunOutcome, *, run_id: int, run_dir: str) -> None:
+def render_outcome(
+    outcome: RunOutcome, *, run_id: int, run_dir: str, incomplete: bool = False
+) -> None:
     """Render bottom line, findings (split into earlier/new on --prior), and footer."""
     counts = outcome.counts()
     blocking = counts["P0"] + counts["P1"]
     total_open = sum(counts.values())
 
     console.rule(f"Review · Run #{run_id}")
-    if total_open == 0 and outcome.is_clean:
+    if incomplete:
+        console.warn("The review is incomplete. No final verdict is available.")
+    elif total_open == 0 and outcome.is_clean:
         console.success("Nothing to change to merge.")
     elif total_open == 0:
         console.warn("No open findings met the configured reporting policy.")

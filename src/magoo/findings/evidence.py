@@ -11,7 +11,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from magoo import store
-from magoo.findings.models import AuthorNote, Dismissal, Finding, HistoryEntry, RunOutcome
+from magoo.findings.models import (
+    AuthorNote,
+    Dismissal,
+    Finding,
+    HistoryEntry,
+    ReviewCheckpoint,
+    RunOutcome,
+)
 
 if TYPE_CHECKING:
     from magoo.method.schemas import CodeEvidenceRef
@@ -218,6 +225,15 @@ def material_files(run: store.RunFolder) -> dict[str, str | None]:
     if not isinstance(files, dict):
         return {}
     return {key: body for key, body in files.items() if isinstance(body, str) or body is None}
+
+
+def load_checkpoint(path: Path, run_id: int, plan_id: str) -> ReviewCheckpoint | None:
+    """Read the last checkpoint only for the requested run and plan."""
+    with contextlib.suppress(store.StoreError, ValueError):
+        checkpoint = ReviewCheckpoint.model_validate(store.read_json(path / "checkpoint.json"))
+        if checkpoint.run == run_id and checkpoint.plan_id == plan_id:
+            return checkpoint
+    return None
 
 
 def load_completed_outcome(run: store.RunFolder) -> RunOutcome:

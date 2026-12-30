@@ -175,3 +175,23 @@ class RunOutcome(_Model):
     @property
     def is_clean(self) -> bool:
         return self.status == "clean" and not any(f.status == "open" for f in self.findings)
+
+
+class Unclassified(_Model):
+    """Confirmed by the challenger, with no assigned severity yet."""
+
+    id: str
+    title: str
+    location: str
+    evidence: str
+
+
+class ReviewCheckpoint(_Model):
+    """The latest verified work in an incomplete run, separate from published findings."""
+
+    run: int
+    plan_id: str
+    revision: str
+    phase: str
+    outcome: RunOutcome | None = None
+    unclassified: list[Unclassified] = Field(default_factory=list)

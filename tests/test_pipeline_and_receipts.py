@@ -1164,6 +1164,60 @@ def test_untracked_snapshot_cannot_redirect_a_worktree_write(
         assert (worktree / "sentinel").read_bytes() == b"tracked"
 
 
+@pytest.mark.parametrize("phase", ["synthesizer", "final-challenge"])
+def test_checkpoint_survives_an_exception_and_reopens(
+    repo_with_branch: Path, magoo_home: Path, tmp_path: Path, phase: str
+) -> None:
+    from typer.testing import CliRunner
+
+    from magoo.cli.main import app
+
+    root = repo_with_branch
+    target = branch_target.resolve(root, "feature")
+    config = resolve_run_config(
+        repo_root=root,
+        trusted_source=target.trusted_source,
+        recipe_ref="standard",
+        overrides={"tool": "claude"},
+    )
+    plan, inputs = build_plan(
+        repo_root=root, target=target, config=config, preflight=_preflight, env={}, home=tmp_path
+    )
+    run = pipeline.prepare_run(
+        repo_root=root, target=target, config=config, plan=plan, inputs=inputs
+    )
+
+    def ask(request: AskRequest, **_kwargs: object) -> AskResult:
+        p = request.prompt
+        if "blind baseline code review" in p:
+            return _ok_result(request, _baseline_payload())
+        if "Phases 2-4" in p:
+            return _ok_result(request, _reviewer_payload(list(LENSES)))
+        if "Phase 5 (Adversarial Challenge)" in p:
+            return _ok_result(request, _challenge_payload(["F1"]))
+        if "Phases 7-8" in p and phase != "synthesizer":
+            return _ok_result(request, _reconcile_payload(finding_ids=["F1"]))
+        raise RuntimeError("provider stopped")
+
+    result = pipeline.execute_run(run, ask=ask, target=target, config=config)
+    assert result.exit_code == EXIT_GATE_FAILED and not result.trustworthy
+    partial = json.loads(_as_json(result))
+    assert partial["failed_phase"] == phase
+    assert "provider stopped" in str(partial["gate_reasons"])
+    expected = "unclassified" if phase == "synthesizer" else "findings"
+    (entry,) = partial[expected]
+    assert entry["id"] == "F1" and entry["evidence"]
+    assert ("priority" in entry) == (phase != "synthesizer")
+    report = Path(partial["html"]).read_text()
+    assert entry["title"] in report and " data-posting-available>" not in report
+    assert not run.findings_json.exists()
+    with pytest.raises(FindingError):
+        load_completed_outcome(run)
+    reopened = CliRunner().invoke(app, ["report", "last", "-C", str(root), "--json"])
+    assert reopened.exit_code == EXIT_GATE_FAILED, reopened.output
+    assert json.loads(reopened.stdout)[expected] == [entry]
+
+
 @pytest.mark.parametrize("verdict", ["refuted", "missing", "unconfirmed", "incomplete"])
 def test_final_challenge_reviews_baseline_promotions_and_gates_publication(
     repo_with_branch: Path, magoo_home: Path, tmp_path: Path, verdict: str
@@ -1260,7 +1314,16 @@ def test_final_challenge_reviews_baseline_promotions_and_gates_publication(
     assert not run.comments_draft_md.exists()
     with pytest.raises(FindingError, match="passing receipts"):
         load_completed_outcome(run)
+    partial = json.loads(_as_json(result))
+    assert not partial["trustworthy"] and partial["status"] == "incomplete"
+    assert partial["failed_phase"] == "final-challenge"
+    assert partial["unclassified"] == []
+    assert Path(partial["html"]).is_file()
+    if verdict in {"incomplete", "missing"}:
+        assert [item["id"] for item in partial["findings"]] == ["F1"]
+        assert "Division by zero" in Path(partial["html"]).read_text()
     if verdict == "unconfirmed":
+        assert not partial["findings"]
         assert receipt.review_complete
         assert [(b.id, b.priority, b.evidence_failed) for b in receipt.blockers] == [
             ("F1", "P1", False)
@@ -1276,6 +1339,8 @@ def test_final_challenge_reviews_baseline_promotions_and_gates_publication(
     resumed = pipeline.execute_run(run, ask=ask_on_resume, resume=True)
     assert resumed.trustworthy
     assert resumed.exit_code == EXIT_P1
+    assert not run.checkpoint.exists()
+    assert not Path(partial["html"]).exists()
     assert load_completed_outcome(run).findings[0].raised_by == ["baseline"]
     assert run.final_challenge_md.is_file()
 

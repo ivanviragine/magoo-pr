@@ -209,10 +209,10 @@ def cmd_report(
         if open_browser and not as_json and folder.read_state().get("status") != "done":
             raise FindingError(f"Run {folder.id} did not complete.")
     except (store.StoreError, FindingError, ValueError) as exc:
+        state: dict[str, object] = {}
+        with contextlib.suppress(store.StoreError):
+            state = store.listed_run_state(folder)
         if open_browser and not as_json and plan is not None:
-            state: dict[str, object] = {}
-            with contextlib.suppress(store.StoreError):
-                state = store.listed_run_state(folder)
             # Keep diagnostics separate from the artifacts written by a running review.
             diagnostic = folder.path / "report-incomplete.html"
             diagnostic.write_text(
@@ -228,6 +228,21 @@ def cmd_report(
             )
             webbrowser.open(diagnostic.as_uri())
             console.info(f"Opened {diagnostic}")
+        if plan and receipts and state.get("status") == "failed":
+            from magoo.cli.review import _as_json
+            from magoo.engine.pipeline import SessionResult
+            from magoo.findings.policy import EXIT_GATE_FAILED
+            from magoo.report.render import render_result
+
+            receipts.overall_passed = False
+            if not receipts.reasons:
+                receipts.reasons = [str(state.get("reason") or exc)]
+            result = SessionResult(folder.id, EXIT_GATE_FAILED, folder.path, plan, receipts)
+            if as_json:
+                console.raw(_as_json(result))
+            elif not open_browser:
+                render_result(result)
+            raise typer.Exit(EXIT_GATE_FAILED) from exc
         console.error(str(exc))
         raise typer.Exit(1) from exc
 

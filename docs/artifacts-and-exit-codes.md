@@ -23,6 +23,7 @@ start a new review instead.
 | `receipts.json` | Machine-verifiable stage receipts: context hash, baseline seal, lens coverage, reconciliation, and final challenge decisions |
 | `rejected-outputs/` | Raw output of each attempt Magoo rejected (unparseable JSON, schema errors, or failed receipt checks), with the errors, for diagnosing failed stages |
 | `baseline-review.md` | Blind first-impressions pass, present when the baseline completes |
+| `checkpoint.json` | Latest verified work for an incomplete run, replaced as each stage completes and removed on success |
 | `findings-draft.md` | All candidate findings from every reviewer seat |
 | `findings-final.md` | Candidates that passed the draft challenge, with its verdicts and refutation notes |
 | `reconciliation.md` | Baseline vs. method witness-by-witness reconciliation |
@@ -42,6 +43,10 @@ final-challenge verdict, and copy buttons for findings, suggestions and drafts.
 The Review evidence section contains phase receipts, exclusions and release
 checks. If the saved run failed or stopped before completion, `--open` can
 open `report-incomplete.html` alongside the saved artifacts for diagnosis.
+When a stage fails, `magoo report last --json` returns exit code 4 and
+`trustworthy: false` with the failed phase, reasons and any verified findings.
+The `unclassified` list holds confirmed evidence awaiting a priority. Only a
+completed review with passing receipts can be posted or used for a follow-up.
 
 ## Validation and deterministic filtering
 

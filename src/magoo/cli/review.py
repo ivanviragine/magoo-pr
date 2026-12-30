@@ -288,7 +288,19 @@ def _handle_delivery(result: Any, *, repo_root: Path, post_mode: str, post_mod: 
 
 
 def _as_json(result: Any) -> str:
-    outcome = result.outcome if result.trustworthy else None
+    checkpoint = result.checkpoint if not result.trustworthy else None
+    outcome = result.outcome if result.trustworthy else (checkpoint.outcome if checkpoint else None)
+    partial = (
+        {
+            "failed_phase": result.receipts.failed_phase,
+            "verified_through": checkpoint.phase if checkpoint else None,
+            "unclassified": [row.model_dump(mode="json") for row in checkpoint.unclassified]
+            if checkpoint
+            else [],
+        }
+        if not result.trustworthy
+        else {}
+    )
     return json.dumps(
         {
             "run": result.run_id,
@@ -300,7 +312,8 @@ def _as_json(result: Any) -> str:
             "firewall_intact": result.receipts.firewall_status == "confirmed"
             if result.receipts.firewall_status in {"confirmed", "failed"}
             else None,
-            "classification_status": outcome.status if outcome else None,
+            **partial,
+            "classification_status": outcome.status if outcome and result.trustworthy else None,
             "classification_errors": [],
             "raw_findings_count": len(outcome.raw_findings) if outcome else 0,
             "launch": None,
@@ -319,7 +332,7 @@ def _as_json(result: Any) -> str:
             "receipts": result.receipts.model_dump(mode="json"),
             "target": result.plan.target.model_dump(mode="json"),
             "counts": outcome.counts() if outcome else {},
-            "status": outcome.status if outcome else None,
+            "status": outcome.status if outcome and result.trustworthy else "incomplete",
             "findings": [{**f.model_dump(mode="json"), "body": f.body} for f in outcome.findings]
             if outcome
             else [],
@@ -330,7 +343,9 @@ def _as_json(result: Any) -> str:
             else [],
             "run_dir": str(result.run_dir),
             "scratchpad": str(result.run_dir),
-            "html": str(result.run_dir / "report.html"),
+            "html": str(
+                result.run_dir / ("report.html" if result.trustworthy else "report-incomplete.html")
+            ),
         },
         indent=2,
         ensure_ascii=False,

@@ -24,7 +24,7 @@ from magoo.engine.receipts import (
     ReviewerReceipt,
     RunReceipts,
 )
-from magoo.findings.evidence import FindingError
+from magoo.findings.evidence import FindingError, load_checkpoint
 from magoo.findings.models import Finding, RunOutcome, TurnRef
 from magoo.findings.policy import EXIT_GATE_FAILED
 from magoo.method.schemas import FinalChallengeVerdict
@@ -849,7 +849,12 @@ def render_html(
         f"script-src 'sha256-{_hash(script)}'; base-uri 'none'; form-action 'none'"
     )
     trusted = outcome is not None and receipts is not None and receipts.overall_passed
-    outcome = outcome if trusted else None
+    checkpoint = (
+        load_checkpoint(run.path, run.id, plan.plan_id)
+        if not trusted and (run_state or {}).get("status") != "done"
+        else None
+    )
+    outcome = outcome if trusted else (checkpoint.outcome if checkpoint else None)
     pr = None
     if plan.target.kind == "pr":
         with contextlib.suppress(store.StoreError, KeyError, TypeError, ValueError):
@@ -871,6 +876,15 @@ def render_html(
         heading, diagnostics = _incomplete_summary(
             run, run_state or {}, receipts, incomplete_reason
         )
+        if checkpoint:
+            diagnostics += f"<p>Verified through {_esc(checkpoint.phase)}. Review incomplete.</p>"
+            diagnostics += _list(
+                "Confirmed findings awaiting classification",
+                [
+                    f"{item.id} · {item.title} · {item.location} · {item.evidence}"
+                    for item in checkpoint.unclassified
+                ],
+            )
         badge = ""
     elif blocking:
         noun = "finding" if blocking == 1 else "findings"
@@ -956,13 +970,13 @@ def render_html(
     for line in token_usage_lines(usage or {}):
         parts.append(f"<p class='muted'>{_esc(line)}</p>")
     parts.append("</div>")
-    if trusted:
+    if outcome is not None:
         parts.append(
             "<details id='findings' class='report-section' open><summary>Findings "
             f"<span class='section-count'>{open_count} open</span></summary>"
             "<div class='section-content'>"
         )
-    diff_bytes = run.diff.read_bytes() if trusted and run.diff.is_file() else b""
+    diff_bytes = run.diff.read_bytes() if outcome is not None and run.diff.is_file() else b""
     diff = diff_bytes.decode("utf-8", errors="replace")
     if store.sha256(diff_bytes) != plan.target.diff_sha256:
         # Text writes can add CRLF on Windows. Accept the same normalized
@@ -1030,7 +1044,7 @@ def render_html(
         ]
         details = _list("Held back by reporting policy", reasons)
         parts.append(f"<section id='held-back'>{details}</section>")
-    if trusted:
+    if outcome is not None:
         parts.append("</div></details>")
     parts.append(
         _review_evidence(run, receipts, outcome, gate=badge, usage=usage if trusted else None)
