@@ -23,6 +23,10 @@ uv sync --all-extras --locked
 | `./scripts/check-package.sh` | Build, inspect, and clean-install wheel and sdist |
 | `./scripts/check-all.sh` | Full tests and static checks |
 
+The full suite uses up to four pytest workers. Run `./scripts/test.sh tests/`
+for a serial run, or pass a single file for a focused check. Test repositories
+are private copies of a committed Git history prepared once per worker.
+
 To exercise the recipe builder in Chromium, run these optional checks.
 They use an isolated Git repository, a simulated PR and simulated providers.
 

@@ -8,9 +8,8 @@ from datetime import UTC, datetime, timedelta
 from functools import partial
 from http.client import HTTPConnection
 from pathlib import Path
-from queue import Queue
 from subprocess import CompletedProcess, TimeoutExpired
-from threading import Event, Thread
+from threading import Condition, Event, Thread
 from types import SimpleNamespace
 from typing import Any
 
@@ -107,7 +106,7 @@ def services(
 @pytest.fixture
 def server(repo_with_branch: Path, services: object) -> Iterator[ReviewServer]:
     with ReviewServer(repo_with_branch) as web:
-        thread = Thread(target=web.serve_forever)
+        thread = Thread(target=web.serve_forever, kwargs={"poll_interval": 0.01})
         thread.start()
         try:
             yield web
@@ -1331,13 +1330,17 @@ def test_review_tabs_run_concurrently_with_separate_cancellation_and_previews(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     execute = pipeline.execute_run
-    entered: Queue[store.RunFolder] = Queue()
+    entered = Condition()
+    reviews: dict[int, store.RunFolder] = {}
     release = Event()
 
     def gated_review(run: store.RunFolder, **kwargs: Any) -> pipeline.SessionResult:
+        # Several seats can reach the provider together for a single review.
         def ask(request: AskRequest, **options: Any) -> AskResult:
             if "Do not invoke skills" in request.prompt:
-                entered.put(run)
+                with entered:
+                    reviews[run.id] = run
+                    entered.notify()
                 assert release.wait(15)
             return _ask(request, **options)
 
@@ -1366,8 +1369,15 @@ def test_review_tabs_run_concurrently_with_separate_cancellation_and_previews(
                 == 202
             )
 
-        runs = [entered.get(timeout=10), entered.get(timeout=10)]
-        assert len({run.id for run in runs}) == 2
+        with entered:
+            ready = entered.wait_for(lambda: len(reviews) == 2, timeout=10)
+            runs = list(reviews.values())
+        if not ready:
+            states = [
+                (tab["tab"], tab["status"], tab.get("message"))
+                for tab in server.workspace.review_tabs()
+            ]
+            pytest.fail(f"Both reviews must reach the provider together, got {states}")
         assert all(run.worktree.is_dir() for run in runs)
         assert _request(server, "/api/close-tab", {"tab": 1})[0] == 400
         assert _request(server, "/api/stop", {"tab": 1})[0] == 200

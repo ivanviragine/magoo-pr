@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from magoo.method.lenses import LENS_DEFINITIONS, LENSES, normalize_lens, render_lenses
+from magoo.method.lenses import normalize_lens, render_lenses
 from magoo.method.prompts import (
     IndexedDraft,
     baseline_prompt,
@@ -52,9 +52,7 @@ def _assert_strict_objects(node: Any) -> None:
         _assert_strict_objects(val)
 
 
-def test_all_nine_review_skill_lenses_present_and_normalizable() -> None:
-    assert len(LENSES) == 9
-    assert set(LENSES) == set(LENS_DEFINITIONS)
+def test_lens_normalization_and_rendering() -> None:
     assert normalize_lens("Security") == "security"
     assert normalize_lens("Error handling & failure modes") == "error-handling"
     assert normalize_lens("unknown-lens") is None

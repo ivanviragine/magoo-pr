@@ -8,6 +8,7 @@ the class of bug these tests exist to catch.
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -34,11 +35,10 @@ def configure_git_identity(root: Path) -> None:
     git("config", "commit.gpgsign", "false", cwd=root)
 
 
-@pytest.fixture
-def repo(tmp_path: Path) -> Path:
-    """A git repo on `main` with one commit."""
-    root = tmp_path / "repo"
-    root.mkdir()
+@pytest.fixture(scope="session")
+def _main_seed(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Build each history once per worker, then copy all Git state per test."""
+    root = tmp_path_factory.mktemp("main")
     git("init", "-q", "-b", "main", cwd=root)
     configure_git_identity(root)
 
@@ -49,9 +49,9 @@ def repo(tmp_path: Path) -> Path:
     return root
 
 
-@pytest.fixture
-def repo_with_branch(repo: Path) -> Path:
-    """The base repo plus a `feature` branch carrying two commits."""
+@pytest.fixture(scope="session")
+def _branch_seed(tmp_path_factory: pytest.TempPathFactory, _main_seed: Path) -> Path:
+    repo = shutil.copytree(_main_seed, tmp_path_factory.mktemp("branch") / "repo", symlinks=True)
     git("checkout", "-q", "-b", "feature", cwd=repo)
     (repo / "app.py").write_text(
         "def add(a, b):\n    return a + b\n\n\ndef div(a, b):\n    return a / b\n",
@@ -66,6 +66,16 @@ def repo_with_branch(repo: Path) -> Path:
 
     git("checkout", "-q", "main", cwd=repo)
     return repo
+
+
+@pytest.fixture
+def repo(tmp_path: Path, _main_seed: Path) -> Path:
+    return shutil.copytree(_main_seed, tmp_path / "repo", symlinks=True)
+
+
+@pytest.fixture
+def repo_with_branch(tmp_path: Path, _branch_seed: Path) -> Path:
+    return shutil.copytree(_branch_seed, tmp_path / "repo", symlinks=True)
 
 
 @pytest.fixture
