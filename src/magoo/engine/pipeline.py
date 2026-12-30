@@ -95,7 +95,6 @@ from magoo.usage import finished_attempts, recorded_usage
 log = structlog.get_logger(__name__)
 
 _MAX_PRIOR_DIFF_LINES = 400
-_MAX_PARALLEL_SEATS = 5
 
 
 @dataclass(slots=True)
@@ -488,108 +487,111 @@ def execute_run(
         diff_path.write_text(diff_text, encoding="utf-8")
         diff_dirs = [diff_dir]
 
-        parallel_baseline = baseline_seat is not None and baseline_seat.tool == "claude"
-        separate_baseline = (
-            _run_baseline() if baseline_seat is not None and not parallel_baseline else None
-        )
-        worker_count = min(_MAX_PARALLEL_SEATS, len(reviewer_seats) + int(parallel_baseline))
-        b_label = "blind baseline + " if parallel_baseline else ""
-        _progress(f"Stage 1: {b_label}{len(reviewer_seats)} reviewer seat(s) in parallel")
+        worker_count = len(reviewer_seats) + int(baseline_seat is not None)
+        _progress(f"Stage 1: {worker_count} reviewer seat(s) in parallel")
         with ThreadPoolExecutor(max_workers=max(1, worker_count)) as pool:
-            baseline_future = pool.submit(_run_baseline) if parallel_baseline else None
+            baseline_future = pool.submit(_run_baseline) if baseline_seat else None
             reviewer_futures = [pool.submit(_run_reviewer, seat) for seat in reviewer_seats]
 
-            baseline_result = baseline_future.result() if baseline_future else separate_baseline
-            if baseline_result is not None:
-                baseline_output, b_turn = baseline_result
-                assert b_turn is not None
-                if baseline_output is not None and b_turn.turn_id is not None:
-                    baseline_turn_id = b_turn.turn_id
-                    observed_families["baseline"] = b_turn.family
-                    if not (b_turn.reused and run.baseline_md.is_file()):
-                        run.baseline_md.write_text(
-                            art.render_baseline_md(baseline_output), encoding="utf-8"
+        # Keep the first answer outside the project and out of peer prompts.
+        baseline_result = baseline_future.result() if baseline_future else None
+        if baseline_result is not None:
+            baseline_output, b_turn = baseline_result
+            assert b_turn is not None
+            if baseline_output is not None and b_turn.turn_id is not None:
+                baseline_turn_id = b_turn.turn_id
+                observed_families["baseline"] = b_turn.family
+                answer = art.render_baseline_md(baseline_output).encode()
+                sealed_sha = store.sha256(answer)
+                if b_turn.reused and receipts.baseline.sha256:
+                    expected = receipts.baseline.sha256
+                    if expected != sealed_sha or not rc.verify_baseline_seal(run, expected):
+                        receipts.reconciler.baseline_seal_intact = False
+                        stage1_failures.append(
+                            Failure(
+                                who="baseline",
+                                phase="baseline",
+                                cause="Saved first-pass answer changed.",
+                            )
                         )
-                    sealed_sha = (
-                        receipts.baseline.sha256
-                        if (b_turn.reused and receipts.baseline.sha256)
-                        else store.sha256(run.baseline_md.read_bytes())
-                    )
-                    receipts.baseline = rc.BaselineReceipt(
-                        status="confirmed",
-                        sha256=sealed_sha,
-                        concern_ids=[c.id for c in baseline_output.concerns],
-                        tool=b_turn.tool,
-                        model=b_turn.model,
-                        version=b_turn.version,
-                        duration_s=round(b_turn.duration_s, 2),
-                        tool_steps=b_turn.tool_steps,
-                        turn_id=b_turn.turn_id,
-                        isolated=b_turn.isolated,
-                    )
+                    sealed_sha = expected
                 else:
-                    err = b_turn.error or "baseline failed"
-                    stage1_failures.append(Failure(who="baseline", phase="baseline", cause=err))
-                    receipts.baseline = rc.BaselineReceipt(
+                    run.baseline_md.write_bytes(answer)
+                receipts.baseline = rc.BaselineReceipt(
+                    status="confirmed",
+                    sha256=sealed_sha,
+                    concern_ids=[c.id for c in baseline_output.concerns],
+                    tool=b_turn.tool,
+                    model=b_turn.model,
+                    version=b_turn.version,
+                    duration_s=round(b_turn.duration_s, 2),
+                    tool_steps=b_turn.tool_steps,
+                    turn_id=b_turn.turn_id,
+                    isolated=b_turn.isolated,
+                )
+            else:
+                err = b_turn.error or "baseline failed"
+                stage1_failures.append(Failure(who="baseline", phase="baseline", cause=err))
+                receipts.baseline = rc.BaselineReceipt(
+                    status="failed",
+                    tool=b_turn.tool,
+                    model=b_turn.model,
+                    version=b_turn.version,
+                    duration_s=round(b_turn.duration_s, 2),
+                    tool_steps=b_turn.tool_steps,
+                    error=err,
+                )
+        else:
+            receipts.baseline = rc.BaselineReceipt(status="skipped")
+
+        receipts.reviewers = []
+        for future, seat in zip(reviewer_futures, reviewer_seats, strict=True):
+            seat_id, parsed_rev, r_turn = future.result()
+            if parsed_rev is not None and r_turn.turn_id is not None:
+                reviewer_outputs[seat_id] = parsed_rev
+                observed_families[seat_id] = r_turn.family
+                reviewer_turns[seat_id] = r_turn.turn_id
+                headings = {item.id: item.heading for item in plan.custom_lenses}
+                covered = sorted(
+                    {
+                        slug
+                        for note in parsed_rev.lens_notes
+                        if (slug := resolve_lens(note.lens, extra=headings)) is not None
+                    }
+                )
+                missing_lenses = [lens for lens in seat.lenses if lens not in covered]
+                receipts.reviewers.append(
+                    rc.ReviewerReceipt(
+                        seat_id=seat_id,
+                        status="confirmed" if not missing_lenses else "failed",
+                        lenses_assigned=list(seat.lenses),
+                        lenses_covered=covered,
+                        lenses_missing=missing_lenses,
+                        tool=r_turn.tool,
+                        model=r_turn.model,
+                        version=r_turn.version,
+                        duration_s=round(r_turn.duration_s, 2),
+                        tool_steps=r_turn.tool_steps,
+                        turn_id=r_turn.turn_id,
+                    )
+                )
+            else:
+                err = r_turn.error or "reviewer failed"
+                stage1_failures.append(Failure(who=seat_id, phase="reviewer", cause=err))
+                receipts.reviewers.append(
+                    rc.ReviewerReceipt(
+                        seat_id=seat_id,
                         status="failed",
-                        tool=b_turn.tool,
-                        model=b_turn.model,
-                        version=b_turn.version,
-                        duration_s=round(b_turn.duration_s, 2),
-                        tool_steps=b_turn.tool_steps,
+                        lenses_assigned=list(seat.lenses),
+                        lenses_missing=list(seat.lenses),
+                        tool=r_turn.tool,
+                        model=r_turn.model,
+                        version=r_turn.version,
+                        duration_s=round(r_turn.duration_s, 2),
+                        tool_steps=r_turn.tool_steps,
                         error=err,
                     )
-            else:
-                receipts.baseline = rc.BaselineReceipt(status="skipped")
-
-            receipts.reviewers = []
-            for future, seat in zip(reviewer_futures, reviewer_seats, strict=True):
-                seat_id, parsed_rev, r_turn = future.result()
-                if parsed_rev is not None and r_turn.turn_id is not None:
-                    reviewer_outputs[seat_id] = parsed_rev
-                    observed_families[seat_id] = r_turn.family
-                    reviewer_turns[seat_id] = r_turn.turn_id
-                    headings = {item.id: item.heading for item in plan.custom_lenses}
-                    covered = sorted(
-                        {
-                            slug
-                            for note in parsed_rev.lens_notes
-                            if (slug := resolve_lens(note.lens, extra=headings)) is not None
-                        }
-                    )
-                    missing_lenses = [lens for lens in seat.lenses if lens not in covered]
-                    receipts.reviewers.append(
-                        rc.ReviewerReceipt(
-                            seat_id=seat_id,
-                            status="confirmed" if not missing_lenses else "failed",
-                            lenses_assigned=list(seat.lenses),
-                            lenses_covered=covered,
-                            lenses_missing=missing_lenses,
-                            tool=r_turn.tool,
-                            model=r_turn.model,
-                            version=r_turn.version,
-                            duration_s=round(r_turn.duration_s, 2),
-                            tool_steps=r_turn.tool_steps,
-                            turn_id=r_turn.turn_id,
-                        )
-                    )
-                else:
-                    err = r_turn.error or "reviewer failed"
-                    stage1_failures.append(Failure(who=seat_id, phase="reviewer", cause=err))
-                    receipts.reviewers.append(
-                        rc.ReviewerReceipt(
-                            seat_id=seat_id,
-                            status="failed",
-                            lenses_assigned=list(seat.lenses),
-                            lenses_missing=list(seat.lenses),
-                            tool=r_turn.tool,
-                            model=r_turn.model,
-                            version=r_turn.version,
-                            duration_s=round(r_turn.duration_s, 2),
-                            tool_steps=r_turn.tool_steps,
-                            error=err,
-                        )
-                    )
+                )
 
         receipts.write(run)
 

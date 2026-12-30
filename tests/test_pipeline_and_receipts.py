@@ -268,15 +268,19 @@ def _reconcile_payload(
     }
 
 
+@pytest.mark.parametrize("tool", ["claude", "codex"])
 def test_standard_pipeline_reviews_the_project_and_verifies_receipts(
-    repo_with_branch: Path, magoo_home: Path, tmp_path: Path
+    repo_with_branch: Path, magoo_home: Path, tmp_path: Path, tool: str
 ) -> None:
+    from threading import Barrier
+
+    together = Barrier(2, timeout=6)
     target = branch_target.resolve(repo_with_branch, "feature")
     config = resolve_run_config(
         repo_root=repo_with_branch,
         trusted_source=target.trusted_source,
         recipe_ref="standard",
-        overrides={"tool": "claude"},
+        overrides={"tool": tool},
     )
     plan, inputs = build_plan(
         repo_root=repo_with_branch,
@@ -301,6 +305,7 @@ def test_standard_pipeline_reviews_the_project_and_verifies_receipts(
         if "Final Challenge (Phase 9)" in p:
             return _ok_result(request, _final_challenge_payload(p))
         if "Do not invoke skills" in p:
+            together.wait()
             seen_baseline_workspace.append(request.workspace.path)
             assert request.inspection_root == run_folder.worktree
             assert request.workspace.path == run_folder.worktree
@@ -310,6 +315,8 @@ def test_standard_pipeline_reviews_the_project_and_verifies_receipts(
             assert (request.readable_dirs[0] / "target.diff").is_file()
             return _ok_result(request, _baseline_payload())
         if "Phases 2-4" in p:
+            together.wait()
+            assert not run_folder.baseline_md.exists()
             return _ok_result(request, _reviewer_payload(list(LENSES)))
         if "Phase 5 (Adversarial Challenge)" in p:
             return _ok_result(request, _challenge_payload(["F1"]))
@@ -337,12 +344,11 @@ def test_standard_pipeline_reviews_the_project_and_verifies_receipts(
     json_output = json.loads(_as_json(result))
     assert json_output["gate_passed"] is True
     assert json_output["classification_status"] == "findings"
-    assert {seat["model"] for seat in json_output["seats"]} == {"claude-sonnet-5.6"}
+    assert {seat["model"] for seat in json_output["seats"]} == {s.model for s in plan.seats}
     for event in store.read_events(run_folder.events):
         if event.type is EventType.TURN_FINISHED:
             provenance = event.data["provenance"]
-            assert provenance["requested_model"] == "claude-sonnet-5.6"
-            assert provenance["observed_model"] == "claude-sonnet-5.6"
+            assert provenance["requested_model"] == provenance["observed_model"]
     assert "Evidence/trigger" in json_output["findings"][0]["body"]
     assert result.receipts.reconciler.baseline_seal_intact is True
     assert result.receipts.baseline.sha256 != ""
@@ -646,6 +652,19 @@ def test_deep_recipe_parallel_lenses_and_resume_after_partial_failure(
     ):
         pipeline.execute_run(run_folder, ask=ask_with_rate_limit, resume=True)
 
+    original = run_folder.baseline_md.read_bytes()
+    run_folder.baseline_md.write_text("different first answer")
+    changed = pipeline.execute_run(
+        run_folder,
+        ask=lambda req, **_: _ok_result(
+            req, _reviewer_payload(["data-contracts", "interfaces"], with_finding=False)
+        ),
+        resume=True,
+    )
+    assert not changed.trustworthy
+    assert not changed.receipts.reconciler.baseline_seal_intact
+    run_folder.baseline_md.write_bytes(original)
+
     # Changing the recipe during a partial run must not change the saved budget.
     personal_recipes = magoo_home / "recipes"
     personal_recipes.mkdir(exist_ok=True)
@@ -683,7 +702,7 @@ def test_deep_recipe_parallel_lenses_and_resume_after_partial_failure(
 
     resumed = pipeline.execute_run(run_folder, ask=ask_on_resume, resume=True)
     assert resumed.trustworthy
-    assert seat_calls_resume == ["design", "challenger", "synthesizer", "final challenge"]
+    assert seat_calls_resume == ["challenger", "synthesizer", "final challenge"]
     assert run_folder.read_state()["exit_code"] == resumed.exit_code
     assert resumed.outcome is not None
     assert resumed.outcome.findings[0].raised_by == ["baseline", "correctness"]
