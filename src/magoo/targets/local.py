@@ -91,7 +91,9 @@ def resolve(repo_root: Path, *, staged_only: bool = False) -> ReviewTarget:
             "a finding worth raising."
         ),
         files=files,
-        trusted_source=TrustedSource(revision=head, description=f"local HEAD on {branch}"),
+        trusted_source=TrustedSource(
+            local=True, revision=head, description=f"local HEAD on {branch}"
+        ),
     )
 
 

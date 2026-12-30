@@ -19,20 +19,19 @@ finding unless it exercises the finding's triggering path on the reviewed commit
 
 ## Trusted configuration boundary
 
-Each target pins a Git tree for project configuration, named repository recipes,
-and discovered review context.
+Magoo selects one source for project settings, recipes, context and lenses.
+The diff and reviewed revision are recorded separately.
 
-| Target | Trusted tree |
+| Target | Settings |
 | --- | --- |
-| `branch` | Resolved comparison-base commit |
-| `pr` | PR base commit, or the pinned commit selected by `--base` |
-| `local` | `HEAD` captured with the local snapshot |
-| `stash` | Stash parent commit |
+| Local changes, branch or stash | Your checkout |
+| Your PR, verified with the signed-in account | Your checkout |
+| Another author's PR or unknown identity | Pinned base commit |
 
 Diffs, candidate files, PR metadata, and tool output are untrusted review
 material. This boundary governs which inputs can instruct the reviewer. Reviewers
 assess the change on its merits. Challengers test proposed findings against the
-code. The pinned project configuration can guide review focus and reporting.
+code. The selected project configuration can guide review focus and reporting.
 User authorization governs automatic posting, MCP access, and additional
 repository snapshots. [Configuration and recipes](configuration.md)
 
@@ -50,10 +49,9 @@ instructions, skills and MCP servers and read access to the pinned checkout.
 Tool-native hook blocking applies where Crossby verifies it. User-level hooks
 follow the tool's own restrictions.
 
-CLI and browser preview check this layout before approving a run. Plans
+CLI and browser starts check this layout automatically. Plans
 saved before owned workspaces can still be opened and inspected. Starting
-or resuming an incomplete review with one of those plans requires a fresh
-preview and review.
+or resuming an incomplete review with one of those plans requires a fresh review.
 
 `--repo` takes the root of a related Git repository and pins its `HEAD`. Magoo
 exports committed Git blobs into a temporary read-only snapshot and supplies

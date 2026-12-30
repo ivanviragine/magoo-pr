@@ -29,6 +29,7 @@ from magoo.recipes.loader import resolve_run_config
 from magoo.targets import branch as branch_target
 from magoo.targets import local as local_target
 from magoo.targets import pr as pr_target
+from magoo.targets.base import TrustedSource
 
 
 def fake_preflight(request: api.AskRequest, **_kwargs: object) -> PreflightReport:
@@ -600,9 +601,9 @@ def test_plan_approval_includes_untracked_binary_contents_and_mode(
         plan_mod.verify_target_material(original, changed_material, changed_diff)
 
 
-@pytest.mark.parametrize("trusted", [False, True])
+@pytest.mark.parametrize("source", ["file", "local", "pinned"])
 def test_skill_resources_preserve_bytes_and_execute_bits_in_the_provisioned_workspace(
-    repo: Path, tmp_path: Path, trusted: bool
+    repo: Path, tmp_path: Path, source: str
 ) -> None:
     folder = repo / "focus"
     (folder / "assets").mkdir(parents=True)
@@ -618,7 +619,7 @@ def test_skill_resources_preserve_bytes_and_execute_bits_in_the_provisioned_work
     recipe.write_text(
         "baseline: null\nchallenger: {tool: claude, skills: [focus]}\n", encoding="utf-8"
     )
-    if trusted:
+    if source != "file":
         git("add", "--", ".magoo", "focus", cwd=repo)
         git("update-index", "--chmod=+x", "focus/check.sh", cwd=repo)
         git("commit", "-qm", "Pin review skill", cwd=repo)
@@ -626,10 +627,12 @@ def test_skill_resources_preserve_bytes_and_execute_bits_in_the_provisioned_work
         script.chmod(0o644)
 
     target = local_target.resolve(repo)
+    if source == "pinned":
+        target.trusted_source = TrustedSource(target.trusted_source.revision, "PR base")
     config = resolve_run_config(
         repo_root=repo,
         trusted_source=target.trusted_source,
-        recipe_ref="team" if trusted else str(recipe),
+        recipe_ref=str(recipe) if source == "file" else "team",
         default_tool_fn=lambda: "claude",
     )
     plan, inputs = plan_mod.build_plan(
@@ -646,8 +649,11 @@ def test_skill_resources_preserve_bytes_and_execute_bits_in_the_provisioned_work
         seat_id="challenger", checkout=repo, tool=AIToolID.CLAUDE, inputs=saved
     ) as workspace:
         installed = workspace.path / workspace.layout.skills / "focus"
-        assert (installed / "assets/diagram.png").read_bytes() == original
-        assert (installed / "check.sh").stat().st_mode & 0o111 == 0o111
+        expected = b"different working copy" if source == "local" else original
+        assert (installed / "assets/diagram.png").read_bytes() == expected
+        assert (installed / "check.sh").stat().st_mode & 0o111 == (
+            0 if source == "local" else 0o111
+        )
         assert (installed / "assets/diagram.png").stat().st_mode & 0o111 == 0
     assert not workspace.path.exists()
 
@@ -705,7 +711,7 @@ def test_cli_check_records_shown_plan_and_outputs_json(
     assert res.exit_code == 0, res.output
     data = json.loads(res.stdout)
     assert data["recipe"] == "standard"
-    assert store.was_shown(repo_with_branch, data["plan_id"])
+    assert store.previous_preview(repo_with_branch, data["plan_id"])["target"] == data["target"]
     assert "--plan" in data["run_command"]
     assert "--tool claude" in data["run_command"]
 
@@ -849,7 +855,7 @@ def test_check_and_review_share_the_canonical_pr_link(
     assert seen == [canonical_url, canonical_url]
 
 
-def test_check_pr_and_pr_plan_ignore_ci_fetched_at_but_reject_ci_changes(
+def test_check_pr_ignores_ci_fetched_at_and_refreshes_changed_ci(
     repo_with_branch: Path, magoo_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from magoo.targets.ci import CICheckRecord, CISnapshot
@@ -933,6 +939,9 @@ def test_check_pr_and_pr_plan_ignore_ci_fetched_at_but_reject_ci_changes(
     command = shlex.split(planned["run_command"])[1:]
 
     def stop_before_model(*, plan: plan_mod.Plan, target: object, **_kwargs: object) -> None:
+        if plan.target.ci_status == "failing":
+            assert plan.plan_id != planned["plan_id"]
+            raise plan_mod.PlanError("refreshed CI reached execution")
         assert plan.plan_id == planned["plan_id"]
         material = plan_mod.capture_target_material(target)  # type: ignore[arg-type]
         assert material["ci_snapshot"]["fetched_at"] == "2026-12-02T10:05:30Z"
@@ -943,9 +952,13 @@ def test_check_pr_and_pr_plan_ignore_ci_fetched_at_but_reject_ci_changes(
     assert run_same_ci.exit_code == 3, run_same_ci.output
     assert "Approved PR reached execution despite newer fetched_at." in run_same_ci.output
 
-    run_changed_ci = runner.invoke(app, command)
-    assert run_changed_ci.exit_code == 2, run_changed_ci.output
-    assert "Plan changed since `magoo check`" in run_changed_ci.output
+    run_changed_ci = runner.invoke(app, [*command, "--json"])
+    assert run_changed_ci.exit_code == 3, run_changed_ci.output
+    assert "Refreshed plan" in run_changed_ci.output and "target" in run_changed_ci.output
+    error = json.loads(run_changed_ci.stdout)
+    assert "refreshed CI reached execution" in error["error"]
+    assert error["previous_plan_id"] == planned["plan_id"]
+    assert error["effective_preview"]["plan_id"] == error["plan_id"]
 
 
 @pytest.mark.parametrize("target", ["branch", "local", "pr", "stash"])
@@ -959,7 +972,7 @@ def test_check_and_review_accept_the_same_options(target: str) -> None:
     assert review_options - {"--plan"} == check_options
 
 
-def test_approved_plan_allows_json_and_rejects_delivery_or_retention_changes(
+def test_launch_uses_current_delivery_and_retention_choices(
     repo_with_branch: Path, magoo_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(api, "preflight", fake_preflight)
@@ -978,9 +991,13 @@ def test_approved_plan_allows_json_and_rejects_delivery_or_retention_changes(
     monkeypatch.setattr(pipeline, "prepare_run", stop_before_model)
     for extra in (["--post", "auto"], ["--keep-worktree"], ["--max-comments", "2"]):
         altered = runner.invoke(app, [*command, *extra, "--json"])
-        assert altered.exit_code == 2, altered.output
-        assert "Plan changed since" in altered.output
-    assert not calls
+        assert altered.exit_code == 3, altered.output
+        assert "Refreshed plan" in altered.output
+    assert len(calls) == 3
+    assert calls[0].post == "auto"
+    assert calls[1].keep_worktree
+    assert calls[2].reporting["max_comments"] == 2
+    calls.clear()
 
     approved = runner.invoke(app, [*command, "--json"])
     assert approved.exit_code == 3

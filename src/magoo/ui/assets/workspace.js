@@ -116,6 +116,7 @@ function showSurface(name) {
   $("review-requests").hidden = !home;
   $("recent-prs").hidden = !home || !$("recent-pr-list").childElementCount;
   $("start").hidden = !preview || state.job.status !== "ready";
+  $("start-direct").hidden = !$("start").hidden;
   $("report").hidden = name !== "report";
   $("comments").hidden = name !== "comments";
   shownSurface = name;
@@ -191,7 +192,7 @@ async function copy(value) {
 $("close-copy").onclick = () => $("copy-fallback").close();
 
 function recipeOptions() {
-  const groups = {project: "Committed", user: "Personal", starters: "Built-in", drafts: "Project drafts"};
+  const groups = {project: "Checkout", user: "Personal", starters: "Built-in", drafts: "Project drafts"};
   const select = $("review-recipe");
   const selected = select.value;
   select.replaceChildren();
@@ -376,11 +377,11 @@ function renderPlanOutcome(state, surface) {
     renderCheckResult(id, "checking", "Checking", [], "Reading the target and checking the recipe.");
   } else if (status === "check-failed") {
     renderCheckResult(id, "failed", "Check failed", [previewError || job.message || "The plan could not be checked."],
-      "Address the issue above and select Preview plan to try again.");
+      "Address the issue above and try again.");
   } else if (status === "failed") {
     renderCheckResult(id, "failed", "Review incomplete", job.message ? [job.message] : []);
   } else if (status === "changed") {
-    renderCheckResult(id, "changed", "Settings changed", [], "Preview the plan again to check these settings.");
+    renderCheckResult(id, "changed", "Settings changed", [], "Start with these settings or preview the changes.");
   } else if (status === "ready") {
     renderCheckResult(id, "ready", "Ready to start", [], job.message);
   } else if (status === "refused") {
@@ -633,8 +634,8 @@ function renderActive() {
   $("clear-prior").disabled = busy;
   $("preview").disabled = busy;
   $("start").disabled = busy || dirty || Boolean(previewError) || job.status !== "ready";
-  $("preview").classList.toggle("primary", $("start").disabled);
-  $("stop").hidden = !["running", "starting"].includes(job.status);
+  $("start-direct").disabled = busy;
+  $("stop").hidden = !["running", "starting"].includes(job.status) && !(job.status === "checking" && job.launching);
   $("stop").disabled = Boolean(request);
   let shown = surface;
   if (!$("review-workspace").hidden) {
@@ -730,6 +731,7 @@ function readJob(job) {
     if (!job.execution || (job.status === "starting" && state.job.status !== "starting")) {
       state.selectedStep = undefined;
     }
+    if (job.refresh && job.refresh !== state.job.refresh) notify(job.refresh);
     if (job.preview !== state.job.preview && !state.dirty && !state.request) {
       state.previewError = undefined;
       state.options = job.options || {};
@@ -810,7 +812,7 @@ async function tabAction(action, body = {}) {
   const id = activeTab;
   const state = tabStates.get(id);
   if (!state || state.request) return;
-  if (action === "preview") state.previewError = undefined;
+  if (action === "preview" || action === "start") state.previewError = undefined;
   state.request = action;
   renderTabs();
   renderActive();
@@ -819,7 +821,7 @@ async function tabAction(action, body = {}) {
     generation++;
     if (tabStates.has(id)) {
       readJob(result);
-      if (action === "preview") state.dirty = false;
+      if (action === "preview" || action === "start") state.dirty = false;
     }
   } catch (error) {
     if (action === "preview") state.previewError = error.message;
@@ -837,7 +839,7 @@ launch.addEventListener("submit", event => {
   homeRequested = false;
   const options = Object.fromEntries(new FormData(launch));
   options.prior = options.prior ? Number(options.prior) : null;
-  tabAction("preview", options);
+  tabAction(event.submitter?.id === "start-direct" ? "start" : "preview", options);
 });
 
 $("start").onclick = () => {

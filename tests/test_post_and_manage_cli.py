@@ -335,7 +335,7 @@ def test_recipe_list_exposes_a_new_project_recipe_by_path(repo: Path, magoo_home
     assert "name: ci" in shown.stdout
 
 
-def test_recipe_catalog_exposes_only_named_settings_from_trusted_files(
+def test_recipe_catalog_uses_current_named_settings_without_instructions(
     repo: Path, magoo_home: Path
 ) -> None:
     runner = CliRunner()
@@ -348,17 +348,17 @@ def test_recipe_catalog_exposes_only_named_settings_from_trusted_files(
     )
     git("add", str(recipe), cwd=repo)
     git("commit", "-m", "Project recipe", cwd=repo)
-    recipe.write_text("name: standard\ndescription: Uncommitted\n")
+    recipe.write_text(recipe.read_text().replace("Committed", "Uncommitted"))
     (folder / "draft.yml").write_text("name: draft\n")
     listed = runner.invoke(app, ["recipe", "list", "-C", str(repo), "--details", "--json"])
     assert listed.exit_code == 0, listed.output
     parsed = json.loads(listed.stdout)
     assert parsed["schema_version"] == 1
     entries = {item["name"]: item for item in parsed["recipes"]}
-    assert "draft" not in entries and "quick" in entries
+    assert "draft" in entries and "quick" in entries
     assert len(entries) == len(parsed["recipes"])
     assert entries["standard"]["source"] == "project"
-    assert entries["standard"]["description"] == "Committed"
+    assert entries["standard"]["description"] == "Uncommitted"
     assert [seat["id"] for seat in entries["standard"]["seats"]] == [
         "baseline",
         "careful",

@@ -171,7 +171,7 @@ Lens = Annotated[
         "--lens",
         help=(
             "Scope review to specific lens(es). Repeatable. One of: "
-            f"{', '.join(LENSES)}, or a committed project lens."
+            f"{', '.join(LENSES)}, or a project lens."
         ),
     ),
 ]
@@ -182,7 +182,7 @@ Weight = Annotated[
         "-w",
         help=(
             "Weight lenses more heavily (additive). Repeatable. One of: "
-            f"{', '.join(LENSES)}, or a committed project lens."
+            f"{', '.join(LENSES)}, or a project lens."
         ),
     ),
 ]
@@ -258,7 +258,7 @@ Prior = Annotated[
 ]
 PlanId = Annotated[
     str | None,
-    typer.Option("--plan", help="Verify plan ID matches `magoo check` before running."),
+    typer.Option("--plan", help="Compare with a previous check and run the current plan."),
 ]
 Timeout = Annotated[
     int | None,

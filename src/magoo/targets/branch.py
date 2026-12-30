@@ -45,6 +45,7 @@ def resolve(repo_root: Path, branch: str, base: str | None = None) -> ReviewTarg
         files=git.changed_files(repo_root, fork_point, head_sha),
         metadata={"base_sha": base_sha, "head_sha": head_sha, "fork_point": fork_point},
         trusted_source=TrustedSource(
+            local=True,
             revision=base_sha,
             description=f"comparison base {resolved_base}",
         ),

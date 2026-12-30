@@ -133,7 +133,9 @@ recipe** to pick one tool, model, and effort for its seats, or edit them individ
    `baseline`, `challenger`, `synthesizer`, and `final-challenge` for the corresponding stages.
 
    ### Important trust & validation rules
-   - Project recipes under `.magoo/recipes/<name>.yml` are read from the target's **pinned trusted Git commit**. Until committed to the base branch, reference them by explicit path (`-r .magoo/recipes/<name>.yml`) or put personal recipes in `~/.magoo/recipes/<name>.yml`.
+   - Use recipes under `.magoo/recipes/` immediately by name for local work and
+     your own PRs. Another author's PR uses the pinned base. To select a local
+     file explicitly, pass `-r .magoo/recipes/<name>.yml`.
    - For a one-off run, use `--seat LENSES:TOOL[:MODEL[:EFFORT]]`, the
      `--baseline-*`, `--challenge-*`, `--synthesizer-*`, and `--final-challenge-*`
      model settings. Set per-seat resources with

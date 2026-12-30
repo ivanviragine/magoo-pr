@@ -28,6 +28,8 @@ def render_run_header(plan: Plan, target: ReviewTarget, config: ResolvedRunConfi
     for key, value in config.summary_rows():
         if key not in {"baseline", "reviewers", "challenger"}:
             console.kv(key, value)
+    for repo in plan.related_repositories:
+        console.kv("related (read-only)", f"{repo['name']}@{repo['revision'][:12]}")
     for seat in plan.seats:
         console.kv(seat.id, f"{seat.tool} / {seat.model}")
     console.kv("companies", ", ".join(plan.company_labels))

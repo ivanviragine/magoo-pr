@@ -341,7 +341,9 @@ def test_standard_pipeline_reviews_the_project_and_verifies_receipts(
     assert len(seen_baseline_workspace) == 1
     assert result.receipts.overall_passed is True
     assert result.receipts.firewall_status == "confirmed"
-    json_output = json.loads(_as_json(result))
+    json_output = json.loads(_as_json(result, previous_plan_id="abcdef"))
+    assert json_output["previous_plan_id"] == "abcdef"
+    assert json_output["effective_preview"] == plan.dump()
     assert json_output["gate_passed"] is True
     assert json_output["classification_status"] == "findings"
     assert {seat["model"] for seat in json_output["seats"]} == {s.model for s in plan.seats}
@@ -1396,7 +1398,9 @@ def test_checkpoint_survives_an_exception_and_reopens(
 
     result = pipeline.execute_run(run, ask=ask, target=target, config=config)
     assert result.exit_code == EXIT_GATE_FAILED and not result.trustworthy
-    partial = json.loads(_as_json(result))
+    partial = json.loads(_as_json(result, previous_plan_id="abcdef"))
+    assert partial["previous_plan_id"] == "abcdef"
+    assert partial["effective_preview"] == result.plan.dump()
     assert partial["failed_phase"] == phase
     assert "provider stopped" in str(partial["gate_reasons"])
     expected = "unclassified" if phase == "synthesizer" else "findings"

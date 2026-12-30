@@ -646,11 +646,11 @@ def recipe_list(
         bool, typer.Option("--details", help="Show named recipe settings with --json.")
     ] = False,
 ) -> None:
-    """List committed project recipes, local drafts, personal recipes, and starters."""
-    from magoo.recipes.loader import list_recipes, named_recipe_catalog, trusted_tree_for_head
+    """List checkout recipes, local drafts, personal recipes, and starters."""
+    from magoo.recipes.loader import checkout_tree, list_recipes, named_recipe_catalog
 
     root = _repo_root(repo)
-    tree = trusted_tree_for_head(root)
+    tree = checkout_tree(root)
     grouped = list_recipes(root, trusted_tree=tree)
     if details:
         if not as_json:
@@ -663,7 +663,7 @@ def recipe_list(
     console.rule("Recipes")
     console.kv("starters", ", ".join(grouped["starters"]) or "(none)")
     console.kv("user (~/.magoo)", ", ".join(grouped["user"]) or "(none)")
-    console.kv("project recipes (committed)", ", ".join(grouped["project"]) or "(none)")
+    console.kv("project recipes (checkout)", ", ".join(grouped["project"]) or "(none)")
     if grouped["drafts"]:
         console.kv("project recipe drafts (use path with -r)", ", ".join(grouped["drafts"]))
 
@@ -674,11 +674,11 @@ def recipe_show(
     repo: opt.RepoOpt = Path("."),
 ) -> None:
     """Print the raw YAML for a recipe."""
-    from magoo.recipes.loader import RecipeError, load_recipe, trusted_tree_for_head
+    from magoo.recipes.loader import RecipeError, checkout_tree, load_recipe
 
     root = _repo_root(repo)
     try:
-        loaded = load_recipe(root, name, trusted_tree=trusted_tree_for_head(root))
+        loaded = load_recipe(root, name, trusted_tree=checkout_tree(root))
     except RecipeError as exc:
         console.error(str(exc))
         raise typer.Exit(1) from exc

@@ -236,11 +236,20 @@ def test_project_recipe_path_uses_pinned_copy_and_rejects_automatic_mcp(repo: Pa
     recipe_path.write_text(
         "description: Working copy\nfinal_challenge: {mcp: [docs]}\n", encoding="utf-8"
     )
-    pinned = resolve_run_config(repo_root=repo, default_tool_fn=lambda: "claude")
+    local = resolve_run_config(repo_root=repo, default_tool_fn=lambda: "claude")
+    assert local.recipe.description == "Working copy"
+    assert local.recipe.effective_final_challenge().mcp == ("docs",)
+    source = TrustedSource(
+        revision=git("rev-parse", "HEAD", cwd=repo).strip(), description="PR base"
+    )
+    pinned = resolve_run_config(
+        repo_root=repo, trusted_source=source, default_tool_fn=lambda: "claude"
+    )
     assert pinned.recipe.description == "Pinned recipe"
     assert not pinned.recipe.effective_final_challenge().mcp
     authorized = resolve_run_config(
         repo_root=repo,
+        trusted_source=source,
         overrides={"seat_options": ['final-challenge={"mcp":["docs"]}']},
         default_tool_fn=lambda: "claude",
     )
@@ -254,8 +263,19 @@ def test_project_recipe_path_uses_pinned_copy_and_rejects_automatic_mcp(repo: Pa
 
     git("add", "-A", cwd=repo)
     git("commit", "-qm", "commit updated recipe", cwd=repo)
+    source = TrustedSource(
+        revision=git("rev-parse", "HEAD", cwd=repo).strip(), description="PR base"
+    )
     with pytest.raises(ConfigError, match="cannot enable MCP servers automatically"):
-        resolve_run_config(repo_root=repo, default_tool_fn=lambda: "claude")
+        resolve_run_config(repo_root=repo, trusted_source=source, default_tool_fn=lambda: "claude")
+
+
+def test_invalid_home_in_local_repo_setting_reports_config_error(repo: Path) -> None:
+    (repo / ".magoo.yml").write_text(
+        "tool: claude\nextra_repos: ['~magoo-nonexistent-user/repo']\n"
+    )
+    with pytest.raises(ConfigError, match="extra_repos"):
+        resolve_run_config(repo_root=repo)
 
 
 def test_custom_recipes_from_user_home_and_uncommitted_repo_warning(
@@ -269,6 +289,15 @@ def test_custom_recipes_from_user_home_and_uncommitted_repo_warning(
     # Uncommitted project recipe warns clearly when trusted_tree is pinned.
     uncommitted = new_recipe(repo / ".magoo/recipes", "local-only", starter="quick")
     assert uncommitted.is_file()
+    assert load_recipe(repo, "local-only").name == "local-only"
+    assert list_recipes(repo)["project"] == ["local-only"]
+    (repo / ".magoo.yml").write_text("recipe: local-only\ntool: claude\nmax_comments: 32\n")
+    (repo / "REVIEW.md").write_text("Local instructions.")
+    current = resolve_run_config(repo_root=repo)
+    assert current.recipe_name == "local-only" and current.recipe.reporting.max_comments == 32
+    assert any("Local instructions." in line for line in current.context)
+    assert current.audit.trusted_source == "local checkout"
+
     pinned = git("rev-parse", "HEAD", cwd=repo).strip()
     tree = TrustedTree(repo_root=repo, source=TrustedSource(revision=pinned, description="HEAD"))
     with pytest.raises(RecipeError, match="not in the trusted base commit"):

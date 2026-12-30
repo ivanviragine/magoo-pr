@@ -303,12 +303,16 @@ def turns(run: RunFolder) -> dict[str, dict[str, Any]]:
     return found
 
 
-def record_shown(root: Path, plan_id: str) -> None:
-    """Record that ``magoo check`` showed ``plan_id``."""
-    path = project_store(root) / "shown" / plan_id
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(now() + "\n", encoding="utf-8")
+def record_shown(root: Path, plan_id: str, preview: dict[str, Any]) -> None:
+    """Keep the preview for explaining changes, never as a launch requirement."""
+    write_json(project_store(root) / "shown" / plan_id, preview)
 
 
-def was_shown(root: Path, plan_id: str) -> bool:
-    return (project_store(root) / "shown" / plan_id).is_file()
+def previous_preview(root: Path, plan_id: str) -> dict[str, Any]:
+    """An old, missing or unreadable preview still leaves the live plan usable."""
+    if re.fullmatch("[a-f0-9]+", plan_id):
+        with contextlib.suppress(StoreError):
+            value = read_json(project_store(root) / "shown" / plan_id)
+            if isinstance(value, dict):
+                return value
+    return {}

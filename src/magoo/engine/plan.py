@@ -899,6 +899,20 @@ def _resolve_seat_instructions(root: Path, value: str, tree: TrustedTree | None)
     return value
 
 
+def describe_refresh(previous_id: str, previous: dict[str, Any], plan: Plan) -> str:
+    """Describe changes to the checked options or target without dumping prompt content."""
+    if previous_id == plan.plan_id:
+        return ""
+    current = plan.dump()
+    changed = [
+        key.replace("_", " ")
+        for key, value in current.items()
+        if previous and key != "plan_id" and previous.get(key) != value
+    ]
+    details = ", ".join(changed) or "current inputs"
+    return f"Refreshed plan {previous_id} → {plan.plan_id} ({details})."
+
+
 def render_plan(plan: Plan) -> str:
     """Human-readable preview printed by ``magoo check``."""
     lines = [

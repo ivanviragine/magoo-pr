@@ -79,6 +79,8 @@ def test_nested_and_non_git_paths_are_rejected(repo: Path, tmp_path: Path) -> No
         resolve_related_repositories([nested], primary_repo=repo)
     with pytest.raises(RelatedRepositoryError, match="exact Git repository root"):
         resolve_related_repositories([plain], primary_repo=repo)
+    with pytest.raises(RelatedRepositoryError, match="~magoo-nonexistent-user"):
+        resolve_related_repositories(["~magoo-nonexistent-user/repo"], primary_repo=repo)
 
 
 @pytest.mark.parametrize("kind", ["primary", "ancestor", "descendant"])

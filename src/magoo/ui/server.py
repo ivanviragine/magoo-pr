@@ -13,7 +13,7 @@ from time import monotonic
 from typing import Any, Literal
 from urllib.parse import parse_qs, urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from magoo.recipes.form import lens_choices
 from magoo.report.markdown import render_markdown
@@ -379,8 +379,12 @@ class _Handler(BaseHTTPRequestHandler):
                 state = workspace.preview(**_Review.model_validate_json(body).model_dump())
                 self._json(state, HTTPStatus.ACCEPTED)
             elif self.path == "/api/start":
-                start = _Start.model_validate_json(body)
-                self._json(workspace.start(start.tab, start.preview), HTTPStatus.ACCEPTED)
+                start = TypeAdapter(_Start | _Review).validate_json(body)
+                if isinstance(start, _Start):
+                    state = workspace.start(start.tab, start.preview)
+                else:
+                    state = workspace.prepare(run=True, **start.model_dump())
+                self._json(state, HTTPStatus.ACCEPTED)
             elif self.path == "/api/stop":
                 self._json(workspace.stop(_Tab.model_validate_json(body).tab))
             elif self.path == "/api/new-tab":
