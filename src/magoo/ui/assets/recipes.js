@@ -514,7 +514,7 @@ function drawRecipe() {
     return stageButton(cards[i], describe(seat) + " · " + n + (n === 1 ? " lens" : " lenses"),
       reviewerTitle(seat.id));
   });
-  if (reviewers.length && !(reviewers.length % 2)) reviewers.at(-1).classList.add("full-row");
+  if (reviewers.length % 2) reviewers.at(-1).classList.add("full-row");
   $("recipe-reviewers").replaceChildren(baselineNode, ...reviewers);
   const final = doc.final_challenge;
   const finalLabel = !final ? "Inherits challenger"

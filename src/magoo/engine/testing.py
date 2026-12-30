@@ -12,7 +12,7 @@ from time import monotonic
 from typing import Any
 
 from magoo.engine.runner import StoppedError
-from magoo.sandbox.worktree import test_checkout
+from magoo.sandbox.worktree import checkout_environment, test_checkout
 
 
 def _stop_group(process: subprocess.Popen[bytes]) -> None:
@@ -32,9 +32,10 @@ def run_tests(
     commands: list[str],
     cancel: Event,
     timeout: float,
-) -> str:
-    """Return the outcome and readable log paths only to the requesting reviewer."""
+) -> tuple[str, str]:
+    """Return this reviewer's evidence and a short progress summary."""
     logs.mkdir(parents=True, exist_ok=True)
+    statuses = []
     results = ["\n\n## Recipe test results (separate checkout)"]
     with test_checkout(root, revision, meta) as checkout, contextlib.ExitStack() as helpers:
         for i, command in enumerate(commands, 1):
@@ -47,24 +48,32 @@ def run_tests(
                         command,
                         shell=True,
                         cwd=checkout,
+                        env=checkout_environment(),
                         stdin=subprocess.DEVNULL,
                         stdout=output,
                         stderr=subprocess.STDOUT,
                         start_new_session=True,
                     )
                     deadline = monotonic() + timeout
-                    while process.poll() is None and monotonic() < deadline:
-                        if cancel.wait(0.1):
+                    try:
+                        while process.poll() is None and monotonic() < deadline:
+                            if cancel.wait(0.1):
+                                raise StoppedError()
+                    finally:
+                        if process.returncode is None:
+                            status = "timed out"
                             _stop_group(process)
-                            raise StoppedError()
-                    if process.returncode is None:
-                        status = "timed out"
-                        _stop_group(process)
-                    else:
-                        status = f"exit {process.returncode}"
-                        helpers.callback(_stop_group, process)
+                        else:
+                            status = f"exit {process.returncode}"
+                            if os.name == "posix":
+                                # Only retain live background fixtures for later commands.
+                                with contextlib.suppress(ProcessLookupError):
+                                    os.killpg(process.pid, 0)
+                                    helpers.callback(_stop_group, process)
             except OSError as exc:
+                statuses.append("could not run")
                 results.append(f"- {command} could not run. {exc}")
                 continue
+            statuses.append(status)
             results.append(f"- {command} → {status}. Read {log}")
-    return "\n".join(results)
+    return "\n".join(results), ", ".join(statuses)

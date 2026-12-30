@@ -256,7 +256,7 @@ def execute_run(
         project=repo_root,
         diff_lines=len(diff_text.splitlines()),
         rejected_dir=run.rejected_outputs,
-        inspection_range=plan.target.inspection_range(meta),
+        inspection_range=plan.target.inspection_range(meta, repo_root),
     )
 
     def _progress(msg: str) -> None:
@@ -440,7 +440,7 @@ def execute_run(
 
                 log_dir = run.path / "test-results" / seat.id
                 try:
-                    test_results = run_tests(
+                    test_results, test_status = run_tests(
                         repo_root,
                         checkout_revision,
                         meta,
@@ -450,9 +450,10 @@ def execute_run(
                         plan.turn_timeout,
                     )
                     test_dirs.append(log_dir)
+                    _progress(f"{seat.id}: recipe tests {test_status}. Logs in {log_dir}")
                 except (OSError, RuntimeError) as exc:
                     test_results = f"\n\nRecipe tests could not run. {exc}"
-                _progress(f"{seat.id}: {test_results.strip()}")
+                    _progress(f"{seat.id}: {test_results.strip()}")
             prompt_text = prompts.reviewer_prompt(
                 seat_id=seat.id,
                 lenses=seat.lenses,
@@ -2370,7 +2371,7 @@ def run_discuss(
         initial_turn_counter=max_turn,
         project=repo_root,
         rejected_dir=run.rejected_outputs,
-        inspection_range=plan.target.inspection_range(meta),
+        inspection_range=plan.target.inspection_range(meta, repo_root),
     )
 
     with tempfile.TemporaryDirectory(prefix="magoo-dig-") as tmp_dir:
@@ -2608,7 +2609,7 @@ def apply_finding_revision(
                 initial_turn_counter=max_turn,
                 project=repo_root,
                 rejected_dir=run.rejected_outputs,
-                inspection_range=plan.target.inspection_range(meta),
+                inspection_range=plan.target.inspection_range(meta, repo_root),
             )
             final_seat = plan.final_challenge_seat()
             target_summary = (

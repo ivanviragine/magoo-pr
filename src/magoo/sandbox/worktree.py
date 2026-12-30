@@ -112,6 +112,20 @@ def prune_worktrees(repo_root: Path) -> None:
     run_git("worktree", "prune", cwd=repo_root)
 
 
+def checkout_environment() -> dict[str, str]:
+    """Use the disposable checkout even when invoked from a Git hook."""
+    env = os.environ.copy()
+    for name in (
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+    ):
+        env.pop(name, None)
+    return env
+
+
 def materialize_meta(meta: dict[str, Any], worktree: Path) -> None:
     patch = meta.get("patch")
     if patch:
@@ -128,10 +142,18 @@ def materialize_meta(meta: dict[str, Any], worktree: Path) -> None:
                     "--whitespace=nowarn",
                     str(patch_file),
                     cwd=worktree,
+                    env=checkout_environment(),
                 )
             except GitError as exc:
                 log.warning("sandbox.patch_retry_3way", error=str(exc))
-                run_git("apply", "--3way", "--whitespace=nowarn", str(patch_file), cwd=worktree)
+                run_git(
+                    "apply",
+                    "--3way",
+                    "--whitespace=nowarn",
+                    str(patch_file),
+                    cwd=worktree,
+                    env=checkout_environment(),
+                )
 
     for entry in meta.get("untracked") or []:
         snap = UntrackedSnapshot(
@@ -148,10 +170,21 @@ def test_checkout(root: Path, revision: str, material: dict[str, Any]) -> Iterat
     with tempfile.TemporaryDirectory(prefix="magoo-tests-") as parent:
         checkout = Path(parent) / "checkout"
         # Preserve local and remote-tracking refs without making the user's checkout origin.
-        run_git("clone", "--shared", "--mirror", str(root), str(checkout / ".git"), cwd=root)
-        run_git("config", "--local", "core.bare", "false", cwd=checkout)
-        run_git("config", "--local", "--remove-section", "remote.origin", cwd=checkout)
-        run_git("checkout", "--detach", revision, cwd=checkout)
+        env = checkout_environment()
+        run_git(
+            "clone",
+            "--shared",
+            "--mirror",
+            "--origin",
+            "origin",
+            str(root),
+            str(checkout / ".git"),
+            cwd=root,
+            env=env,
+        )
+        run_git("config", "--local", "core.bare", "false", cwd=checkout, env=env)
+        run_git("config", "--local", "--remove-section", "remote.origin", cwd=checkout, env=env)
+        run_git("checkout", "--detach", revision, cwd=checkout, env=env)
         materialize_meta(material, checkout)
         yield checkout
 

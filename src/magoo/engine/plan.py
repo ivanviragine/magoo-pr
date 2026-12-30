@@ -33,6 +33,7 @@ from magoo.engine.capacity import (
 )
 from magoo.engine.workspaces import owned_seat_workspace
 from magoo.findings.evidence import FindingError, load_completed_outcome
+from magoo.git.repo import GitError, merge_base
 from magoo.git.trusted import TrustedTree, TrustedTreeError, normalize_tree_path
 from magoo.project_lenses import LensError, assigned_library_lenses
 from magoo.recipes.models import PostMode, ResolvedRunConfig, ReviewerSeat, Rigor, Seat
@@ -107,7 +108,7 @@ class PlanTargetSummary(_Model):
     ci_status: CIStatus = "missing"
     pull_request: dict[str, Any] | None = None
 
-    def inspection_range(self, meta: dict[str, Any]) -> str | None:
+    def inspection_range(self, meta: dict[str, Any], repo_root: Path) -> str | None:
         if saved := meta.get("inspection_range"):
             return str(saved)
         if (
@@ -115,7 +116,10 @@ class PlanTargetSummary(_Model):
             and self.checkout_revision
             and self.base_revision != self.checkout_revision
         ):
-            return f"{self.base_revision}..{self.checkout_revision}"
+            # Earlier plans saved the base tip, not the point the branch forked.
+            with contextlib.suppress(GitError):
+                base = merge_base(repo_root, self.base_revision, self.checkout_revision)
+                return f"{base}..{self.checkout_revision}"
         return None
 
 
@@ -247,7 +251,7 @@ def capture_target_material(target: ReviewTarget) -> dict[str, Any]:
         **({"staged": True} if target.metadata.get("staged") == "true" else {}),
         **(
             {"inspection_range": f"{base}..{target.checkout_ref}"}
-            if base and base != target.checkout_ref
+            if base and target.kind in {"branch", "pr"}
             else {}
         ),
         "intent": target.intent,
