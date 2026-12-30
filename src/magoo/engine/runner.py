@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import re
+import tempfile
 import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -251,6 +252,7 @@ class TurnRunner:
         repair_schema = strict_json_schema(model_cls) if schema is None else None
         last_rejected: Path | None = None
         sent = prompt
+        retry: tuple[Sequence[str], str] | None = None
         last_error = "no attempt was made"
         last_model = seat.model or ""
         last_version = seat.version or ""
@@ -336,7 +338,35 @@ class TurnRunner:
             if "usage_details" in AskRequest.model_fields:
                 request = request.model_copy(update={"usage_details": True})
             try:
-                result = self.ask_fn(request, cancel=self.cancel)
+                with contextlib.ExitStack() as files:
+                    if retry:
+                        issues, output = retry
+                        previous_path = None
+                        dirs = request.readable_dirs
+                        try:
+                            parent = workspace.path if phase == "baseline" else None
+                            folder = Path(
+                                files.enter_context(
+                                    tempfile.TemporaryDirectory(prefix="magoo-retry-", dir=parent)
+                                )
+                            ).resolve()
+                            path = folder / "previous-output.txt"
+                            path.write_text(output, encoding="utf-8")
+                            previous_path = str(path)
+                            if parent is None:
+                                dirs = (*dirs, folder)
+                        except OSError as exc:
+                            self.emit_progress(
+                                f"{seat.id}: save failed ({exc}). Sending answer inline."
+                            )
+                        sent = prompt + repair_prompt(
+                            issues,
+                            previous_output=output,
+                            previous_path=previous_path,
+                            schema=repair_schema,
+                        )
+                        request = request.model_copy(update={"prompt": sent, "readable_dirs": dirs})
+                    result = self.ask_fn(request, cancel=self.cancel)
             except api.AskError as exc:
                 self.log.emit(
                     EventType.TURN_FINISHED,
@@ -468,9 +498,7 @@ class TurnRunner:
                         errors=[reason],
                         text=invalid_text,
                     )
-                    sent = prompt + repair_prompt(
-                        [reason], previous_output=invalid_text, schema=repair_schema
-                    )
+                    retry = ([reason], invalid_text)
                 continue
 
             text = _extract_text(result)
@@ -486,9 +514,7 @@ class TurnRunner:
                     errors=[last_error],
                     text=text,
                 )
-                sent = prompt + repair_prompt(
-                    [last_error], previous_output=text, schema=repair_schema
-                )
+                retry = ([last_error], text)
                 continue
 
             discarded: list[str] = []
@@ -511,9 +537,7 @@ class TurnRunner:
                     else None
                 )
                 if recovered is None:
-                    sent = prompt + repair_prompt(
-                        errors, previous_output=text, schema=repair_schema
-                    )
+                    retry = (errors, text)
                     continue
                 parsed, discarded = recovered
             else:
@@ -534,7 +558,7 @@ class TurnRunner:
                         else None
                     )
                     if recovered is None:
-                        sent = prompt + repair_prompt(extra_errors, previous_output=text)
+                        retry = (extra_errors, text)
                         continue
                     parsed, discarded = recovered
 

@@ -887,6 +887,7 @@ def test_repair_retry_catches_invalid_challenge_output(
     )
 
     challenge_attempts = 0
+    retries: list[Path] = []
 
     def fake_ask(request: AskRequest, **_kwargs: object) -> AskResult:
         nonlocal challenge_attempts
@@ -903,7 +904,7 @@ def test_repair_retry_catches_invalid_challenge_output(
                 if invalid_output:
                     return AskResult(
                         status=AskStatus.INVALID_OUTPUT,
-                        output=TextOutput(text="{"),
+                        output=TextOutput(text="{" + "x" * 80000 + "END"),
                         error="Malformed native output.",
                         duration_seconds=0.1,
                         provenance=CliProvenance(tool=request.backend.tool),
@@ -911,6 +912,11 @@ def test_repair_retry_catches_invalid_challenge_output(
                     )
                 return _ok_result(request, {"verdicts": []})
             assert "CORRECTION REQUIRED" in p
+            path = request.readable_dirs[-1] / "previous-output.txt"
+            assert str(path) in p and path.is_file()
+            if invalid_output:
+                assert path.read_text().endswith("END") and "xxxEND" not in p
+            retries.append(path)
             return _ok_result(request, _challenge_payload(["F1"]))
         if "Phases 7-8" in p:
             return _ok_result(request, _reconcile_payload(finding_ids=["F1"]))
@@ -918,7 +924,16 @@ def test_repair_retry_catches_invalid_challenge_output(
 
     result = pipeline.execute_run(run_folder, ask=fake_ask, target=target, config=config)
     assert challenge_attempts == 2
+    assert retries and not retries[0].exists()
     assert result.trustworthy
+
+
+def test_complete_comparison_is_readable_after_preview(tmp_path: Path) -> None:
+    path = tmp_path / "comparison.diff"
+    preview = pipeline._prior_comparison("old", "new\n" * 1000 + "tail", path)
+    assert str(path) in preview and "tail" not in preview
+    assert "+tail" in path.read_text()
+    assert "unavailable" in pipeline._prior_comparison(None, "current", path)
 
 
 def test_evidence_tracks_changed_occurrences_in_known_pairs() -> None:
@@ -2337,6 +2352,12 @@ def test_discuss_and_apply_official_revision_verifies_evidence_and_rechecks_fina
 
     def unverified_discuss(request: AskRequest, **_kwargs: object) -> AskResult:
         assert "Does caller.py already guard y == 0?" in request.prompt
+        full_diff = request.readable_dirs[-1] / "target.diff"
+        assert (
+            str(full_diff) in request.prompt
+            and full_diff.read_text() == run_folder.diff.read_text()
+        )
+        assert request.timeout_seconds == plan.turn_timeout
         draft_path = request.readable_dirs[-1] / "current-draft.md"
         assert str(draft_path) in request.prompt and draft_path.read_text() == long_draft
         return _ok_result(

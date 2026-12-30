@@ -337,7 +337,7 @@ def execute_run(
             receipts.context_sha256 = store.sha256(context_bytes) if context_bytes.strip() else ""
         earlier_findings: list[Finding] = []
         prior_files: dict[str, str | None] = {}
-        prior_diff = ""
+        prior_diff = None
         if plan.prior is not None:
             prior_folder = store.RunFolder(repo_root, plan.prior)
             prior_outcome = ev.load_completed_outcome(prior_folder)
@@ -470,7 +470,7 @@ def execute_run(
 
         diff_dirs: list[Path] = []
         diff_path = run.diff
-        if len(diff_text.encode("utf-8")) > prompts.MAX_INLINE_DIFF_BYTES:
+        if plan.prior is not None or len(diff_text.encode("utf-8")) > prompts.MAX_INLINE_DIFF_BYTES:
             diff_dir = run.path / "review-material"
             diff_dir.mkdir(exist_ok=True)
             diff_path = diff_dir / "target.diff"
@@ -654,7 +654,9 @@ def execute_run(
                 dismissed_findings=[
                     f.model_dump(mode="json") for f in earlier_findings if f.status == "dismissed"
                 ],
-                material_diff=_short_diff(prior_diff, diff_text),
+                material_diff=_prior_comparison(
+                    prior_diff, diff_text, diff_path.with_name("comparison.diff")
+                ),
             )
 
         # ------------------------------------------------------------------
@@ -2359,7 +2361,7 @@ def run_discuss(
         log=event_log,
         ask_fn=ask,
         cancel=threading.Event(),
-        turn_timeout=min(plan.turn_timeout, 300.0),
+        turn_timeout=plan.turn_timeout,
         initial_turn_counter=max_turn,
         project=repo_root,
         rejected_dir=run.rejected_outputs,
@@ -2375,13 +2377,15 @@ def run_discuss(
             _materialize_meta(meta, wt_path)
             snapshots, related_pairs = _restore_related_snapshots(plan, meta)
             readable = [Path(path) for _, path in related_pairs]
+            material = Path(tmp_dir).resolve() / "discussion"
+            material.mkdir()
+            full_diff = material / "target.diff"
+            full_diff.write_text(diff_text, encoding="utf-8")
+            readable.append(material)
             if current_draft and len(current_draft.encode()) > prompts.MAX_INLINE_DIFF_BYTES:
-                material = Path(tmp_dir) / "discussion"
-                material.mkdir()
                 draft_file = material / "current-draft.md"
                 draft_file.write_text(current_draft, encoding="utf-8")
                 current_draft = f"Read the complete draft at {draft_file.resolve()}"
-                readable.append(material)
             prompt_text = prompts.dig_prompt(
                 finding_id=finding.id,
                 title=finding.title,
@@ -2392,6 +2396,7 @@ def run_discuss(
                 action=finding.action,
                 challenge_summary=finding.challenge_summary,
                 diff_excerpt=diff_excerpt,
+                diff_path=str(full_diff),
                 worktree_path=str(wt_path),
                 related_snapshots=related_pairs,
                 question=question.strip() or None,
@@ -2593,7 +2598,7 @@ def apply_finding_revision(
                 log=event_log,
                 ask_fn=ask,
                 cancel=threading.Event(),
-                turn_timeout=min(plan.turn_timeout, 300.0),
+                turn_timeout=plan.turn_timeout,
                 initial_turn_counter=max_turn,
                 project=repo_root,
                 rejected_dir=run.rejected_outputs,
@@ -2937,7 +2942,9 @@ def _challenger_rigor(config: ResolvedRunConfig | None, plan: Plan) -> str:
     return "standard"
 
 
-def _short_diff(prior: str, current: str) -> str:
+def _prior_comparison(prior: str | None, current: str, path: Path) -> str:
+    if prior is None:
+        return "Earlier patch unavailable. Use the current checkout and captured evidence."
     lines = list(
         difflib.unified_diff(
             prior.splitlines(),
@@ -2950,12 +2957,13 @@ def _short_diff(prior: str, current: str) -> str:
     )
     if not lines:
         return "(no diff change)"
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     if len(lines) > _MAX_PRIOR_DIFF_LINES:
         lines = [
             *lines[:_MAX_PRIOR_DIFF_LINES],
             f"... ({len(lines) - _MAX_PRIOR_DIFF_LINES} more lines)",
         ]
-    return "\n".join(lines)
+    return f"Complete comparison at `{path}`. Preview follows.\n" + "\n".join(lines)
 
 
 def _finish_run(
