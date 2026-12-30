@@ -434,6 +434,100 @@ def _build_preview_markdown(
     return "\n\n".join(parts) + "\n"
 
 
+@dataclass
+class _Batch:
+    review: dict[str, object] | None
+    replies: list[threads_mod.ThreadReply]
+
+    def payload(self) -> dict[str, object]:
+        data = dict(self.review or {})
+        if self.replies:
+            data["replies"] = [item.to_payload() for item in self.replies]
+        return data
+
+
+def _batches(
+    walk: walk_mod.WalkResult,
+    replies: list[threads_mod.ThreadReply],
+    size: int,
+    body: str,
+    event: walk_mod.ReviewEvent,
+    commit: str,
+) -> list[_Batch]:
+    # Replies and notes count toward batch size. Only the last batch carries the verdict.
+    items = [*replies, *walk.kept, *walk.unanchored]
+    result: list[_Batch] = []
+    for start in range(0, max(1, len(items)), size):
+        group = items[start : start + size]
+        last = start + size >= len(items)
+        drafts = [item for item in group if isinstance(item, walk_mod.DraftComment)]
+        notes = [item for item in group if isinstance(item, str)]
+        payload = None
+        if drafts or notes or (last and (body.strip() or event != "COMMENT")):
+            payload = walk_mod.build_review_payload(
+                drafts,
+                notes,
+                body if last else "",
+                commit_id=commit,
+                event=event if last else "COMMENT",
+            )
+        result.append(
+            _Batch(payload, [item for item in group if isinstance(item, threads_mod.ThreadReply)])
+        )
+    return result
+
+
+def _batch_preview(batches: list[_Batch]) -> list[str]:
+    parts = []
+    for index, batch in enumerate(batches, 1):
+        if len(batches) > 1:
+            parts.append(f"### Batch {index} of {len(batches)}")
+        parts.extend(_reply_preview_parts(batch.replies))
+        if batch.review:
+            parts.extend(_review_preview_parts(batch.review))
+    return parts
+
+
+def _send_batches(
+    run: store.RunFolder,
+    repo_root: Path,
+    identity: PullRequestIdentity,
+    latest: walk_mod.DeliverySnapshot,
+    batches: list[_Batch],
+    digest: str,
+) -> None:
+    """Save acknowledgements after each GitHub request so partial submissions can resume."""
+    receipts = run.path / "post-batches.json"
+    recorded = store.read_json(receipts) if receipts.exists() else {}
+    completed = recorded.get("sent", []) if not recorded.get("complete") else []
+    units: list[tuple[dict[str, object], threads_mod.ThreadReply | None]] = [
+        (reply.to_payload(), reply) for batch in batches for reply in batch.replies
+    ]
+    units.extend((batch.review, None) for batch in batches if batch.review)
+    for index, (unit, reply) in enumerate(units):
+        key = post_digest(unit, identity)
+        if key in completed:
+            continue
+        try:
+            if reply:
+                walk_mod.post_thread_replies(repo_root, identity, [reply])
+            else:
+                walk_mod.post_review(repo_root, identity, unit)
+        except walk_mod.UnconfirmedPostError as exc:
+            try:
+                current = walk_mod.fetch_delivery_snapshot(repo_root, identity)
+            except walk_mod.PostError:
+                raise exc from None
+            if not walk_mod.received(latest, current, unit):
+                raise
+            latest = current
+        if len(units) > 1 or completed:
+            completed.append(key)
+            store.write_json(
+                receipts, {"digest": digest, "sent": completed, "complete": index == len(units) - 1}
+            )
+
+
 def execute_post(
     run: store.RunFolder,
     *,
@@ -458,7 +552,7 @@ def execute_post(
     overlap_ask: Any = None,
     summary: bool | None = None,
 ) -> dict[str, Any]:
-    """Preview, optionally walk, and post a completed run's findings as ONE batched PR review.
+    """Preview, optionally walk, and post the selected findings.
 
     ``summary`` adds Magoo's review summary to the main review comment. ``None``
     adds it to approvals only.
@@ -541,6 +635,7 @@ def execute_post(
     selected = _select_findings(outcome, effective_finding_ids, include_p2=include_p2)
     saved_cap = int(plan.reporting.get("max_comments") or 10)
     cap = max_comments or saved_cap
+    explicit = effective_finding_ids is not None or edited_bodies is not None
     allows_empty_items = (
         review_event == "APPROVE"
         or (review_event == "REQUEST_CHANGES" and bool(review_body.strip()))
@@ -597,9 +692,8 @@ def execute_post(
         supplied_ids = {k.strip().upper() for k in edited_bodies} | set(normalized_replies)
         if supplied_ids != expected_ids:
             raise PostServiceError("Select the exact open findings to include.")
-        total_selected = len(edited_bodies) + len(normalized_replies)
-        if total_selected > cap or any(not body.strip() for body in edited_bodies.values()):
-            raise PostServiceError(f"Select up to {cap} findings with nonempty comments.")
+        if any(not body.strip() for body in edited_bodies.values()):
+            raise PostServiceError("Comments must be nonempty.")
         if any(
             not (normalized_reply_bodies.get(fid, "")).strip()
             for fid in normalized_replies
@@ -645,19 +739,17 @@ def execute_post(
         )
 
     if markdown_only:
-        preview = walk_mod.walk_items(items, interactive=False, max_comments=cap)
-        payload = walk_mod.build_review_payload(
-            preview.kept,
-            preview.unanchored,
-            _summarized(
-                review_body,
-                review_event,
-                identity.reviewed_head_sha if identity else plan.target.checkout_revision or "",
-            ),
-            commit_id=identity.reviewed_head_sha if identity else "local",
-            event=review_event,
+        preview = walk_mod.walk_items(
+            items, interactive=False, max_comments=len(items) if explicit else cap
         )
-        preview_parts = _review_preview_parts(payload)
+        commit = (
+            identity.reviewed_head_sha if identity else plan.target.checkout_revision or "local"
+        )
+        batches = _batches(
+            preview, [], cap, _summarized(review_body, review_event, commit), review_event, commit
+        )
+        payload: dict[str, object] = {"batches": [part.payload() for part in batches]}
+        preview_parts = _batch_preview(batches)
         return {
             "run": run.id,
             "posted": False,
@@ -666,6 +758,8 @@ def execute_post(
             "action_label": walk_mod.review_event_label(review_event),
             "digest": post_digest(payload, identity),
             "items": preview.kept_count,
+            "skipped": preview.skipped,
+            "batches": len(batches),
             "warnings": warnings,
             "markdown": "\n\n".join(preview_parts) + "\n" if preview_parts else "",
         }
@@ -711,11 +805,6 @@ def execute_post(
                 line=thread.effective_line,
                 body=reply_draft_bodies[finding.id],
             )
-        )
-
-    if len(explicit_replies) > cap:
-        raise PostServiceError(
-            f"Selected {len(explicit_replies)} thread replies exceeds max_comments ({cap})."
         )
 
     had_items = bool(items)
@@ -808,7 +897,7 @@ def execute_post(
         revised_in_walk = True
         return rev
 
-    remaining_cap = max(0, cap - len(explicit_replies))
+    remaining_cap = len(items) if explicit else cap
     interactive = walk_interactive and sys.stdin.isatty()
     walk_res = (
         walk_mod.walk_items(
@@ -868,7 +957,7 @@ def execute_post(
     except walk_mod.PostError as exc:
         raise PostServiceError(str(exc)) from None
 
-    if all_replies and latest.review_threads:
+    if all_replies:
         latest_thread_ids = {thread.thread_id for thread in latest.review_threads}
         for reply in all_replies:
             if reply.thread_id not in latest_thread_ids:
@@ -917,7 +1006,7 @@ def execute_post(
 
     def _assemble(
         active_event: walk_mod.ReviewEvent,
-    ) -> tuple[dict[str, object], bool, str, list[str], str]:
+    ) -> tuple[list[_Batch], bool, str, list[str], str]:
         effective_body = review_body
         if (
             active_event == "REQUEST_CHANGES"
@@ -934,21 +1023,15 @@ def execute_post(
             or effective_body.strip()
             or active_event != "COMMENT"
         )
-        built = walk_mod.build_review_payload(
-            walk_res.kept,
-            walk_res.unanchored,
-            effective_body,
-            commit_id=identity.reviewed_head_sha,
-            event=active_event,
+        batches = _batches(
+            walk_res, all_replies, cap, effective_body, active_event, identity.reviewed_head_sha
         )
-        built_digest = post_digest(built, identity, replies=all_replies)
-        stored_payload: dict[str, object] = dict(built)
-        if all_replies:
-            stored_payload["replies"] = [reply.to_payload() for reply in all_replies]
+        data = [batch.payload() for batch in batches]
+        stored_payload: dict[str, object] = data[0] if len(data) == 1 else {"batches": data}
+        built_digest = post_digest(stored_payload, identity)
         store.write_json(payload_path, stored_payload)
         parts = [
-            *(_review_preview_parts(built) if has_review else []),
-            *_reply_preview_parts(all_replies),
+            *_batch_preview(batches),
             *_overlap_preview_parts(overlaps_by_id, replied_ids=replied_ids),
         ]
         markdown = _build_preview_markdown(
@@ -959,9 +1042,9 @@ def execute_post(
             has_review=has_review,
             reply_count=len(all_replies),
         )
-        return built, has_review, built_digest, parts, markdown
+        return batches, has_review, built_digest, parts, markdown
 
-    payload, has_review, digest, preview_parts, md_preview = _assemble(review_event)
+    batches, has_review, digest, preview_parts, md_preview = _assemble(review_event)
 
     tty_confirm = not auto and confirm_digest is None and sys.stdin.isatty()
     if preview_only or (not auto and confirm_digest is None and not tty_confirm):
@@ -975,6 +1058,8 @@ def execute_post(
             "posted": False,
             "needs_confirmation": True,
             "status": "needs_confirmation",
+            "batches": len(batches),
+            "skipped": walk_res.skipped,
             "event": review_event,
             "action_label": (
                 walk_mod.review_event_label(review_event) if has_review else "Thread replies"
@@ -1071,7 +1156,7 @@ def execute_post(
                         )
                         continue
                     review_event = chosen
-                    payload, has_review, digest, preview_parts, md_preview = _assemble(review_event)
+                    batches, has_review, digest, preview_parts, md_preview = _assemble(review_event)
                 continue
             approved = False
             break
@@ -1103,23 +1188,7 @@ def execute_post(
                     "status": "duplicate",
                     "message": "Review already posted.",
                 }
-            if has_review:
-                walk_mod.post_review(repo_root, identity, payload)
-            if all_replies:
-                try:
-                    walk_mod.post_thread_replies(
-                        repo_root,
-                        identity,
-                        all_replies,
-                        verify_snapshot=not has_review,
-                    )
-                except walk_mod.PostError as exc:
-                    if has_review and not isinstance(exc, walk_mod.UnconfirmedPostError):
-                        raise walk_mod.UnconfirmedPostError(
-                            f"GitHub accepted the review, but a thread reply failed: {exc}. "
-                            "Check the pull request before retrying."
-                        ) from None
-                    raise
+            _send_batches(run, repo_root, identity, latest, batches, digest)
             try:
                 _record_post(
                     run,
@@ -1144,6 +1213,7 @@ def execute_post(
         "run": run.id,
         "posted": True,
         "status": "posted",
+        "batches": len(batches),
         "event": review_event,
         "action_label": (
             walk_mod.review_event_label(review_event) if has_review else "Thread replies"

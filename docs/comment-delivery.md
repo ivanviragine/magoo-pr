@@ -5,7 +5,10 @@ local findings and draft comments for open P0 and P1 findings. P2 findings stay
 visible in the report and require explicit opt-in (`--include-p2`, `--finding`,
 or selecting them in the browser) before they enter a GitHub review batch or
 body-note fallback. Use `--post never` for a review with no delivery step, or
-`--json` to return structured results and suppress delivery. Use `--post walk`
+`--json` to return structured results. JSON mode defaults to no delivery.
+An explicit `--post auto` sends the review and records the result under
+`delivery`. Without a terminal, `--post walk` returns a preview and confirmation
+command. Use `--post walk`
 to review the comments interactively, or explicitly pass `--post auto` for
 unattended delivery.
 
@@ -28,7 +31,10 @@ and the review stages that ran. Use **Preview summary** to read it before you
 post. Any main review comment you write goes above the summary. Clear the box
 and leave the main comment blank to post a bare approval.
 **Post review to GitHub** sends the batch after rechecking the reviewed refs and
-existing comments. After GitHub accepts the review, the comment editor shows
+existing comments. Explicit selections can cover any number of findings.
+The configured maximum sets each batch size. The final batch carries the
+verdict. Magoo saves acknowledgements and checks GitHub after a lost
+response so a retry can skip accepted comments. After GitHub accepts the review, the comment editor shows
 the delivery time and a link to the pull request.
 
 For a single comment, use **Post to GitHub** on that draft in the report or

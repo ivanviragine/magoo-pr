@@ -656,6 +656,75 @@ def test_post_increased_cap_preserves_edits_and_adds_missing_inline_drafts(
     assert folder.comments_draft_md.read_text(encoding="utf-8") == saved
 
 
+def test_explicit_batches_resume_after_rejection_and_reconcile_missing_response(
+    repo_with_branch: Path, magoo_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from magoo.report import post
+    from magoo.report.threads import ReviewThread
+
+    run = _seed_pr_run(repo_with_branch, tmp_path)
+    outcome = load_outcome(run)
+    template = outcome.findings[0]
+    outcome.findings = [template.model_copy(update={"id": f"F{i}"}) for i in range(1, 13)]
+    store.write_json(run.findings_json, outcome.model_dump(mode="json"))
+    thread = ReviewThread("t1", "", "app.py", 6, 6, False, False, "reviewer", "comment", 41)
+    snapshot = walk_mod.DeliverySnapshot("head-sha-1", "base-sha-1", [], review_threads=[thread])
+    monkeypatch.setattr(walk_mod, "fetch_delivery_snapshot", lambda *_: snapshot)
+    submitted: list[dict] = []
+    replies: list = []
+    interrupted = False
+
+    def send(_root: Path, _identity: object, payload: dict) -> None:
+        nonlocal interrupted, snapshot
+        if submitted and not interrupted:
+            interrupted = True
+            raise walk_mod.PostError("disconnected")
+        submitted.append(payload)
+        if len(submitted) == 1:
+            accepted = [{**row, "pull_request_review_id": 12} for row in payload["comments"]]
+            snapshot = walk_mod.DeliverySnapshot(
+                "head-sha-1",
+                "base-sha-1",
+                accepted,
+                review_threads=[thread],
+                reviews=[
+                    {
+                        "id": 12,
+                        "state": "COMMENTED",
+                        "body": payload["body"],
+                        "commit_id": "head-sha-1",
+                    }
+                ],
+            )
+            raise walk_mod.UnconfirmedPostError("lost response")
+
+    monkeypatch.setattr(walk_mod, "post_review", send)
+    monkeypatch.setattr(
+        walk_mod, "post_thread_replies", lambda _r, _i, items: replies.extend(items)
+    )
+    options: dict = dict(
+        repo_root=repo_with_branch,
+        semantic_overlap=False,
+        edited_bodies={f"F{i}": f"edit {i}" for i in range(1, 12)},
+        reply_targets={"F12": "t1"},
+        reply_bodies={"F12": "reply"},
+        event="REQUEST_CHANGES",
+        review_body="Please fix.",
+    )
+    preview = post.execute_post(run, preview_only=True, **options)
+    assert preview["items"] == 12 and preview["batches"] == 2
+    assert "edit 11" in preview["markdown"] and "reply" in preview["markdown"]
+    with pytest.raises(post.PostServiceError, match="disconnected"):
+        post.execute_post(run, confirm_digest=preview["digest"], **options)
+    refreshed = post.execute_post(run, preview_only=True, **options)
+    result = post.execute_post(run, confirm_digest=refreshed["digest"], **options)
+    assert result["posted"] and len(replies) == 1
+    assert [item["event"] for item in submitted] == ["COMMENT", "REQUEST_CHANGES"]
+    assert [c["body"] for item in submitted for c in item["comments"]] == [
+        f"edit {i}" for i in range(1, 12)
+    ]
+
+
 def test_post_cap_keeps_blocking_fallback_ahead_of_lower_priority_findings(
     repo_with_branch: Path, magoo_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -860,7 +929,11 @@ def test_decoupled_post_markdown_and_digest_confirmation(
         ("live_duplicate", 1, "duplicate"),
         ("late_duplicate", 1, "duplicate"),
         ("cancelled", 1, "cancelled"),
-        ("json", 1, None),
+        ("json", 1, "posted"),
+        ("json_walk", 1, "needs_confirmation"),
+        ("json_default", 1, None),
+        ("json_never", 1, None),
+        ("json_failed", 5, "failed"),
     ],
 )
 def test_review_cli_preserves_severity_and_records_delivery_outcomes(
@@ -906,14 +979,14 @@ def test_review_cli_preserves_severity_and_records_delivery_outcomes(
     def fetch_snapshot(*_args: object) -> walk_mod.DeliverySnapshot:
         nonlocal reads
         reads += 1
-        if case == "json":
-            pytest.fail("JSON mode attempted to deliver")
+        if case in {"json_default", "json_never"}:
+            pytest.fail("JSON mode attempted to deliver without a request")
         head = "new-head" if case == "stale" else "head-sha-1"
         matched = case == "live_duplicate" or (case == "late_duplicate" and reads == 2)
         return walk_mod.DeliverySnapshot(head, "base-sha-1", [existing] if matched else [])
 
     def send_review(*args: object) -> None:
-        if case == "api_failed":
+        if case in {"api_failed", "json_failed"}:
             raise walk_mod.PostError("GitHub rejected the review")
         if case == "unconfirmed":
             raise walk_mod.UnconfirmedPostError("Check the pull request before retrying.")
@@ -934,15 +1007,28 @@ def test_review_cli_preserves_severity_and_records_delivery_outcomes(
 
         monkeypatch.setattr(post_mod, "_record_post", fail_audit)
 
-    mode = "walk" if case == "cancelled" else "auto"
+    mode = "walk" if case in {"cancelled", "json_walk"} else "auto"
+    if case == "json_never":
+        mode = "never"
     args = ["pr", "42", "--post", mode, "--tool", "claude", "-r", "quick", "-C", str(root)]
-    if case == "json":
+    if case == "json_default":
+        del args[2:4]
+    if case.startswith("json"):
         args.append("--json")
     cli = CliRunner().invoke(app, args)
 
     assert cli.exit_code == expected_exit, cli.output
     state = folder.read_state()
     assert state["exit_code"] == 1
+    if case.startswith("json"):
+        data = json.loads(cli.stdout)
+        assert data["exit_code"] == 1
+        delivery = data["delivery"]
+        assert delivery["status"] == (delivery_status or "skipped")
+        if case == "json_walk":
+            assert "--confirm" in delivery["confirm_command"] and delivery["markdown"]
+        elif case == "json":
+            assert delivery["items"] == 1 and delivery["posted"]
     if delivery_status is None:
         assert "delivery" not in state
         assert json.loads(cli.stdout)["exit_code"] == 1
@@ -961,7 +1047,7 @@ def test_review_cli_preserves_severity_and_records_delivery_outcomes(
     if case in {"live_duplicate", "late_duplicate"}:
         assert not folder.posts.exists()
         assert reads == (1 if case == "live_duplicate" else 2)
-    assert len(posts) == int(case in {"posted", "audit_failed", "duplicate"})
+    assert len(posts) == int(case in {"posted", "audit_failed", "duplicate", "json"})
 
 
 def test_post_defaults_to_p0_and_p1_across_inline_body_notes_and_unattended_delivery(
@@ -1694,6 +1780,6 @@ def test_cli_discuss_runs_focused_followup_and_applies_revision(
     assert (
         _handle_delivery(
             fake_result, repo_root=repo_with_branch, post_mode="walk", post_mod=post_mod
-        )
+        )[0]
         == 0
     )

@@ -1050,15 +1050,14 @@ function updateCommentCount() {
   const missingComment = event === "COMMENT" && !count;
   $("summary-field").hidden = event !== "APPROVE" || !comments.approval_summary;
   $("include-summary").disabled = preparingPreview || !comments.posting_available;
-  $("comment-count").textContent = `${count} selected · ${cap} maximum`;
+  $("comment-count").textContent = `${count} selected · ${cap} per batch`;
   $("copy-batch").disabled = !count;
   for (const row of draftRows) {
     row.post.disabled = preparingPreview || !comments.posting_available || !row.editor.value.trim();
   }
   $("preview-post").disabled = preparingPreview || !comments.posting_available ||
-    (!count && !allowsEmpty) || missingRequestChanges || count > cap || blank;
+    (!count && !allowsEmpty) || missingRequestChanges || blank;
   const reason = comments.moved ? "Posting is paused until a follow-up review of the new commits."
-    : count > cap ? `Select up to ${cap} comments.`
     : blank ? "Fill in or skip empty comments."
     : missingRequestChanges ? "Add a main review comment or keep a finding as a new draft."
     : missingComment && comments.posting_available
