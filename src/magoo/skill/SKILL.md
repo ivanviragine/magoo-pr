@@ -85,9 +85,9 @@ with `-r` to select a local project draft.
    Once the user approves, run the exact command `check` printed (adding `--json` if you
    want structured output):
    `magoo <target> ... -r <recipe> --plan <plan_id> --json`
-   Magoo runs the full review sequence through the final challenge. `--json`
-   skips comment delivery. If the user wants local PR drafts, include
-   `--post draft` in the preview and run, and omit `--json` from the run.
+   JSON runs skip delivery by default. An explicit `--post` option still applies.
+   Use `--post draft` for local drafts. Include `--post auto` only when
+   the user wants to publish comments to GitHub.
 
 4. **Present the verified results.**
    - Show receipt status (`overall_passed`, `firewall_status`, and warnings such as

@@ -499,21 +499,20 @@ def _batch_preview(batches: list[_Batch]) -> list[str]:
 
 
 def _send_batches(
-    run: store.RunFolder,
+    receipts: Path,
+    progress: dict[str, Any],
     repo_root: Path,
     identity: PullRequestIdentity,
     latest: walk_mod.DeliverySnapshot,
     batches: list[_Batch],
-    digest: str,
 ) -> None:
-    """Save acknowledgements after each GitHub request so partial submissions can resume."""
-    receipts = run.path / "post-batches.json"
-    sent = _pending_items(run)
+    """Acknowledge accepted items even when the final audit cannot be written."""
+    sent = set(progress.get("sent", []))
     units: list[tuple[dict[str, object], threads_mod.ThreadReply | None, list[str]]] = [
         (reply.to_payload(), reply, []) for batch in batches for reply in batch.replies
     ]
     units.extend((batch.review, None, batch.notes) for batch in batches if batch.review)
-    for unit, reply, notes in units:
+    for index, (unit, reply, notes) in enumerate(units):
         try:
             try:
                 if reply:
@@ -540,7 +539,7 @@ def _send_batches(
                     f"{len(sent)} item(s) already sent. {exc}", status=status, sent=len(sent)
                 ) from None
             raise
-        if len(units) > 1 or reply or sent:
+        if len(units) > 1 or reply or sent or progress.get("walk"):
             comments = unit.get("comments") or []
             if reply:
                 sent.add(post_digest(unit, identity))
@@ -548,18 +547,15 @@ def _send_batches(
                 sent.update(post_digest(comment, identity) for comment in comments)
             sent.update(post_digest({"note": note}, identity) for note in notes)
             try:
-                store.write_json(receipts, {"digest": digest, "sent": sorted(sent)})
+                store.write_json(
+                    receipts,
+                    {**progress, "sent": sorted(sent), "complete": index + 1 == len(units)},
+                )
             except OSError as exc:
                 raise PostServiceError(
                     f"{len(sent)} item(s) already sent. Could not save delivery progress: {exc}",
                     sent=len(sent),
                 ) from None
-
-
-def _pending_items(run: store.RunFolder) -> set[str]:
-    path = run.path / "post-batches.json"
-    recorded = store.read_json(path) if path.exists() else {}
-    return set(recorded.get("sent", []))
 
 
 def execute_post(
@@ -619,6 +615,8 @@ def execute_post(
         tid = raw_tid.strip()
         if not fid or not tid:
             raise PostServiceError("Reply mappings must use the form FINDING_ID=THREAD_ID.")
+        if fid in normalized_replies and normalized_replies[fid] != tid:
+            raise PostServiceError(f"Choose one thread for {fid}.")
         normalized_replies[fid] = tid
     normalized_reply_bodies = {
         _finding_id(k): v for k, v in (reply_bodies or {}).items() if k.strip()
@@ -780,6 +778,42 @@ def execute_post(
             )
             for finding, item in zip(selected, items, strict=True)
         ]
+
+    # Key retries by the original selection, before GitHub filters accepted drafts.
+    selection = post_digest(
+        {
+            "drafts": [(item.finding_id, item.body) for item in items],
+            "replies": normalized_replies,
+            "reply_bodies": normalized_reply_bodies,
+            "body": review_body,
+            "event": review_event,
+            "summary": summary,
+            "walk": interactive,
+        },
+        reviewed,
+    )
+    receipts = run.path / "post-batches" / f"{selection}.json"
+    progress = store.read_json(receipts) if receipts.exists() else {}
+    if progress.get("complete"):
+        return {
+            "run": run.id,
+            "posted": False,
+            "items": 0,
+            "status": "duplicate",
+            "event": review_event,
+            "message": "Review already posted.",
+        }
+    sent = set(progress.get("sent", []))
+    if restored := progress.get("walk"):
+        review_event = restored["event"]
+        normalized_replies = restored["replies"]
+        normalized_reply_bodies = restored["bodies"]
+        items = [
+            replace(item, body=normalized_reply_bodies[item.finding_id])
+            for item in items
+            if item.finding_id in normalized_reply_bodies
+        ]
+        selected = [f for f in selected if f.id in normalized_reply_bodies]
 
     # Split explicitly targeted thread replies from new review drafts.
     reply_draft_bodies: dict[str, str] = {}
@@ -1007,7 +1041,17 @@ def execute_post(
             if r.finding_id is None or r.finding_id.upper() in live_after_walk
         ]
     all_replies = [*explicit_replies, *walk_res.replies]
-    if sent := _pending_items(run):
+    walk_choices = {}
+    if interactive:
+        walk_choices = {
+            "replies": {r.finding_id: r.thread_id for r in all_replies},
+            "bodies": {
+                **{r.finding_id: r.body for r in all_replies},
+                **{d.finding_id: d.body for d in walk_res.kept},
+                **dict(zip(walk_res.unanchored_ids, walk_res.unanchored, strict=True)),
+            },
+        }
+    if sent:
         walk_res.kept = [
             item for item in walk_res.kept if post_digest(item.to_payload(), identity) not in sent
         ]
@@ -1186,9 +1230,8 @@ def execute_post(
                 command.append("--include-p2")
             for fid in finding_ids or []:
                 command.extend(("--finding", fid))
-            for reply in all_replies:
-                if reply.finding_id:
-                    command.extend(("--reply", f"{reply.finding_id}={reply.thread_id}"))
+            for fid, thread_id in normalized_replies.items():
+                command.extend(("--reply", f"{fid}={thread_id}"))
             if max_comments is not None:
                 command.extend(("--max-comments", str(max_comments)))
             if review_event != "COMMENT":
@@ -1297,7 +1340,13 @@ def execute_post(
                     "status": "duplicate",
                     "message": "Review already posted.",
                 }
-            _send_batches(run, repo_root, identity, latest, batches, digest)
+            if (store.read_json(receipts) if receipts.exists() else {}) != progress:
+                raise PostServiceError(
+                    "More comments were posted. Preview the remaining items again."
+                )
+            if interactive:
+                progress["walk"] = {**walk_choices, "event": review_event}
+            _send_batches(receipts, progress, repo_root, identity, latest, batches)
             try:
                 _record_post(
                     run,
@@ -1307,7 +1356,7 @@ def execute_post(
                     event=review_event,
                     reply_threads=[r.thread_id for r in all_replies],
                 )
-                (run.path / "post-batches.json").unlink(missing_ok=True)
+                receipts.unlink(missing_ok=True)
             except OSError as exc:
                 audit_error = str(exc)
     except walk_mod.UnconfirmedPostError as exc:

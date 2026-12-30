@@ -752,11 +752,20 @@ def test_explicit_batches_resume_after_rejection_and_reconcile_missing_response(
     assert "edit 11" in preview["markdown"] and "reply" in preview["markdown"]
     with pytest.raises(post.PostServiceError, match=r"10 item.*already sent.*disconnected"):
         post.execute_post(run, confirm_digest=preview["digest"], **options)
+    other = {
+        **options,
+        "reply_bodies": {"F12": "different reply"},
+        "edited_bodies": {},
+        "event": "COMMENT",
+        "review_body": "",
+    }
+    unrelated = post.execute_post(run, preview_only=True, **other)
+    assert post.execute_post(run, confirm_digest=unrelated["digest"], **other)["posted"]
     refreshed = post.execute_post(run, preview_only=True, **options)
     assert refreshed["items"] == 2 and "reply" not in refreshed["markdown"]
     result = post.execute_post(run, confirm_digest=refreshed["digest"], **options)
-    assert result["posted"] and len(replies) == 1
-    assert not (run.path / "post-batches.json").exists()
+    assert result["posted"] and [r.body for r in replies] == ["reply", "different reply"]
+    assert not list((run.path / "post-batches").glob("*.json"))
     assert not walk_mod.received(
         walk_mod.DeliverySnapshot("head-sha-1", "base-sha-1", []),
         snapshot,
@@ -773,7 +782,7 @@ def test_explicit_batches_resume_after_rejection_and_reconcile_missing_response(
     accepted = post.execute_post(run, confirm_digest=preview["digest"], **options)
     assert accepted["posted"] and accepted["audit_error"]
     assert post.execute_post(run, preview_only=True, **options)["items"] == 0
-    assert len(replies) == 2
+    assert len(replies) == 3
     assert [item["event"] for item in submitted] == ["COMMENT", "REQUEST_CHANGES"]
     assert [c["body"] for item in submitted for c in item["comments"]] == [
         f"edit {i}" for i in range(1, 12)

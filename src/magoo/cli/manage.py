@@ -212,7 +212,7 @@ def cmd_report(
         state: dict[str, object] = {}
         with contextlib.suppress(store.StoreError):
             state = store.listed_run_state(folder)
-        if open_browser and not as_json and plan is not None:
+        if (open_browser or as_json) and plan is not None:
             # Keep diagnostics separate from the artifacts written by a running review.
             diagnostic = folder.path / "report-incomplete.html"
             diagnostic.write_text(
@@ -226,8 +226,9 @@ def cmd_report(
                 ),
                 encoding="utf-8",
             )
-            webbrowser.open(diagnostic.as_uri())
-            console.info(f"Opened {diagnostic}")
+            if open_browser and not as_json:
+                webbrowser.open(diagnostic.as_uri())
+                console.info(f"Opened {diagnostic}")
         if plan and receipts and state.get("status") in {"failed", "partial", "stopped"}:
             from magoo.cli.review import _as_json
             from magoo.engine.pipeline import SessionResult
@@ -566,6 +567,8 @@ def cmd_post(
                     raise post_mod.PostServiceError(
                         f"Invalid `--reply` value `{spec}`. Expected FINDING_ID=THREAD_ID."
                     )
+                if fid.strip() in reply_targets and reply_targets[fid.strip()] != tid.strip():
+                    raise post_mod.PostServiceError(f"Choose one thread for {fid.strip()}.")
                 reply_targets[fid.strip()] = tid.strip()
             folder = store.find_run(root, run_ref)
             res = post_mod.execute_post(

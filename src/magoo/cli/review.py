@@ -202,8 +202,6 @@ def _run(
             signal.signal(signal.SIGINT, prev_sigint)
             signal.signal(signal.SIGTERM, prev_sigterm)
 
-        if not as_json:
-            render_result(result)
         mode = config.post if not as_json or requested_post else "never"
         with contextlib.redirect_stdout(sys.stderr) if as_json else contextlib.nullcontext():
             delivery_exit, delivery = _handle_delivery(
@@ -211,6 +209,8 @@ def _run(
             )
         if as_json:
             console.raw(_as_json(result, delivery=delivery))
+        else:
+            render_result(result)
         raise typer.Exit(result.exit_code if delivery_exit is None else delivery_exit)
 
 
@@ -246,9 +246,10 @@ def _handle_delivery(
             from magoo.engine.receipts import RunReceipts
             from magoo.findings.evidence import load_completed_outcome
 
-            revised_exit_code = result.exit_code = rev["exit_code"]
-            result.outcome = load_completed_outcome(run_folder)
+            refreshed = load_completed_outcome(run_folder)
             result.receipts = RunReceipts.model_validate(store.read_json(run_folder.receipts))
+            revised_exit_code = result.exit_code = rev["exit_code"]
+            result.outcome = refreshed
         return rev
 
     try:
