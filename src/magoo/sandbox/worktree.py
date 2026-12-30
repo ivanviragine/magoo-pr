@@ -12,11 +12,15 @@ Ported from wade's ``git/worktree.py``, trimmed to the operations a review needs
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import os
 import shutil
+import tempfile
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import structlog
 
@@ -106,3 +110,40 @@ def remove_worktree(repo_root: Path, worktree_path: Path, force: bool = True) ->
 def prune_worktrees(repo_root: Path) -> None:
     """Drop admin data for worktrees whose directory is gone."""
     run_git("worktree", "prune", cwd=repo_root)
+
+
+def materialize_meta(meta: dict[str, Any], worktree: Path) -> None:
+    patch = meta.get("patch")
+    if patch:
+        with tempfile.TemporaryDirectory(prefix="magoo-patch-") as scratch:
+            patch_file = Path(scratch) / "target.patch"
+            patch_bytes = (
+                patch.encode("utf-8") if isinstance(patch, str) else base64.b64decode(patch["b64"])
+            )
+            patch_file.write_bytes(patch_bytes)
+            try:
+                run_git("apply", "--whitespace=nowarn", str(patch_file), cwd=worktree)
+            except GitError as exc:
+                log.warning("sandbox.patch_retry_3way", error=str(exc))
+                run_git("apply", "--3way", "--whitespace=nowarn", str(patch_file), cwd=worktree)
+
+    for entry in meta.get("untracked") or []:
+        snap = UntrackedSnapshot(
+            relative_path=Path(entry["path"]),
+            data=base64.b64decode(entry["b64"]),
+            mode=int(entry["mode"]),
+        )
+        write_untracked_snapshot(worktree, snap)
+
+
+@contextlib.contextmanager
+def temporary_checkout(root: Path, revision: str, material: dict[str, Any]) -> Iterator[Path]:
+    """Create a private copy of exactly the target used by a review."""
+    with tempfile.TemporaryDirectory(prefix="magoo-checkout-") as parent:
+        checkout = Path(parent).resolve() / "checkout"
+        create_detached_worktree(root, checkout, revision)
+        try:
+            materialize_meta(material, checkout)
+            yield checkout
+        finally:
+            Sandbox(checkout, root).cleanup()

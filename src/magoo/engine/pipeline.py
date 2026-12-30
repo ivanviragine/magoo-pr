@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 import contextlib
 import difflib
 import json
@@ -40,7 +39,6 @@ from magoo.engine.runner import (
     TurnOutcome,
     TurnRunner,
 )
-from magoo.engine.workspaces import review_directory
 from magoo.findings import evidence as ev
 from magoo.findings.models import (
     Disagreement,
@@ -84,8 +82,13 @@ from magoo.report.diff import DiffIndex
 from magoo.report.walk import parse_anchor
 from magoo.review_events import EventType
 from magoo.sandbox import related as related_snapshots
-from magoo.sandbox.worktree import Sandbox, create_detached_worktree, write_untracked_snapshot
-from magoo.targets.base import ReviewTarget, UntrackedSnapshot
+from magoo.sandbox.worktree import (
+    Sandbox,
+    create_detached_worktree,
+    temporary_checkout,
+)
+from magoo.sandbox.worktree import materialize_meta as _materialize_meta
+from magoo.targets.base import ReviewTarget
 from magoo.targets.ci import CISnapshot, verify_ci_evidence
 from magoo.usage import finished_attempts, recorded_usage
 
@@ -256,6 +259,7 @@ def execute_run(
         project=repo_root,
         diff_lines=len(diff_text.splitlines()),
         rejected_dir=run.rejected_outputs,
+        inspection_range=plan.target.inspection_range,
     )
 
     def _progress(msg: str) -> None:
@@ -415,28 +419,22 @@ def execute_run(
             if reused is not None and (not plan.require_baseline_isolation or reused.isolated):
                 runner.notify(SeatUpdate("baseline", baseline_seat.id, "reused"))
                 return reused.parsed, reused
-            with review_directory(run.worktree) as empty_path:
-                diff_bytes = len(diff_text.encode("utf-8"))
-                diff_file_name: str | None = None
-                if diff_bytes > _MAX_INLINE_BASELINE_DIFF_BYTES:
-                    diff_file_name = "target.diff"
-                    (empty_path / diff_file_name).write_text(diff_text, encoding="utf-8")
-                prompt_text = prompts.baseline_prompt(
-                    diff_text=diff_text,
-                    target_label=plan.target.label,
-                    base_ref=plan.target.base,
-                    diff_file_name=diff_file_name,
-                )
-                out = runner.run_turn(
-                    seat=baseline_seat,
-                    phase="baseline",
-                    prompt=prompt_text,
-                    workspace=api.ProjectWorkspace(path=empty_path),
-                    model_cls=BaselineOutput,
-                    readable_dirs=(),
-                    require_baseline_isolation=plan.require_baseline_isolation,
-                )
-                return out.parsed, out
+            prompt_text = prompts.baseline_prompt(
+                diff_text=diff_text,
+                target_label=plan.target.label,
+                base_ref=plan.target.base,
+                diff_file_name=str(diff_path) if diff_dirs else None,
+            )
+            out = runner.run_project_turn(
+                seat=baseline_seat,
+                phase="baseline",
+                prompt=prompt_text,
+                worktree=run.worktree,
+                inputs=inputs,
+                model_cls=BaselineOutput,
+                readable_dirs=diff_dirs,
+            )
+            return out.parsed, out
 
         def _run_reviewer(seat: PlanSeat) -> tuple[str, ReviewerOutput | None, TurnOutcome]:
             def _validate_reviewer(parsed: ReviewerOutput) -> list[str]:
@@ -2384,6 +2382,7 @@ def run_discuss(
         initial_turn_counter=max_turn,
         project=repo_root,
         rejected_dir=run.rejected_outputs,
+        inspection_range=plan.target.inspection_range,
     )
 
     with tempfile.TemporaryDirectory(prefix="magoo-dig-") as tmp_dir:
@@ -2621,6 +2620,7 @@ def apply_finding_revision(
                 initial_turn_counter=max_turn,
                 project=repo_root,
                 rejected_dir=run.rejected_outputs,
+                inspection_range=plan.target.inspection_range,
             )
             final_seat = plan.final_challenge_seat()
             target_summary = (
@@ -2782,32 +2782,6 @@ def _restore_related_snapshots(
     return snapshots, pairs
 
 
-def _materialize_meta(meta: dict[str, Any], worktree: Path) -> None:
-    patch = meta.get("patch")
-    if patch:
-        from magoo.git.repo import GitError, run_git
-
-        with tempfile.TemporaryDirectory(prefix="magoo-patch-") as scratch:
-            patch_file = Path(scratch) / "target.patch"
-            patch_bytes = (
-                patch.encode("utf-8") if isinstance(patch, str) else base64.b64decode(patch["b64"])
-            )
-            patch_file.write_bytes(patch_bytes)
-            try:
-                run_git("apply", "--whitespace=nowarn", str(patch_file), cwd=worktree)
-            except GitError as exc:
-                log.warning("sandbox.patch_retry_3way", error=str(exc))
-                run_git("apply", "--3way", "--whitespace=nowarn", str(patch_file), cwd=worktree)
-
-    for entry in meta.get("untracked") or []:
-        snap = UntrackedSnapshot(
-            relative_path=Path(entry["path"]),
-            data=base64.b64decode(entry["b64"]),
-            mode=int(entry["mode"]),
-        )
-        write_untracked_snapshot(worktree, snap)
-
-
 def _finding_paths(findings: list[Finding]) -> list[str]:
     return [anchor[0] for finding in findings if (anchor := parse_anchor(finding.location))]
 
@@ -2824,16 +2798,10 @@ def _recover_files(run: store.RunFolder, missing: set[str]) -> dict[str, str | N
         plan = Plan.model_validate(store.read_json(run.plan))
         meta = store.read_json(run.target_meta)
         verify_target_material(plan, meta, run.diff.read_text(encoding="utf-8"))
-        with tempfile.TemporaryDirectory(prefix="magoo-prior-") as parent:
-            worktree = Path(parent) / "checkout"
-            create_detached_worktree(
-                run.root, worktree, plan.target.checkout_revision or meta["checkout_ref"]
-            )
-            try:
-                _materialize_meta(meta, worktree)
-                return _capture_files(worktree, missing)
-            finally:
-                Sandbox(worktree, run.root).cleanup()
+        with temporary_checkout(
+            run.root, plan.target.checkout_revision or meta["checkout_ref"], meta
+        ) as worktree:
+            return _capture_files(worktree, missing)
     except (ValueError, RuntimeError, KeyError, OSError) as exc:
         log.info("prior.material_unavailable", reason=str(exc))
         return {}

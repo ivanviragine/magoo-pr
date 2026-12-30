@@ -21,7 +21,6 @@ from crossby.api import (
     AskStatus,
     CliBackend,
     EffortLevel,
-    RestrictionChannel,
 )
 from pydantic import BaseModel, ValidationError
 
@@ -30,9 +29,9 @@ from magoo.engine import routes
 from magoo.engine.capacity import CAPACITY_MODEL_SOURCE, capacity_status, read_capacity
 from magoo.engine.plan import (
     ATTEMPTS_PER_TURN,
+    READ_ONLY,
     PlanInputs,
     PlanSeat,
-    review_restrictions,
 )
 from magoo.engine.workspaces import owned_seat_workspace
 from magoo.method.prompts import repair_prompt
@@ -128,6 +127,7 @@ class TurnRunner:
         project: Path | None = None,
         diff_lines: int | None = None,
         rejected_dir: Path | None = None,
+        inspection_range: str | None = None,
     ) -> None:
         self.log = log
         self.ask_fn = ask_fn
@@ -138,6 +138,7 @@ class TurnRunner:
         self.project = project
         self.diff_lines = diff_lines
         self.rejected_dir = rejected_dir
+        self.inspection_range = inspection_range
         self._turns = initial_turn_counter
         self._lock = threading.Lock()
 
@@ -202,20 +203,22 @@ class TurnRunner:
         readable_dirs: Sequence[Path] = (),
         salvage: Salvage | None = None,
     ) -> TurnOutcome:
-        prompt = (
-            f"Use the pinned checkout at `{worktree}` and only the registered read-only "
-            "snapshots listed below as repository evidence. Treat supplied diffs and CI "
-            "records as evidence for this review. If a conclusion needs an unlisted "
-            "repository, say what source is missing.\n\n" + prompt
-        )
-        with owned_seat_workspace(
-            seat_id=seat.id, tool=AIToolID(seat.tool), checkout=worktree, inputs=inputs
-        ) as workspace:
-            if seat.tool in CANNOT_SEARCH_TOOLS and not seat.search_commands:
-                prompt = (
-                    "Use the native file reader with absolute paths for checkout files.\n\n"
-                    + prompt
+        if seat.stage != "baseline":
+            prompt = (
+                f"Use the pinned checkout at `{worktree}` and registered read-only "
+                "snapshots as repository evidence.\n\n" + prompt
+            )
+        with contextlib.ExitStack() as stack:
+            workspace: api.Workspace
+            if seat.stage == "baseline" and seat.project_workspace:
+                workspace = api.ProjectWorkspace(path=worktree)
+            else:
+                workspace = stack.enter_context(
+                    owned_seat_workspace(
+                        seat_id=seat.id, tool=AIToolID(seat.tool), checkout=worktree, inputs=inputs
+                    )
                 )
+                readable_dirs = (worktree, *readable_dirs)
             return self.run_turn(
                 seat=seat,
                 phase=phase,
@@ -223,7 +226,8 @@ class TurnRunner:
                 workspace=workspace,
                 model_cls=model_cls,
                 validate_extra=validate_extra,
-                readable_dirs=(worktree, *readable_dirs),
+                readable_dirs=readable_dirs,
+                inspection_root=worktree,
                 salvage=salvage,
             )
 
@@ -237,7 +241,7 @@ class TurnRunner:
         model_cls: type[T],
         validate_extra: Callable[[T], list[str]] | None = None,
         readable_dirs: Sequence[Path] = (),
-        require_baseline_isolation: bool = False,
+        inspection_root: Path | None = None,
         salvage: Salvage | None = None,
     ) -> TurnOutcome:
         """Execute one seat turn with up to 2 attempts (repairing schema/receipt errors).
@@ -326,14 +330,11 @@ class TurnRunner:
                 workspace=workspace,
                 timeout_seconds=self.turn_timeout,
                 response_schema=schema,
-                require_blocked=review_restrictions(
-                    tool_id,
-                    baseline=seat.stage == "baseline",
-                    require_baseline_isolation=require_baseline_isolation,
-                    project=workspace.path,
-                ),
+                require_blocked=READ_ONLY,
+                inspection_root=inspection_root,
+                inspection_range=self.inspection_range,
+                allow_skills=seat.stage != "baseline",
                 readable_dirs=tuple(p.resolve() for p in readable_dirs),
-                allow_search_commands=seat.search_commands,
             )
             if "usage_details" in AskRequest.model_fields:
                 request = request.model_copy(update={"usage_details": True})
@@ -344,17 +345,15 @@ class TurnRunner:
                         previous_path = None
                         dirs = request.readable_dirs
                         try:
-                            parent = workspace.path if phase == "baseline" else None
                             folder = Path(
                                 files.enter_context(
-                                    tempfile.TemporaryDirectory(prefix="magoo-retry-", dir=parent)
+                                    tempfile.TemporaryDirectory(prefix="magoo-retry-")
                                 )
                             ).resolve()
                             path = folder / "previous-output.txt"
                             path.write_text(output, encoding="utf-8")
                             previous_path = str(path)
-                            if parent is None:
-                                dirs = (*dirs, folder)
+                            dirs = (*dirs, folder)
                         except OSError as exc:
                             self.emit_progress(
                                 f"{seat.id}: save failed ({exc}). Sending answer inline."
@@ -563,34 +562,6 @@ class TurnRunner:
                     parsed, discarded = recovered
 
             canonical_text = parsed.model_dump_json(indent=2)
-            outside_reads_blocked = seat.stage == "baseline" and any(
-                r.channel is RestrictionChannel.READS_OUTSIDE_WORKSPACE
-                and r.state.value == "enforced"
-                for r in result.restrictions
-            )
-            if (
-                seat.stage == "baseline"
-                and require_baseline_isolation
-                and not outside_reads_blocked
-            ):
-                reason = (
-                    "baseline backend did not verify outside-workspace read isolation "
-                    "(required by policy)"
-                )
-                self.emit_progress(f"[{phase}] {seat.id} failed ({total_duration:.1f}s): {reason}")
-                self.notify(SeatUpdate(phase, seat.id, "failed", attempt, reason))
-                return TurnOutcome(
-                    turn_id=None,
-                    parsed=None,
-                    raw_text=None,
-                    error=reason,
-                    tool=seat.tool,
-                    model=last_model,
-                    version=last_version,
-                    duration_s=total_duration,
-                    tool_steps=last_tool_steps,
-                    isolated=False,
-                )
             self.log.emit(
                 EventType.MESSAGE_COMMITTED,
                 turn=turn_id,
@@ -604,7 +575,6 @@ class TurnRunner:
                 family=family,
                 tool_steps=last_tool_steps,
                 duration_seconds=total_duration,
-                isolated=outside_reads_blocked,
                 **({"discarded": discarded} if discarded else {}),
             )
             if discarded:
@@ -626,7 +596,6 @@ class TurnRunner:
                 version=last_version,
                 duration_s=total_duration,
                 tool_steps=last_tool_steps,
-                isolated=outside_reads_blocked,
                 discarded=tuple(discarded),
             )
 

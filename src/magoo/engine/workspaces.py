@@ -69,7 +69,7 @@ def owned_seat_workspace(
                 tool=tool,
                 instructions=inputs.instructions.get(seat_id),
                 skills=tuple(skill_dirs),
-                mcp_servers=mcp_servers,
+                mcp_servers=api.inspection_servers(tool, checkout, mcp_servers),
             )
         )
         try:
