@@ -54,19 +54,19 @@ def _reviewer(assigned: list[str], covered: list[str]) -> ReviewerReceipt:
     )
 
 
-def test_evidence_opens_with_the_gate_isolation_and_ci_rows(run: store.RunFolder) -> None:
+def test_evidence_opens_with_the_gate_seal_and_ci_rows(run: store.RunFolder) -> None:
     html = browser._review_evidence(run, _receipts(), None, gate="Review gates passed")
 
     facts = html[html.index("<dl class='facts'>") : html.index("</dl>")]
     assert "<dt>Review gate</dt><dd><span class='chip ok'>Review gates passed</span>" in facts
     assert "<span class='chip ok'>confirmed</span>" in facts
-    assert "seal intact · read isolation verified" in facts
+    assert "First-pass answer" in facts and "seal intact" in facts and "isolation" not in facts
     assert "commit 0123456789 · 3 passing · 0 failing · 1 stale" in facts
     # The facts come before the pipeline, so the verdict is the first thing read.
     assert html.index("Review gate") < html.index("Review pipeline")
 
 
-def test_a_failed_gate_names_its_reasons_and_isolation_warning_stands_alone(
+def test_a_failed_gate_names_its_reasons_and_warns_about_legacy_receipts(
     run: store.RunFolder,
 ) -> None:
     receipts = _receipts(

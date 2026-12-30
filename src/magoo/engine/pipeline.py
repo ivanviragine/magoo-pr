@@ -94,7 +94,6 @@ from magoo.usage import finished_attempts, recorded_usage
 
 log = structlog.get_logger(__name__)
 
-_MAX_INLINE_BASELINE_DIFF_BYTES = 180_000
 _MAX_PRIOR_DIFF_LINES = 400
 _MAX_PARALLEL_SEATS = 5
 
@@ -270,12 +269,11 @@ def execute_run(
     receipts = rc.RunReceipts(
         recipe=plan.recipe,
         scoped_lenses=list(plan.scoped_lenses),
-        require_baseline_isolation=plan.require_baseline_isolation,
     )
     if resume and run.receipts.is_file():
         with contextlib.suppress(Exception):
             receipts = rc.RunReceipts.model_validate(store.read_json(run.receipts))
-            receipts.require_baseline_isolation = plan.require_baseline_isolation
+            receipts.require_baseline_isolation = False
 
     if plan.requires_full_phases and plan.combine_challenge_and_classify:
         raise ValueError("The saved plan combines stages that must run separately.")
@@ -416,14 +414,13 @@ def execute_run(
             if baseline_seat is None:
                 return None, None
             reused = _try_reuse(kept_turns, "baseline", "baseline", BaselineOutput)
-            if reused is not None and (not plan.require_baseline_isolation or reused.isolated):
+            if reused is not None:
                 runner.notify(SeatUpdate("baseline", baseline_seat.id, "reused"))
                 return reused.parsed, reused
             prompt_text = prompts.baseline_prompt(
-                diff_text=diff_text,
                 target_label=plan.target.label,
-                base_ref=plan.target.base,
-                diff_file_name=str(diff_path) if diff_dirs else None,
+                patch=str(diff_path),
+                intent=meta.get("intent", "") if plan.target.kind == "pr" else "",
             )
             out = runner.run_project_turn(
                 seat=baseline_seat,
@@ -485,14 +482,11 @@ def execute_run(
             )
             return seat.id, out.parsed, out
 
-        diff_dirs: list[Path] = []
-        diff_path = run.diff
-        if plan.prior is not None or len(diff_text.encode("utf-8")) > prompts.MAX_INLINE_DIFF_BYTES:
-            diff_dir = run.path / "review-material"
-            diff_dir.mkdir(exist_ok=True)
-            diff_path = diff_dir / "target.diff"
-            diff_path.write_text(diff_text, encoding="utf-8")
-            diff_dirs.append(diff_dir)
+        diff_dir = run.path / "review-material"
+        diff_dir.mkdir(exist_ok=True)
+        diff_path = diff_dir / "target.diff"
+        diff_path.write_text(diff_text, encoding="utf-8")
+        diff_dirs = [diff_dir]
 
         parallel_baseline = baseline_seat is not None and baseline_seat.tool == "claude"
         separate_baseline = (

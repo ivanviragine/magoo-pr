@@ -56,9 +56,9 @@ def explain(
         if key == "baseline":
             console.raw(
                 prompts.baseline_prompt(
-                    diff_text="<target diff>",
+                    patch="<target.diff>",
                     target_label="<target>",
-                    base_ref="<base>",
+                    intent="<PR title and description>",
                 )
             )
             raise typer.Exit(0)

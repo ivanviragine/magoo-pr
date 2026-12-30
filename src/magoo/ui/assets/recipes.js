@@ -384,7 +384,6 @@ function readRecipeForm() {
     challenger: {...$("challenger-seat").firstElementChild.read(), rigor: $("challenger-rigor").value},
     synthesizer: $("synth-same").checked ? null : $("synth-seat").firstElementChild.read(),
     final_challenge: $("final-same").checked ? null : $("final-seat").firstElementChild.read(),
-    require_baseline_isolation: $("baseline-isolation").checked,
     turn_timeout: timeoutValue(),
     reporting,
   };
@@ -409,7 +408,6 @@ function writeRecipeForm(doc) {
   placeSeat($("synth-seat"), doc.synthesizer);
   $("final-same").checked = !doc.final_challenge;
   placeSeat($("final-seat"), doc.final_challenge, true);
-  $("baseline-isolation").checked = Boolean(doc.require_baseline_isolation);
   loadedRecipe.legacy = doc.combine_challenge_and_classify;
   const baselineExtras = $("baseline-seat").querySelector("details");
   baselineExtras.hidden = !baselineExtras.open;
@@ -1052,7 +1050,6 @@ function comparisonFacts(form) {
   rows.set("Challenge rigor", form.challenger.rigor);
   seat("Reconcile & classify", form.synthesizer);
   seat("Final challenge", form.final_challenge, true);
-  rows.set("Baseline isolation", form.require_baseline_isolation ? "Required" : "Best effort");
   rows.set("Timeout per turn", form.turn_timeout);
   const policy = form.reporting;
   rows.set("Reporting threshold", policy.min_priority + " and higher · ≥ " + policy.confidence + "%");

@@ -282,9 +282,10 @@ def test_reconcile_overlap_requires_a_linked_method_finding() -> None:
 
 
 def test_prompts_include_untrusted_boundary_and_strict_instructions() -> None:
-    b = baseline_prompt(diff_text="+x = 1", target_label="local", base_ref="main")
-    assert "UNTRUSTED REVIEW DATA" in b
-    assert "blind baseline" in b.lower()
+    b = baseline_prompt(target_label="PR #123", patch="target.diff", intent="Fix stale metrics")
+    assert "Review this PR" in b and "Do not invoke skills." in b
+    assert "PR #123" in b and "target.diff" in b and "Fix stale metrics" in b
+    assert all(name not in b for name in ("Magoo", "REVIEW.md", "lens", "priority"))
 
     r = reviewer_prompt(
         seat_id="security",

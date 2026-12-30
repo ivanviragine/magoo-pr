@@ -45,7 +45,7 @@ from magoo.ui.server import ReviewServer
 
 def _ask(request: AskRequest, **kwargs: Any) -> AskResult:
     prompt = request.prompt
-    if "blind baseline code review" in prompt:
+    if "Do not invoke skills" in prompt:
         payload = _baseline_payload()
     elif "Final Challenge (Phase 9)" in prompt:
         payload = _final_challenge_payload(prompt)
@@ -728,7 +728,7 @@ def test_cross_repository_preview_pins_launch_snapshot_before_start(
     git("commit", "-qm", "Advance launch context after preview", cwd=root)
 
     def ask(request: AskRequest, **kwargs: Any) -> AskResult:
-        if "blind baseline code review" not in request.prompt:
+        if "Do not invoke skills" not in request.prompt:
             (source,) = (
                 path for path in request.readable_dirs if path.name == snapshot.snapshot_id
             )
@@ -995,7 +995,7 @@ def test_browser_resumes_an_incomplete_run_from_its_completed_stages(
                     failure_reason=api.FailureReason.RATE_LIMITED,
                     delivery="prompt",
                 )
-        elif "blind baseline code review" in prompt or "Phases 2-4" in prompt:
+        elif "Do not invoke skills" in prompt or "Phases 2-4" in prompt:
             stages.append("stage 1")
         return _ask(request, **kwargs)
 
@@ -1146,7 +1146,7 @@ def test_browser_follow_up_rechecks_findings_after_the_pr_moves(
         prompt = request.prompt
         if "Final Challenge (Phase 9)" in prompt:
             payload = _final_challenge_payload(prompt)
-        elif "blind baseline code review" in prompt:
+        elif "Do not invoke skills" in prompt:
             payload = {"concerns": [], "no_concerns_reason": "The guard handles zero."}
         elif "Phases 2-4" in prompt:
             payload = _reviewer_payload(list(LENSES), with_finding=False)
@@ -1283,7 +1283,7 @@ def test_review_tabs_run_concurrently_with_separate_cancellation_and_previews(
 
     def gated_review(run: store.RunFolder, **kwargs: Any) -> pipeline.SessionResult:
         def ask(request: AskRequest, **options: Any) -> AskResult:
-            if "blind baseline code review" in request.prompt:
+            if "Do not invoke skills" in request.prompt:
                 entered.put(run)
                 assert release.wait(15)
             return _ask(request, **options)

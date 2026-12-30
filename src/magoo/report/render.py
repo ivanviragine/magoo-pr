@@ -80,7 +80,7 @@ def render_receipt_summary(receipts: RunReceipts) -> None:
     total_seats = len(receipts.reviewers)
     status_label = "Receipts verified" if receipts.overall_passed else "Receipts FAILED"
     badge = (
-        f"{status_label} · firewall={receipts.firewall_status} · "
+        f"{status_label} · first-pass seal={receipts.firewall_status} · "
         f"reviewers={seats_done}/{total_seats} · challenger={receipts.challenger.status}"
     )
     if receipts.final_challenge is not None:

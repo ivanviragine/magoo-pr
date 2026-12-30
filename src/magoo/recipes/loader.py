@@ -628,18 +628,6 @@ def resolve_run_config(
 
     scoped_lenses = list(explicit.get("lens") or [])
     release_context = explicit.get("release_context") or project_cfg.get("release_context")
-    if "require_baseline_isolation" in explicit:
-        require_baseline_isolation = bool(explicit["require_baseline_isolation"])
-    else:
-        for label, cfg_map in (("trusted project config", project_cfg), ("user config", user_cfg)):
-            raw_iso = cfg_map.get("require_baseline_isolation")
-            if raw_iso is not None and not isinstance(raw_iso, bool):
-                raise ConfigError(f"`require_baseline_isolation` in {label} must be a boolean.")
-        require_baseline_isolation = bool(
-            recipe.require_baseline_isolation
-            or project_cfg.get("require_baseline_isolation")
-            or user_cfg.get("require_baseline_isolation")
-        )
     post_mode = explicit.get("post") or project_cfg.get("post") or "draft"
     if post_mode == "auto" and "post" not in explicit:
         raise ConfigError(
@@ -678,7 +666,6 @@ def resolve_run_config(
             context=context,
             extra_repos=extra_repos,
             release_context=release_context,
-            require_baseline_isolation=require_baseline_isolation,
             post=post_mode,
             keep_worktree=bool(explicit.get("keep_worktree", False)),
             audit=audit,

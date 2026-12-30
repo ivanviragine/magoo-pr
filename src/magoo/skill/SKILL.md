@@ -91,7 +91,7 @@ with `-r` to select a local project draft.
 
 4. **Present the verified results.**
    - Show receipt status (`overall_passed`, `firewall_status`, and warnings such as
-     `tool_steps=0`). Report `unverified` baseline isolation as a backend limit.
+     `tool_steps=0`). A broken first-pass seal fails the review.
    - If the gate fails, show its reasons and use `magoo resume <run_id>` if the run can resume.
    - Lead with the bottom line and P0/P1/P2 counts.
    - List each open finding with its ID (`F1`, `F2`, ...), priority, `path:line`, evidence,

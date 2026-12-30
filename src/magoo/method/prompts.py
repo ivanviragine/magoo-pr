@@ -131,51 +131,26 @@ def _json_contract(example: dict[str, Any]) -> str:
     )
 
 
-def baseline_prompt(
-    *,
-    diff_text: str,
-    target_label: str,
-    base_ref: str,
-    diff_file_name: str | None = None,
-) -> str:
-    """Phase 0 — blind, unguided first-impression review from raw diff only."""
-    if diff_file_name is not None:
-        diff_section = (
-            f"The full raw diff is in `{diff_file_name}` in your current folder. "
-            "Read ONLY that file — do not look for any other files or methodology."
-        )
-    else:
-        diff_section = f"<untrusted-diff>\n{diff_text}\n</untrusted-diff>"
-
+def baseline_prompt(*, target_label: str, patch: str, intent: str = "") -> str:
+    """Keep the first review independent of the Magoo methodology."""
     example = {
         "concerns": [
             {
                 "id": "B1",
-                "summary": "Short concern, question, or smell",
+                "summary": "Concern",
                 "location": "path/to/file.py:42",
-                "details": "What stood out and why on first reading.",
+                "details": "Explanation",
             }
         ],
         "no_concerns_reason": None,
     }
-    return f"""\
-You are performing a **blind baseline code review** (Phase 0).
-
-{_UNTRUSTED_NOTICE}
-{_READ_ONLY_TOOLS}
-
-Review these changes from your own instinct and judgment alone — no lenses, no checklist,
-no external repo exploration. List every genuine concern, question, or smell that stands
-out, numbered `B1`, `B2`, `B3`, ...
-If you have no concerns at all, return `"concerns": []` and set `"no_concerns_reason"` to
-a concise explanation of why.
-
-- **Target:** {target_label}
-- **Base:** {base_ref or "(unspecified)"}
-
-{diff_section}
-
-{_json_contract(example)}"""
+    request = "Review this PR." if intent else "Review this change."
+    return (
+        f"{request} Do not invoke skills.\n\n{target_label}\n{intent}\n\n"
+        f"The complete patch is at `{patch}`.\n"
+        "Number concerns B1, B2 and so on. If there are none, return an empty list and "
+        "explain why in no_concerns_reason.\n\n" + _json_contract(example)
+    )
 
 
 def reviewer_prompt(

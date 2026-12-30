@@ -38,13 +38,17 @@ repository snapshots. [Configuration and recipes](configuration.md)
 
 ## Workspace and provider access
 
-Each repository-reading seat starts in a separate Magoo-owned directory and
-reads the pinned checkout through Crossby. Magoo provisions the seat's
-explicit recipe instructions, skills, and MCP servers there. Checkout hooks
-and project startup configuration stay outside the launch directory. Use
-personal CLI configuration for provider settings that would otherwise come
-from the checkout. Tool-native hook blocking still applies where Crossby
-verifies it. User-level hooks follow the tool's own restrictions.
+The first reviewer opens the pinned project and can read native instructions,
+the patch and the surrounding code. It gets a plain review request without
+Magoo lenses, skills, `REVIEW.md` or peer answers. If starting in the checkout
+would activate project hooks or PR settings, Magoo copies the native
+instructions into a separate launch folder with read access to the same tree.
+Antigravity uses this layout to connect its read-only inspection server.
+
+Other seats start in separate Magoo-owned folders. Each gets its configured
+instructions, skills and MCP servers and read access to the pinned checkout.
+Tool-native hook blocking applies where Crossby verifies it. User-level hooks
+follow the tool's own restrictions.
 
 CLI and browser preview check this layout before approving a run. Plans
 saved before owned workspaces can still be opened and inspected. Starting
@@ -59,10 +63,7 @@ warnings identify entries such as submodules and links with absolute or
 parent-directory targets. `readable_dirs` grants access to those snapshots.
 Repository-reading stages use the pinned checkout and registered snapshots as
 their evidence sources. Cite a related file as `snapshot:<id>/<path>`, using
-the snapshot ID from the plan. Crossby currently supports blocking outside
-reads for isolated baselines on verified backends. Repository-reading turns
-use read grants, which Crossby currently treats as incompatible with that
-isolation mode. Magoo checks citation scope independently of backend access.
+the snapshot ID from the plan. Magoo checks citation scope independently of backend access.
 
 When the PR belongs to a different repository from the launch checkout, the
 workspace and CLI previews include the launch checkout's committed `HEAD`
@@ -96,24 +97,17 @@ End the session explicitly or stop the server to close it.
 
 | Phase | Check |
 | --- | --- |
-| 0 | A separate, diff-only baseline completes and its output is sealed with SHA-256. |
+| 0 | The first reviewer examines the pinned project. Magoo seals its answer with SHA-256. |
 | 1 | The review context is prepared and hashed. |
 | 2–4 | Every planned reviewer completes a separate turn and accounts for all assigned lenses. |
 | 5–6 | The draft challenge checks citations against approved snapshots. Unverifiable citations and named missing sources stay in scope for Phase 9. A valid citation with a speculative trigger belongs in the audit history or in release checks. |
 | 7–8 | The reconciler accounts for both witnesses and classifies the proposed findings. The baseline seal is checked. |
 | 9 | A fresh turn checks the proposed report, including baseline promotions. Every open candidate gets a confirmed, refuted, or unconfirmed verdict. Blocking P0/P1 decisions that depend on code outside the diff require structured `code_evidence` verified against the pinned snapshot. Incomplete review or an unresolved P0/P1 blocks publication. |
 
-The baseline firewall is `confirmed` when the seal matches and the backend
-verifies outside-workspace read isolation. With backends where Magoo cannot
-verify that isolation, the baseline runs before the reviewers and reports
-`unverified` (while still checking the SHA-256 seal). A broken seal always fails
-the gate.
-
-Enable `--require-baseline-isolation` (or `require_baseline_isolation: true` in
-a recipe, `.magoo.yml`, or `~/.magoo/config.yml`) when reviews must refuse any
-baseline backend that cannot enforce `reads_outside_workspace`. `magoo check`
-displays the effective restriction and refuses unverified baselines; execution
-and `magoo resume` recheck enforcement and fail the gate if verification drops.
+The first review runs alongside the lens reviewers. Magoo saves the answer
+outside the checkout and shares it at reconciliation. A changed answer seal
+fails the gate. The compatibility field `firewall_status` describes that seal
+for new runs. Earlier records retain their original values.
 
 Receipts verify completion, schema, and evidence accounting. A completed review
 can still miss a regression or misjudge its evidence. Warnings such as zero

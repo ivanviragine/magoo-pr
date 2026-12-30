@@ -67,7 +67,6 @@ def test_review_option_contract(
             "providers",
             ["openai", "anthropic"],
         ),
-        (("--no-require-baseline-isolation",), "require_baseline_isolation", False),
         (("--rigor", "strict"), "rigor", "strict"),
         (("--lens", "security"), "lens", ["security"]),
         (("-w", "correctness"), "weight", ["correctness"]),

@@ -73,7 +73,7 @@ def render_markdown(data: dict[str, Any]) -> str:
     lines.extend(
         [
             f"- **Receipts:** {'PASSED' if data['receipts']['overall_passed'] else 'FAILED'} "
-            f"(firewall: {data['receipts']['firewall_status']})",
+            f"(first-pass seal: {data['receipts']['firewall_status']})",
             f"- **HTML report:** `{data['html']}`",
             "",
         ]

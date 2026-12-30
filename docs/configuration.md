@@ -59,7 +59,9 @@ Every new review plan runs Phases 0–9, including model turns with empty
 candidate lists. Phase 9 runs in a fresh session and inherits the draft
 challenger's configuration unless you customize it. Older recipe files with
 `baseline: null` inherit the challenger's tool, model, and effort for the
-diff-only baseline. Saved runs retain their original plan on resume.
+first review. It runs alongside the lens reviewers with read access to the
+pinned project and native instructions. Magoo ignores older baseline extras
+and `require_baseline_isolation`. Saved runs retain their original plans.
 
 If you copied an earlier `deep` or `paranoid` starter with `model: gpt-6.2`,
 update the baseline and correctness reviewer to `gpt-6.2-sol` or
@@ -127,7 +129,7 @@ material, provider preflight, and the reproducible review command.
 | Reviewers and seat resources | `--seat` (alias `--reviewer`), `--seat-options` |
 | Scope and context | `--lens`, `-w` / `--weight`, `-i` / `--instruction`, `--context`, `--no-auto-context`, `--repo`, `--release-context` |
 | Reporting and PR delivery | `--min-priority`, `--confidence`, `--max-findings`, `--verbosity`, `--post`, `--max-comments`, `--json` |
-| Execution and follow-up | `--require-baseline-isolation`, `--timeout` (seconds, up to 21600), `--keep-worktree`, `--prior`, `--plan` (review only) |
+| Execution and follow-up | `--timeout` (seconds, up to 21600), `--keep-worktree`, `--prior`, `--plan` (review only) |
 
 - Repeat `--seat LENSES:TOOL[:MODEL[:EFFORT]]` to replace the recipe's reviewer
   seats. `--seat security:claude::high` uses the configured Claude model or the profile default with high

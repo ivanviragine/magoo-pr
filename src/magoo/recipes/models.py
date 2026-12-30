@@ -351,6 +351,4 @@ class ResolvedRunConfig(BaseModel):
             rows.append(("scoped lenses", ", ".join(self.scoped_lenses)))
         if self.weight:
             rows.append(("weighted", ", ".join(self.weight)))
-        if self.require_baseline_isolation:
-            rows.append(("baseline isolation", "required"))
         return rows

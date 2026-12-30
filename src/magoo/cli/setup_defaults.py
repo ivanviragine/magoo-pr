@@ -18,7 +18,7 @@ from pydantic import BaseModel, ConfigDict, TypeAdapter
 
 from magoo import store
 from magoo.engine import catalog, routes
-from magoo.engine.plan import review_restrictions
+from magoo.engine.plan import READ_ONLY
 from magoo.recipes import loader, model_defaults, starter_defaults
 from magoo.recipes.models import Recipe, Seat
 from magoo.recipes.starter_defaults import BackendChoice, StarterDefaults
@@ -101,7 +101,8 @@ class _Setup:
                     ),
                     prompt="preflight",
                     workspace=api.ProjectWorkspace(path=self.scratch),
-                    require_blocked=review_restrictions(choice.tool, baseline=baseline),
+                    require_blocked=READ_ONLY,
+                    allow_skills=not baseline,
                     timeout_seconds=30,
                 )
             )

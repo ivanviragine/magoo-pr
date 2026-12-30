@@ -207,7 +207,7 @@ def test_a_project_lens_runs_from_plan_to_report(
         prompt = request.prompt
         if "Final Challenge (Phase 9)" in prompt:
             return _ok_result(request, _final_challenge_payload(prompt))
-        if "blind baseline code review" in prompt:
+        if "Do not invoke skills" in prompt:
             return _ok_result(request, _baseline_payload())
         if "Phases 2-4" in prompt:
             prompts.append(prompt)
@@ -270,7 +270,7 @@ def test_a_finding_records_every_lens_that_raised_it(
         prompt = request.prompt
         if "Final Challenge (Phase 9)" in prompt:
             return _ok_result(request, _final_challenge_payload(prompt))
-        if "blind baseline code review" in prompt:
+        if "Do not invoke skills" in prompt:
             return _ok_result(request, _baseline_payload())
         if "Phases 2-4" in prompt:
             return _ok_result(request, two_drafts())

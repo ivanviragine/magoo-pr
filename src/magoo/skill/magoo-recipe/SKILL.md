@@ -129,7 +129,7 @@ recipe** to pick one tool, model, and effort for its seats, or edit them individ
      explicit YAML path, or explicit `--seat-options` flag.
    - `search_commands: true`: allow read-only search where the backend can still block shell writes.
 
-   The diff-only baseline takes tool, model, and effort. Reserve the IDs
+   The first reviewer reads the pinned checkout and takes tool, model, and effort. Reserve the IDs
    `baseline`, `challenger`, `synthesizer`, and `final-challenge` for the corresponding stages.
 
    ### Important trust & validation rules

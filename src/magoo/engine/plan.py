@@ -376,16 +376,10 @@ def _resolve_prior(root: Path, reference: str | None) -> int | None:
     return folder.id
 
 
-def review_restrictions(
-    tool: AIToolID, *, baseline: bool = False, project: Path | None = None
-) -> frozenset[RestrictionChannel]:
-    return READ_ONLY
-
-
 def _project_baseline(tool: AIToolID, checkout: Path, pull_request: bool) -> bool:
     from crossby.ai_tools.hook_inspection import project_hook_sources
 
-    if not project_hook_sources(tool, checkout).clear:
+    if tool == AIToolID.ANTIGRAVITY_CLI or not project_hook_sources(tool, checkout).clear:
         return False
     settings = (".mcp.json", ".claude", ".codex", ".cursor", ".gemini", ".agents", ".opencode")
     return not (pull_request and any((checkout / name).exists() for name in settings))
@@ -677,9 +671,13 @@ def build_plan(
         else None
     )
 
-    seat_specs: list[tuple[str, str, Seat, list[str]]] = [
-        ("baseline", "baseline", recipe.baseline, [])
-    ]
+    baseline = recipe.baseline
+    if baseline.instructions or baseline.skills or baseline.mcp or baseline.search_commands:
+        from magoo.ui.console import console
+
+        console.warn("Ignoring legacy first-pass instructions, skills, servers and search options.")
+        baseline = Seat(tool=baseline.tool, model=baseline.model, effort=baseline.effort)
+    seat_specs: list[tuple[str, str, Seat, list[str]]] = [("baseline", "baseline", baseline, [])]
     for rev in recipe.reviewers:
         seat_specs.append((rev.id, "reviewer", rev, list(rev.resolved_lenses())))
     seat_specs.append(("challenger", "challenger", recipe.challenger, []))
@@ -701,13 +699,6 @@ def build_plan(
         repo_root, target.checkout_ref, capture_target_material(target)
     ) as checkout:
         for seat_id, stage, seat, lenses in seat_specs:
-            if stage == "baseline" and (
-                seat.instructions or seat.skills or seat.mcp or seat.search_commands
-            ):
-                refusals.append(
-                    f"{seat_id}: the diff-only baseline cannot use instructions, skills, MCP, "
-                    "or search commands."
-                )
             if seat.instructions:
                 inputs.instructions[seat_id] = _resolve_seat_instructions(
                     repo_root, seat.instructions, tree
@@ -823,7 +814,6 @@ def build_plan(
             for lens in library_lenses
         ],
         companies=companies,
-        require_baseline_isolation=config.require_baseline_isolation,
         turn_timeout=turn_timeout,
         auto_turn_timeout=config.auto_turn_timeout,
         max_sessions=len(seats) * ATTEMPTS_PER_TURN,
@@ -909,12 +899,10 @@ def render_plan(plan: Plan) -> str:
     companies = ", ".join(plan.company_labels) or "unknown"
     lines.append(f"Companies on route: {companies}")
     if plan.repo_workspace == "owned":
+        lines.append("Review workspace: read-only access to the pinned checkout.")
         lines.append(
-            "Review workspace: Magoo-owned launch folders with read access to the pinned checkout."
+            "First pass reads the pinned checkout. Configured seats use separate launch folders."
         )
-        lines.append("Checkout hooks and project settings are outside the launch folder.")
-    if plan.require_baseline_isolation:
-        lines.append("Baseline read isolation: required (reads outside workspace must be enforced)")
     timeout_mode = " automatic" if plan.auto_turn_timeout else ""
     lines.append(
         f"Max sessions: {plan.max_sessions} (turn timeout {plan.turn_timeout:g}s{timeout_mode})"
@@ -939,11 +927,6 @@ def render_plan(plan: Plan) -> str:
         if seat.model_source:
             details.append(f"model source: {seat.model_source}")
         details.extend(f"{name}: {state}" for name, state in seat.restrictions.items())
-        if (
-            seat.stage == "baseline"
-            and RestrictionChannel.READS_OUTSIDE_WORKSPACE.value not in seat.restrictions
-        ):
-            details.append("reads_outside_workspace: unverified")
         if seat.skills:
             details.append(f"skills: {', '.join(seat.skills)}")
         if seat.mcp:
