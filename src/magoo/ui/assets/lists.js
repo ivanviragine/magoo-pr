@@ -116,6 +116,37 @@ function statusTag(text, tone) {
   return badge;
 }
 
+const prLifecycle = {
+  OPEN: ["Waiting", "", "The pull request is still open on GitHub."],
+  MERGED: ["Merged", "good", "The pull request was merged on GitHub."],
+  CLOSED: ["Closed", "", "The pull request was closed without merging."],
+};
+
+function commitStatus(live, reviewedHead) {
+  if (!reviewedHead || !live?.head) return "";
+  return live.head.toLowerCase() === reviewedHead.toLowerCase() ? "Same commit ID" : "Moved";
+}
+
+function pullRequestBadges(live, reviewedHead, unavailableReason = "GitHub did not return a status for this pull request.") {
+  const badges = part("div", "list-meta pr-badges");
+  if (live === undefined) return badges;
+  const [label, tone, explanation] = prLifecycle[live?.state] ||
+    ["PR status unavailable", "", unavailableReason];
+  const lifecycle = statusTag(label, tone);
+  lifecycle.title = explanation;
+  badges.append(lifecycle);
+  const freshness = commitStatus(live, reviewedHead);
+  if (freshness) {
+    const moved = freshness === "Moved";
+    const commit = listTag(freshness, moved ? "warn" : "good");
+    commit.title = moved
+      ? `Reviewed ${reviewedHead.slice(0, 10)} · GitHub now ${live.head.slice(0, 10)}`
+      : `GitHub head matches the run's reviewed commit ${reviewedHead.slice(0, 10)}.`;
+    badges.append(commit);
+  }
+  return badges;
+}
+
 function listHeader(kind, ...columns) {
   const header = part("div", "list-head " + kind, ...columns.map(label => part("span", "", label)));
   header.setAttribute("aria-hidden", "true");
@@ -123,9 +154,19 @@ function listHeader(kind, ...columns) {
 }
 
 const inboxState = {login: "", rows: []};
+const recentPullRequests = new Map();
+let livePullRequests = {};
+const runPR = run => run.pull_request ? livePullRequests[run.pull_request.url.toLowerCase()] : null;
 const decisions = {APPROVED:"Approved", CHANGES_REQUESTED:"Changes requested", REVIEW_REQUIRED:"Review required"};
 const prState = row => row.draft ? "Draft" : decisions[row.decision] || "Open";
 const timeValue = value => Date.parse(value) || 0;
+
+function requestPR(row) {
+  const run = recentPullRequests.get(row.url.toLowerCase());
+  const live = run ? runPR(run) : undefined;
+  const state = live === undefined ? {state: "OPEN", head: row.head} : live;
+  return [state, run?.pull_request.reviewed_head];
+}
 
 function requestRow(row, grouped) {
   const link = part("a", "list-title", row.title);
@@ -164,6 +205,7 @@ function requestRow(row, grouped) {
     prior.rel = "noopener noreferrer";
     summary.append(part("div", "list-meta", listTag("Possible follow-up", "warn"), prior));
   }
+  summary.append(pullRequestBadges(...requestPR(row)));
   const tone = row.draft ? "" : ({APPROVED:"good", CHANGES_REQUESTED:"warn", REVIEW_REQUIRED:"accent"}[row.decision] || "good");
   return part("li", "request-cols list-row",
     summary, statusTag(prState(row), tone),
@@ -219,7 +261,8 @@ const requestBrowser = createBrowser({
       ["newest","Newest first"], ["oldest","Oldest first"], ["title","Alphabetical"]]],
   ],
   search: (r,term) => [r.title, r.repository, "#" + r.number, "@" + r.author, prState(r),
-    ...r.teams.map(team => "@" + team), ...r.labels, ...r.tags].some(v => v.toLowerCase().includes(term)),
+    ...pullRequestSearch(...requestPR(r)), ...r.teams.map(team => "@" + team), ...r.labels, ...r.tags]
+    .some(v => v.toLowerCase().includes(term)),
   render:requestResults,
 });
 
@@ -253,7 +296,10 @@ async function loadReviewRequests() {
     refresh.textContent = "Refresh";
   }
 }
-$("refresh-review-requests").onclick = loadReviewRequests;
+$("refresh-review-requests").onclick = () => {
+  loadReviewRequests();
+  refreshRunPullRequests(true);
+};
 
 function editTags(row) {
   const dialog = $("request-tag-dialog"), input = $("tag-input");
@@ -350,7 +396,12 @@ function runRow(run) {
   } else counts.append(part("span", "browse-unknown", "—"));
   const status = statusTag(runStatus(run), tone);
   if (run.gate_heading) status.title = run.gate_heading;
-  row.prepend(part("div", "run-cols list-row", part("div", "list-summary", heading, meta),
+  const summary = part("div", "list-summary", heading, meta);
+  if (run.pull_request || targetKind(run) === "pr") {
+    const reason = run.pull_request ? undefined : "This run has no saved GitHub pull request reference.";
+    summary.append(pullRequestBadges(runPR(run), run.pull_request?.reviewed_head, reason));
+  }
+  row.prepend(part("div", "run-cols list-row", summary,
     status, counts, run.started ? listDate("Started", run.started, run.ended) : listDate("Finished", run.ended), buttons));
   return row;
 }
@@ -374,7 +425,8 @@ const runBrowser = createBrowser({
     ["Sort by", [["new","Newest first"],["old","Oldest first"],["blocking","Most blockers"],["target","Target name"]]],
   ],
   search:(r,term) => String(r.id) === term || ["Run " + r.id, r.target, r.recipe, r.status, runStatus(r),
-    r.phase, findingState(r), deliveryText(r.delivery), ...Object.keys(r.counts?.open || {})]
+    r.phase, findingState(r), deliveryText(r.delivery), ...Object.keys(r.counts?.open || {}),
+    ...pullRequestSearch(runPR(r), r.pull_request?.reviewed_head)]
     .some(text => text?.toLowerCase().includes(term)),
   render(rows, selections) {
     const order = selections.at(-1);
@@ -385,3 +437,103 @@ const runBrowser = createBrowser({
       ...rows.map(runRow));
   },
 });
+
+function pullRequestSearch(live, reviewedHead) {
+  return [prLifecycle[live?.state]?.[0] || "", commitStatus(live, reviewedHead)];
+}
+
+let recentPRKey;
+function renderRecentPullRequests() {
+  const runs = [...recentPullRequests.values()].slice(0, 5);
+  const key = JSON.stringify(runs.map(run => [run.id, run.target, run.pull_request, runPR(run)]));
+  if (key === recentPRKey) return;
+  recentPRKey = key;
+  $("recent-pr-list").replaceChildren(...runs.map(run => {
+    const label = run.target?.replace(/^pr: /, "PR ") || "Pull request";
+    const link = part("a", "list-title", label);
+    link.href = run.pull_request.url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    const summary = part("div", "list-summary", link,
+      pullRequestBadges(runPR(run), run.pull_request.reviewed_head));
+    return part("li", "list-row recent-pr-row", summary, part("div", "list-actions",
+      makeButton("View run " + run.id, () => readReport(run.id))));
+  }));
+  $("recent-prs").hidden = $("review-requests").hidden || !runs.length;
+}
+
+let reviewedPullRequestsKey;
+function updateRunLists(runs) {
+  recentPullRequests.clear();
+  for (const run of runs) {
+    if (!run.pull_request) continue;
+    const url = run.pull_request.url.toLowerCase();
+    if (!recentPullRequests.has(url)) recentPullRequests.set(url, run);
+  }
+  const key = JSON.stringify([...recentPullRequests].map(([url, run]) => [url, run.pull_request.reviewed_head]));
+  if (key !== reviewedPullRequestsKey) {
+    reviewedPullRequestsKey = key;
+    if (inboxState.login && inboxState.rows.length) drawRequests();
+  }
+  $("refresh-run-prs").hidden = !recentPullRequests.size;
+  if (!recentPullRequests.size) showPRRefreshWarning(false);
+  runBrowser.update(runs);
+  renderRecentPullRequests();
+}
+
+let nextPRCheck = 0;
+let checkedPRs;
+let refreshQueued = false;
+
+function showPRRefreshWarning(unavailable) {
+  for (const id of ["recent-prs-warning", "run-prs-warning"]) {
+    const warning = $(id);
+    warning.hidden = !unavailable;
+    if (unavailable && !warning.textContent) {
+      warning.textContent = "Some PR statuses could not refresh. Showing previous statuses where available.";
+    }
+  }
+}
+
+async function refreshRunPullRequests(force = false) {
+  const button = $("refresh-run-prs");
+  if (!recentPullRequests.size) return;
+  if (button.disabled) {
+    refreshQueued ||= force;
+    return;
+  }
+  const urls = [...recentPullRequests.keys()].sort();
+  const key = urls.join("\n");
+  if (!force && key === checkedPRs && Date.now() < nextPRCheck) return;
+  button.disabled = true;
+  try {
+    const data = await api("run-pull-requests" + (force ? "?refresh=1" : "")).catch(() => null);
+    if (urls.length !== recentPullRequests.size || urls.some(url => !recentPullRequests.has(url))) {
+      refreshQueued = true;
+      return;
+    }
+    const unavailable = new Set(data?.unavailable_hosts);
+    const next = Object.fromEntries(urls.map(url => {
+      const failed = !data || unavailable.has(new URL(url).hostname);
+      return [url, (failed ? livePullRequests[url] : data.pull_requests[url]) || null];
+    }));
+    if (JSON.stringify(livePullRequests) !== JSON.stringify(next)) {
+      livePullRequests = next;
+      runBrowser.update(latestRuns);
+      renderRecentPullRequests();
+      if (inboxState.login && inboxState.rows.length) drawRequests();
+    }
+    checkedPRs = key;
+    const failed = !data || unavailable.size > 0;
+    showPRRefreshWarning(failed && recentPullRequests.size > 0);
+    nextPRCheck = Date.now() + (failed ? 15000 : 60000);
+  } finally {
+    button.disabled = false;
+    if (refreshQueued) {
+      refreshQueued = false;
+      refreshRunPullRequests(true);
+    }
+  }
+}
+
+$("refresh-run-prs").onclick = () => refreshRunPullRequests(true);

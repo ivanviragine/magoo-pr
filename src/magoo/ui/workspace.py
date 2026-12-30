@@ -11,6 +11,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Event, Lock, Thread
+from time import monotonic
 from typing import Any
 
 from crossby import api
@@ -30,6 +31,7 @@ from magoo.report.markdown import render_markdown
 from magoo.targets import branch, local, pr, stash
 from magoo.targets.base import PullRequestIdentity, ReviewTarget
 from magoo.ui.execution import Execution, estimate, plan_seats
+from magoo.ui.pull_requests import PullRequestStatuses, live_pull_requests
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,6 +53,14 @@ class PostPreview:
     summary: bool = False
 
 
+@dataclass(frozen=True, slots=True)
+class _PullRequestStatusSnapshot:
+    urls: frozenset[str]
+    started_at: float
+    expires_at: float
+    statuses: PullRequestStatuses
+
+
 @dataclass(slots=True)
 class ReviewTab:
     id: int
@@ -70,6 +80,7 @@ class ReviewTab:
 _BUSY = frozenset({"checking", "starting", "running", "stopping"})
 _RESUMABLE = frozenset({"failed", "partial", "stopped", "interrupted"})
 _TERMINAL = frozenset({"done", "failed", "partial", "stopped"})
+_RECENT_RUN_LIMIT = 30
 _ACTION_LABELS = {
     "COMMENT": "Comment",
     "APPROVE": "Approved",
@@ -200,6 +211,8 @@ class Workspace:
         self.delivery_lock = Lock()
         self.recipe_lock = Lock()
         self.lens_lock = Lock()
+        self._pr_status_lock = Lock()
+        self._pr_status_snapshot: _PullRequestStatusSnapshot | None = None
         self.closed = False
         self.answers: dict[str, Event] = {}
         self.tabs = {1: ReviewTab(1)}
@@ -418,7 +431,7 @@ class Workspace:
 
     def runs(self) -> list[dict[str, Any]]:
         latest = []
-        for run_id in reversed(store.run_ids(self.root)[-30:]):
+        for run_id in reversed(store.run_ids(self.root)[-_RECENT_RUN_LIMIT:]):
             with contextlib.suppress(store.StoreError, ValueError):
                 run = self._run(run_id)
                 state = store.listed_run_state(run)
@@ -433,10 +446,35 @@ class Workspace:
                         "resume_command": state.get("resume_command"),
                         "resumable": self._resume_plan(run, state) is not None,
                         **self._run_facts(run, state=state),
-                        "follow_up": self._follow_up_identity(run) is not None,
                     }
                 )
         return latest
+
+    def run_pull_requests(self, *, refresh: bool = False) -> PullRequestStatuses:
+        requested_at = monotonic()
+        identities = []
+        for run_id in store.run_ids(self.root)[-_RECENT_RUN_LIMIT:]:
+            with contextlib.suppress(store.StoreError, ValueError):
+                if identity := self._run_pr_identity(self._run(run_id)):
+                    identities.append(identity)
+        urls = frozenset(url.lower() for identity in identities if (url := pr_url(identity)))
+        # Coalesce lookups across browser tabs without holding the local review lock.
+        with self._pr_status_lock:
+            started_at = monotonic()
+            cached = self._pr_status_snapshot
+            if (
+                cached
+                and cached.urls == urls
+                and started_at < cached.expires_at
+                and (not refresh or cached.started_at >= requested_at)
+            ):
+                return cached.statuses
+            statuses = live_pull_requests(identities)
+            ttl = 15 if statuses["unavailable_hosts"] else 60
+            self._pr_status_snapshot = _PullRequestStatusSnapshot(
+                urls, started_at, monotonic() + ttl, statuses
+            )
+            return statuses
 
     def _run_facts(
         self, run: store.RunFolder, *, state: dict[str, Any] | None = None
@@ -453,6 +491,7 @@ class Workspace:
             stamp(run.receipts),
             stamp(run.posts),
             stamp(run.plan),
+            stamp(run.target_meta),
         )
         cached = self._facts_cache.get(run.id)
         if cached is not None and cached[0] == key:
@@ -463,10 +502,16 @@ class Workspace:
             with contextlib.suppress(store.StoreError, ValueError):
                 receipts = RunReceipts.model_validate(store.read_json(run.receipts))
                 gate_heading = review_gate_heading(state, receipts)
+        identity = self._run_pr_identity(run, state)
+        url = pr_url(identity)
         facts = {
             "delivery": _delivery_view(run),
             "counts": _counts_view(run),
             "gate_heading": gate_heading,
+            "follow_up": state.get("status") == "done" and identity is not None,
+            "pull_request": {"url": url, "reviewed_head": identity.reviewed_head_sha}
+            if identity is not None and url
+            else None,
         }
         self._facts_cache[run.id] = (key, facts)
         return facts
@@ -482,7 +527,6 @@ class Workspace:
             return
         payload.update(self._run_facts(run))
         if status in _TERMINAL:
-            payload["follow_up"] = self._follow_up_identity(run) is not None
             payload["resumable"] = self._resume_plan(run) is not None
 
     @staticmethod
@@ -723,14 +767,24 @@ class Workspace:
             self._update(tab, status="failed", message=str(exc))
 
     @staticmethod
-    def _follow_up_identity(run: store.RunFolder) -> PullRequestIdentity | None:
-        """Return the PR a completed run reviewed, or None when it cannot anchor a follow-up."""
-        if store.listed_run_state(run).get("status") != "done":
+    def _run_pr_identity(
+        run: store.RunFolder, state: dict[str, Any] | None = None
+    ) -> PullRequestIdentity | None:
+        state = run.read_state() if state is None else state
+        kind = str(state.get("target", "")).partition(":")[0]
+        if kind in {"branch", "local", "staged", "stash"}:
             return None
         try:
             return post.pr_identity_from_run(run)
         except (store.StoreError, KeyError, TypeError, ValueError):
             return None
+
+    def _follow_up_identity(self, run: store.RunFolder) -> PullRequestIdentity | None:
+        """Return the PR a completed run reviewed, or None when it cannot anchor a follow-up."""
+        state = store.listed_run_state(run)
+        if state.get("status") != "done":
+            return None
+        return self._run_pr_identity(run, state)
 
     def can_follow_up(self, run_id: int) -> bool:
         try:

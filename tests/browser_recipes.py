@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 from crossby.api import AskRequest, AskResult
-from playwright.sync_api import Page, expect, sync_playwright
+from playwright.sync_api import Page, Route, expect, sync_playwright
 from tests import test_browser_workspace
 from tests.test_pipeline_and_receipts import _ok_result, _reviewer_payload
 
@@ -31,6 +31,9 @@ def page(server: ReviewServer) -> Iterator[Page]:
         web.route(
             "**/api/review-requests",
             lambda route: route.fulfill(json={"login": "reviewer", "requests": [], "warnings": []}),
+        )
+        web.route(
+            "**/api/run-pull-requests*", lambda route: route.fulfill(json={"pull_requests": {}})
         )
         web.goto(server.url)
         web.get_by_role("button", name="Recipes", exact=True).click()
@@ -654,3 +657,106 @@ def test_request_filters_and_personal_tags(page: Page, monkeypatch: pytest.Monke
     tools.locator("input").fill("acme/web")
     expect(rows).to_have_count(1)
     assert page.locator("#review-requests").evaluate("e => e.scrollWidth <= e.clientWidth")
+
+
+def test_pull_request_statuses_in_home_and_runs(
+    page: Page, services: tuple[dict[str, str], list[dict[str, object]]]
+) -> None:
+    current, _ = services
+    url = "https://github.com/acme/demo/pull/123"
+    live = {"state": "OPEN", "head": current["head"]}
+    initially_open = live.copy()
+    unavailable = False
+    delay = False
+    delayed: list[Route] = []
+    requests = [
+        {
+            "url": url,
+            "repository": "Acme/Demo",
+            "number": 123,
+            "title": "Review requested",
+            "direct": True,
+            "teams": [],
+            "head": current["head"],
+        }
+    ]
+
+    def pull_requests(route: Route) -> None:
+        if delay:
+            delayed.append(route)
+        elif unavailable:
+            route.fulfill(json={"pull_requests": {}, "unavailable_hosts": ["github.com"]})
+        else:
+            route.fulfill(json={"pull_requests": {url: live}, "unavailable_hosts": []})
+
+    page.route("**/api/run-pull-requests*", pull_requests)
+    page.route(
+        "**/api/review-requests",
+        lambda route: route.fulfill(
+            json={
+                "login": "reviewer",
+                "requests": requests,
+                "warnings": [],
+            }
+        ),
+    )
+
+    home = page.get_by_role("button", name="Home", exact=True)
+    runs = page.get_by_role("button", name="Runs", exact=True)
+    home.click()
+    page.locator("#refresh-review-requests").click()
+    pending = page.locator("#review-requests-list .pr-badges")
+    expect(pending).to_have_text("Waiting")
+    page.locator("#launch [name=target]").fill("123")
+    page.locator("#review-recipe").select_option("quick")
+    page.locator("#preview").click()
+    expect(page.locator("#start")).to_be_enabled(timeout=12000)
+    page.locator("#start").click()
+    expect(page.locator("#report-host")).to_be_visible(timeout=12000)
+
+    home.click()
+    expect(home).to_have_attribute("aria-current", "page")
+    expect(page.locator("#report")).to_be_hidden()
+    expect(page.locator("#execution")).to_be_hidden()
+    recent = page.locator("#recent-pr-list .pr-badges")
+    expect(recent.get_by_text("Waiting", exact=True)).to_be_visible()
+    expect(recent.get_by_text("Same commit ID", exact=True)).to_be_visible()
+    expect(pending.get_by_text("Same commit ID", exact=True)).to_be_visible()
+
+    runs.click()
+    row = page.locator("#run-list .run-row")
+    expect(row.get_by_text("Complete", exact=True)).to_be_visible()
+    expect(row.get_by_text("Same commit ID", exact=True)).to_be_visible()
+    refresh = page.get_by_role("button", name="Refresh PR statuses")
+    unavailable = True
+    refresh.click()
+    expect(page.locator("#run-prs-warning")).to_contain_text("Showing previous statuses")
+    expect(row.get_by_text("Same commit ID", exact=True)).to_be_visible()
+    unavailable = False
+
+    delay = True
+    refresh.click()
+    expect(refresh).to_be_disabled()
+    home.click()
+    live["head"] = "a" * 40
+    page.locator("#refresh-review-requests").click()
+    delay = False
+    assert len(delayed) == 1
+    delayed.pop().fulfill(json={"pull_requests": {url: initially_open}})
+    expect(pending.get_by_text("Moved", exact=True)).to_be_visible()
+    expect(page.locator("#recent-prs-warning")).to_be_hidden()
+
+    live["state"] = "MERGED"
+    requests.clear()
+    runs.click()
+    refresh.click()
+    expect(row.get_by_text("Merged", exact=True)).to_be_visible()
+    home.click()
+    page.locator("#refresh-review-requests").click()
+    expect(pending).to_have_count(0)
+    expect(recent.get_by_text("Merged", exact=True)).to_be_visible()
+    page.get_by_role("button", name="View run 1", exact=True).click()
+    expect(page.locator("#report-host")).to_be_visible()
+    home.click()
+    expect(recent).to_be_visible()
+    expect(page.locator(".review-tab")).to_have_count(1)

@@ -32,6 +32,7 @@ let preparingPreview = false;
 let noticeTimeout;
 let pinnedRun = null;
 let heldSurface = null;
+let homeRequested = false;
 let latestRuns = [];
 let reportSeq = 0;
 let mountedRun = 0;
@@ -109,13 +110,16 @@ function showSurface(name) {
   const form = name === "form" || preview;
   const running = name === "running";
   const reading = name === "report" || name === "comments";
-  $("review").hidden = !form && !running;
+  const home = name === "home" || name === "form";
+  $("review").hidden = !form && !running && !home;
   $("launch").hidden = !form;
-  $("review-requests").hidden = name !== "form";
+  $("review-requests").hidden = !home;
+  $("recent-prs").hidden = !home || !$("recent-pr-list").childElementCount;
   $("start").hidden = !preview || state.job.status !== "ready";
   $("report").hidden = name !== "report";
   $("comments").hidden = name !== "comments";
   shownSurface = name;
+  setCurrentPage(home ? "home" : "review");
   renderPlanOutcome(state, name);
   renderExecution(state, name);
   renderBrief(preview ? state.job : null);
@@ -123,6 +127,7 @@ function showSurface(name) {
   $("report-popout").hidden = !reading;
   $("rail-findings").hidden = name !== "comments";
   if (!reading) {
+    $("rail-moved").hidden = true;
     $("report-post").hidden = true;
     $("report-resume").hidden = true;
     $("report-follow-up").hidden = true;
@@ -131,7 +136,8 @@ function showSurface(name) {
 
 function page(name) {
   navigation++;
-  const reviewMode = ["review", "report", "comments"].includes(name);
+  homeRequested = name === "home";
+  const reviewMode = ["home", "review", "report", "comments"].includes(name);
   $("review-workspace").hidden = !reviewMode;
   $("runs").hidden = name !== "runs";
   $("recipes").hidden = name !== "recipes";
@@ -148,12 +154,17 @@ function page(name) {
   } else if (name === "report") {
     heldSurface = null;
     showSurface("report");
-  } else if (name === "review") {
+  } else if (name === "review" || name === "home") {
     heldSurface = null;
     pinnedRun = null;
     renderActive();
   }
-  const current = reviewMode ? "review" : name;
+  if (!reviewMode) setCurrentPage(name);
+  if (name === "home") $("rail-title").scrollIntoView({block: "nearest"});
+  if (name === "home" || name === "runs") refreshRunPullRequests();
+}
+
+function setCurrentPage(current) {
   for (const button of nav) {
     if (button.dataset.page === current) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
@@ -502,7 +513,11 @@ function renderToolbar(surface) {
   const facts = reading && runId ? factsFor(runId) : {};
   const target = targetLabel((reading && facts.target) || job.options?.target || "",
     reading ? facts.options?.kind : job.options?.kind);
-  if (!target && job.status === "idle") {
+  if (surface === "home") {
+    $("rail-title").textContent = "Home";
+    $("rail-status").textContent = "";
+    $("rail-recipe").textContent = "";
+  } else if (!target && job.status === "idle") {
     $("rail-title").textContent = "Review a change";
     $("rail-status").textContent = "Choose a target and a recipe.";
     $("rail-recipe").textContent = "";
@@ -609,7 +624,11 @@ function renderActive() {
   $("stop").disabled = Boolean(request);
   let shown = surface;
   if (!$("review-workspace").hidden) {
-    if (pinnedRun) {
+    if (homeRequested && surface !== "form") {
+      shown = "home";
+      $("stop").hidden = true;
+      showSurface(shown);
+    } else if (pinnedRun) {
       shown = heldSurface === "comments" && commentRun === pinnedRun ? "comments" : "report";
       showSurface(shown);
       loadFindings(pinnedRun).catch(error => notify(error.message));
@@ -801,6 +820,7 @@ async function tabAction(action, body = {}) {
 launch.addEventListener("submit", event => {
   event.preventDefault();
   if ($("preview").disabled) return;
+  homeRequested = false;
   const options = Object.fromEntries(new FormData(launch));
   options.prior = options.prior ? Number(options.prior) : null;
   tabAction("preview", options);
@@ -817,22 +837,16 @@ $("stop").onclick = () => tabAction("stop");
 
 async function readReport(id) {
   pinnedRun = id;
-  heldSurface = null;
-  $("review-workspace").hidden = false;
-  $("runs").hidden = true;
-  $("recipes").hidden = true;
-  for (const button of nav) {
-    if (button.dataset.page === "review") button.setAttribute("aria-current", "page");
-    else button.removeAttribute("aria-current");
-  }
-  showSurface("report");
+  page("report");
+  const request = navigation;
   $("report-post").classList.add("primary");
   $("report-follow-up").classList.remove("primary");
   $("rail-moved").hidden = true;
   await loadFindings(id);
+  if (request !== navigation) return;
   renderToolbar("report");
   const status = await prStatus(id);
-  if (pinnedRun !== id || reportRun !== id || !status?.moved) return;
+  if (request !== navigation || reportRun !== id || !status?.moved) return;
   $("rail-moved").hidden = false;
   $("rail-moved").textContent = movedText(status);
   $("report-follow-up").classList.add("primary");
@@ -956,7 +970,7 @@ function showRuns(runs) {
   if (key === runKey) return;
   runKey = key;
   if (window.askMagoo) askMagoo.refresh();
-  runBrowser.update(runs);
+  updateRunLists(runs);
 }
 
 let polling = false;
@@ -968,6 +982,9 @@ async function poll() {
     const {tabs, runs} = await api("status");
     if (requestGeneration === generation) syncTabs(tabs);
     showRuns(runs);
+    if (!$("runs").hidden || (!$("review-workspace").hidden && !$("review-requests").hidden)) {
+      refreshRunPullRequests();
+    }
   } catch (error) {
     notify(error.message);
   } finally {

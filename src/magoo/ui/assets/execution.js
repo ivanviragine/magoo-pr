@@ -55,7 +55,7 @@ function renderExecution(state, surface) {
   const job = state?.job;
   const run = job?.execution;
   const preview = surface === "preview";
-  box.hidden = !run || (run.seconds === null && !preview) || surface === "comments"
+  box.hidden = !run || (run.seconds === null && !preview) || surface === "comments" || surface === "home"
     || (pinnedRun != null && pinnedRun !== job.run);
   if (box.hidden) return;
   const live = surface === "running";
