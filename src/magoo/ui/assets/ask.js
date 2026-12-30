@@ -8,7 +8,7 @@ window.askMagoo = (() => {
   const terminal = $("ask-terminal"), select = $("ask-select");
   let initialized = false, running = false, launchPage, version = 0;
   let selected, lastPage = "", draftPage = "", removed = new Set();
-  let updates = Promise.resolve(), exitTimer;
+  let updates = Promise.resolve(), exitTimer, launching = false;
   const drafts = new Map();
 
   const grip = $("ask-resize"), expand = $("ask-expand");
@@ -163,11 +163,19 @@ window.askMagoo = (() => {
     try {
       const data = await api("ask-context", launchPage);
       if (index === version) display(data);
-    } catch (err) { error.textContent = err.message; }
+    } catch (err) {
+      if (index !== version) return;
+      error.textContent = err.message;
+      if (launchPage.folder && err.message.includes("checkout is no longer available")) {
+        delete launchPage.folder;
+        await preview();
+      }
+    }
   }
 
   async function open(context = {}) {
     if (!config) return;
+    if (launching) { if (!panel.open) panel.show(); return; }
     if (!initialized) {
       const tools = config.tools.filter(t => ["claude", "codex"].includes(t.id));
       tool.replaceChildren(...tools.map(t => new Option(t.name, t.id)));
@@ -178,7 +186,7 @@ window.askMagoo = (() => {
     if (running) {
       launchPage = current(context);
     } else if (draftPage !== scope) {
-      if (draftPage && question.value) drafts.set(draftPage, {page: launchPage, text: question.value});
+      if (draftPage) drafts.set(draftPage, {page: launchPage, text: question.value});
       const draft = drafts.get(scope);
       drafts.delete(scope);
       removed = new Set(draft?.page.omit);
@@ -190,18 +198,26 @@ window.askMagoo = (() => {
     if (!panel.open) panel.show();
     await preview();
     if (running) {
-      lastPage = "";
-      await refresh();
+      if (context.run || context.pr) {
+        lastPage = JSON.stringify(current());
+        await updatePage(launchPage);
+      } else {
+        lastPage = "";
+        await refresh();
+      }
       terminal.focus();
     } else question.focus();
   }
 
   async function send(event) {
     event.preventDefault();
-    if (running || $("ask-send").disabled) return;
+    if (running || launching || $("ask-send").disabled) return;
+    launching = true;
+    question.readOnly = true;
     $("ask-send").disabled = true;
     error.textContent = "";
     try {
+      await updates.catch(() => {});
       const data = await api("ask", {page: {...launchPage, folder: folder.value}, tool: tool.value,
         model: model.value.trim(), effort: effort.value, question: question.value.trim()});
       display(data);
@@ -212,6 +228,10 @@ window.askMagoo = (() => {
     } catch (err) {
       error.textContent = err.message;
       $("ask-send").disabled = false;
+      if (err.message.includes("checkout is no longer available")) await preview();
+    } finally {
+      launching = false;
+      question.readOnly = false;
     }
   }
 
@@ -260,8 +280,9 @@ window.askMagoo = (() => {
   folder.onchange = () => { launchPage.folder = folder.value; preview(); };
   select.onchange = () => { if (select.value) launchPage.runs.push(select.value); preview(); };
   command($("ask-stop"), async () => {
-    await api("ask-stop", {});
     running = false;
+    await updates.catch(() => {});
+    await api("ask-stop", {});
     draftPage = "";
     await open();
   });

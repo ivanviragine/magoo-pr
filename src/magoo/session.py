@@ -45,9 +45,12 @@ def checkouts(root: Path) -> dict[Path, str]:
         rows = entry.split("\0")
         folder = Path(rows[0].removeprefix("worktree "))
         if folder.resolve().is_relative_to((store.home() / "projects").resolve()):
-            with suppress(store.StoreError):
-                if not store.read_json(folder.parent / "plan.json").get("keep_worktree"):
-                    continue  # This review will remove its temporary checkout.
+            # Magoo can replace an unfinished review's checkout on resume.
+            try:
+                if store.read_json(folder.parent / "state.json").get("status") != "done":
+                    continue
+            except store.StoreError:
+                continue
         if rows[0] and folder.is_dir() and "bare" not in rows:
             folders[folder.resolve()] = next(
                 (
