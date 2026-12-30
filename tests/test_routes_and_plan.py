@@ -249,6 +249,7 @@ def test_cursor_composer_plan_uses_cursor_and_model_default_effort(
 @pytest.mark.parametrize(
     ("tool", "model", "expected_effort"),
     [
+        ("cursor", "private/unknown", None),
         ("cursor", "auto", None),
         ("cursor", "gemini-3.1-pro", None),
         ("cursor", "gpt-5.3-codex", "medium"),
@@ -775,6 +776,7 @@ def test_cli_check_run_command_preserves_all_flags_and_matches_plan_id(
     assert final["companies"] == ["openai"]
     assert data["provider_overrides"] == {}
     assert res.stderr.count("Legacy providers setting ignored") == 1
+    assert "--providers" not in data["run_command"]
     run_cmd = data["run_command"]
     tokens = shlex.split(run_cmd)
     assert tokens[0] == "magoo"

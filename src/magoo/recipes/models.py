@@ -290,6 +290,7 @@ class ResolvedRunConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     recipe: Recipe
+    provider_notice: str = Field(default="", exclude=True)
     library: tuple[CustomLens, ...] = ()
     recipe_name: str = DEFAULT_RECIPE
     recipe_source: str = "built-in starter"

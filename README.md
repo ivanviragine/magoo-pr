@@ -102,8 +102,8 @@ magoo check branch feature -r quick \
 ```
 
 Magoo prefers candidates with an estimated fit, then those with known
-headroom. If no reading confirms a fit, Magoo tries the first configured
-candidate that passes preflight. Use the printed `--plan` command to run it.
+headroom. A candidate without a quota reading ranks above one with
+insufficient quota. Use the printed `--plan` command to run it.
 A missing quota reading at launch produces a warning.
 
 Check the destinations in the preview. Unknown routes do not stop a review.

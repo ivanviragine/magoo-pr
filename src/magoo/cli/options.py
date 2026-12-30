@@ -386,6 +386,8 @@ def replay_review_options(overrides: dict[str, Any]) -> list[str]:
     switches: list[str] = []
     repeated: list[str] = []
     for name in _REVIEW_OPTIONS:
+        if name == "providers":
+            continue
         value = overrides.get(name)
         flag = "--repo" if name == "extra_repos" else f"--{name.replace('_', '-')}"
         if isinstance(value, bool):

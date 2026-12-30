@@ -231,8 +231,8 @@ def test_lightweight_uses_explicit_model_without_managed_defaults(
         "tools",
         lambda: [{"id": "opencode", "installed": True, "models": [], "efforts": []}],
     )
-    turn = Turn(tool="opencode", model=model, mode="pr", target="123", question="Review")
-    answer(repo_with_branch, turn, Event())
+    turn = Turn(tool="opencode", model=f"  {model} ", mode="pr", target="123", question="Review")
+    assert answer(repo_with_branch, turn, Event()).route == "unknown route"
     (request,) = calls
     assert request.backend.model == model
     assert request.backend.tool == api.AIToolID.OPENCODE

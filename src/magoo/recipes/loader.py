@@ -564,6 +564,7 @@ def resolve_run_config(
             raise ConfigError(_format_validation_error(exc)) from exc
         recipe = recipe.model_copy(update={"reporting": new_reporting})
 
+    provider_notice = ""
     if (
         recipe.providers is not None
         or (saved_backend_defaults and saved_backend_defaults.providers is not None)
@@ -571,7 +572,8 @@ def resolve_run_config(
     ):
         from magoo.ui.console import console
 
-        console.warn("Legacy providers setting ignored. Magoo shows current routes.")
+        provider_notice = "Legacy providers setting ignored. Magoo shows current routes."
+        console.warn(provider_notice)
 
     # Timeout override.
     if "timeout" in explicit:
@@ -664,6 +666,7 @@ def resolve_run_config(
     try:
         return ResolvedRunConfig(
             recipe=recipe,
+            provider_notice=provider_notice,
             library=library,
             recipe_name=loaded.name,
             recipe_source=recipe_source,

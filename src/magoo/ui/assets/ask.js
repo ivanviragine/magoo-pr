@@ -80,8 +80,10 @@ window.askMagoo = (() => {
   }
 
   function efforts() {
-    const levels = effortsFor(tool.value, model.value);
+    const selected = effort.value;
+    const levels = effortsFor(tool.value, model.value.trim());
     effort.replaceChildren(new Option("Default", ""), ...levels.map(v => new Option(v, v)));
+    if (levels.includes(selected)) effort.value = selected;
     effort.disabled = !levels.length;
   }
 
@@ -95,6 +97,7 @@ window.askMagoo = (() => {
     }
     const choices = selected?.models || [];
     model.value = "";
+    effort.value = "";
     $("ask-models").replaceChildren(...choices.map(m => new Option(m.id, m.id)));
     model.disabled = !selected?.takes_model;
     efforts();
@@ -242,7 +245,7 @@ window.askMagoo = (() => {
       // Only the server's sanitized review Markdown renderer supplies HTML.
       body.innerHTML = reply.html;
       for (const source of reply.sources) body.append(part("p", "ask-source", "GitHub · " + source));
-      message((toolById(turn.tool)?.name || turn.tool) + " · " + reply.model, body, "", turn.tool);
+      message((toolById(turn.tool)?.name || turn.tool) + " · " + reply.model + " · " + reply.route, body, "", turn.tool);
     } catch (err) {
       item.remove();
       question.value = text;

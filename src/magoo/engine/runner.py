@@ -26,7 +26,7 @@ from pydantic import BaseModel, ValidationError
 
 from magoo import store
 from magoo.engine import routes
-from magoo.engine.capacity import CAPACITY_MODEL_SOURCE, eligible_capacity, read_capacity
+from magoo.engine.capacity import CAPACITY_MODEL_SOURCE, capacity_status, read_capacity
 from magoo.engine.plan import (
     ATTEMPTS_PER_TURN,
     PlanInputs,
@@ -81,6 +81,7 @@ class TurnOutcome:
     version: str
     duration_s: float
     tool_steps: int | None
+    family: str | None = None
     reused: bool = False
     isolated: bool = False
     discarded: tuple[str, ...] = ()
@@ -259,24 +260,14 @@ class TurnRunner:
         for attempt in range(1, ATTEMPTS_PER_TURN + 1):
             if self.cancel.is_set():
                 raise StoppedError
-            self.notify(
-                SeatUpdate(
-                    phase,
-                    seat.id,
-                    "running" if attempt == 1 else "retrying",
-                    attempt,
-                    "" if attempt == 1 else last_error,
-                )
-            )
+            notices: list[str] = []
             actual = routes.detect(tool_id, seat.model, project=workspace.path)
             if set(actual.companies) != set(seat.companies):
                 previous = ", ".join(seat.companies) or "unknown"
                 current = ", ".join(actual.companies) or "unknown"
-                self.emit_progress(
-                    f"{seat.id}: provider route changed from {previous} to {current}."
-                )
+                notices.append(f"{seat.id}: provider route changed from {previous} to {current}.")
             elif not actual.companies:
-                self.emit_progress(f"{seat.id}: provider route unknown for {seat.tool}.")
+                notices.append(f"{seat.id}: provider route unknown for {seat.tool}.")
             turn_id = self._next_turn_id()
             if attempt == 1:
                 self.emit_progress(
@@ -298,11 +289,22 @@ class TurnRunner:
                     diff_lines=self.diff_lines,
                 )
                 before = read_capacity(target)
-                if not eligible_capacity(before):
-                    self.emit_progress(
+                if capacity_status(before) != "usable":
+                    notices.append(
                         f"{seat.id}: quota uncertain or insufficient. "
                         f"Trying {seat.tool}/{seat.model}."
                     )
+            for notice in notices:
+                self.emit_progress(notice)
+            self.notify(
+                SeatUpdate(
+                    phase,
+                    seat.id,
+                    "running" if attempt == 1 else "retrying",
+                    attempt,
+                    " ".join(([last_error] if attempt > 1 else []) + notices),
+                )
+            )
             provider_attempt_id = f"magoo:{uuid4().hex}"
             started = self.log.emit(
                 EventType.TURN_STARTED,
@@ -440,6 +442,8 @@ class TurnRunner:
                     and result.failure_reason is api.FailureReason.ACTION_DENIED
                 ):
                     paths = ", ".join(str(path) for path in request.readable_dirs)
+                    if phase == "baseline" and (workspace.path / "target.diff").is_file():
+                        paths = str(workspace.path)
                     sent = (
                         prompt + "\n\nAn action was denied. Use only the native file reader. "
                         "Do not run commands. "
@@ -586,6 +590,7 @@ class TurnRunner:
                 turn_id=turn_id,
                 parsed=parsed,
                 raw_text=canonical_text,
+                family=actual.family,
                 error=None,
                 tool=seat.tool,
                 model=last_model,

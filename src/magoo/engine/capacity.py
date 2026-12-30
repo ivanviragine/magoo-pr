@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from crossby import api
 from crossby.api import CapacityPreview
 
@@ -18,28 +20,33 @@ def read_capacity(target: api.CapacityTarget, *, estimate: bool = True) -> Capac
         )
         if readings:
             return readings[0]
-    except Exception:
-        pass
+    except Exception as exc:
+        return CapacityPreview(
+            target=target, status="unknown", reason=f"No quota reading ({type(exc).__name__})."
+        )
     return CapacityPreview(target=target, status="unknown", reason="No quota reading.")
 
 
-def eligible_capacity(preview: CapacityPreview) -> bool:
-    """Require fresh known headroom in every window and rule out known overruns."""
+def capacity_status(preview: CapacityPreview) -> Literal["usable", "unknown", "insufficient"]:
+    """Prefer verified headroom and try an unmeasured account before a known overrun."""
     if preview.status != "available" or not preview.windows:
-        return False
+        return "unknown"
+    status: Literal["usable", "unknown"] = "usable"
     for window in preview.windows:
         if window.fit == "exceeds":
-            return False
+            return "insufficient"
         if window.reading.unlimited:
             continue
-        available = (
+        remaining = (
             window.remaining_percent
             if window.remaining_percent is not None
             else window.remaining_requests
         )
-        if available is None or available <= 0:
-            return False
-    return True
+        if remaining is None:
+            status = "unknown"
+        elif remaining <= 0:
+            return "insufficient"
+    return status
 
 
 def capacity_rank(preview: CapacityPreview) -> tuple[bool, float]:

@@ -752,6 +752,8 @@ class Workspace:
                 prior=None if prior is None else str(prior),
             )
             brief = _plan_brief(plan)
+            if config.provider_notice:
+                brief["access"].append(config.provider_notice)
             if not plan.refusals:
                 brief["estimate"] = estimate(self.root, plan)
             with self.lock:

@@ -60,6 +60,7 @@ class Reply(BaseModel):
     model: str
     scope: str
     label: str
+    route: str
 
 
 def _backend(turn: Turn) -> api.CliBackend:
@@ -229,6 +230,7 @@ def answer(
     question = turn.question.strip()
     if not question:
         raise ValueError("Enter a question.")
+    turn = turn.model_copy(update={"model": turn.model.strip()})
     backend = _backend(turn)
     companies = routes.detect(backend.tool, backend.model, project=None).companies
     if not companies:
@@ -313,5 +315,6 @@ def answer(
         answer=result.text.strip(),
         model=result.provenance.observed_model or turn.model or "default",
         label=label,
+        route=", ".join(routes.display(c) for c in companies) or "unknown route",
         scope=scope,
     )

@@ -5,15 +5,15 @@ description: >
   Design, write, customize, or debug Magoo code-review YAML recipes. Use when the user
   wants to configure built-in recipe defaults, create a custom Magoo recipe, or
   assign tools, models, and effort to the review seats. Use it also to
-  restrict provider companies, attach per-seat instructions/skills/MCP servers, or
+  check provider routes, attach per-seat instructions/skills/MCP servers, or
   troubleshoot recipe validation and preflight refusals.
 ---
 
 # Magoo Recipe Builder Skill
 
 Help the user author clean, valid YAML recipes for `magoo` — matching their installed
-CROSSBY CLIs, desired depth/speed trade-off, multi-model diversity, and provider
-privacy boundaries.
+CROSSBY CLIs, desired depth/speed trade-off, multi-model diversity, and preferred
+providers.
 
 ## Configure the built-in recipes
 

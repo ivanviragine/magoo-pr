@@ -117,6 +117,8 @@ def test_missing_capacity_uses_working_reviewer(
 ) -> None:
     def read(targets: tuple[api.CapacityTarget, ...]) -> list[api.CapacityPreview]:
         (target,) = targets
+        if target.model == "gpt-6.2-sol":
+            return [_preview(target, 0)]
         if target.model == "private/model":
             raise OSError("offline")
         return [_preview(target, 50)] if known else []
@@ -145,6 +147,8 @@ def test_missing_capacity_uses_working_reviewer(
         [
             *args,
             "--capacity-candidate",
+            "codex:gpt-6.2-sol",
+            "--capacity-candidate",
             "opencode:private/model",
             "--capacity-candidate",
             "claude:opus",
@@ -153,8 +157,8 @@ def test_missing_capacity_uses_working_reviewer(
     assert result.exit_code == 0, result.output
     plan = json.loads(result.stdout)
     assert not plan["capacity_options"][0]["eligible"]
-    assert plan["capacity_options"][1]["reason"] == "No quota reading."
-    assert plan["capacity_options"][1].get("fallback", False) is not known
+    assert plan["capacity_options"][2]["reason"] == "No quota reading (OSError)."
+    assert plan["capacity_options"][2].get("fallback", False) is not known
     reviewer = next(seat for seat in plan["seats"] if seat["id"] == "reviewer")
     assert reviewer["model"] == ("opus" if known else "private/model")
 
@@ -213,6 +217,7 @@ def test_stale_reviewer_capacity_still_runs_after_route_change(
         model_cls=ReviewerOutput,
     )
     assert result.parsed is not None
+    assert result.family == "openai"
     assert len(attempts) == 2 and attempts[0] == attempts[1]
     assert any("quota uncertain" in line for line in progress)
     assert any("changed from openai to microsoft, openai" in line for line in progress)

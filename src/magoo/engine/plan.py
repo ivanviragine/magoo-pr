@@ -27,8 +27,8 @@ from magoo.engine import catalog, routes
 from magoo.engine.capacity import (
     CAPACITY_MODEL_SOURCE,
     capacity_rank,
+    capacity_status,
     capacity_summary,
-    eligible_capacity,
     read_capacity,
 )
 from magoo.engine.workspaces import owned_seat_workspace, review_directory
@@ -545,7 +545,7 @@ def _reviewer_with_capacity(
 ) -> tuple[PlanSeat | None, list[dict[str, Any]]]:
     seat_id, stage, seat, lenses = site
     eligible: list[tuple[api.CapacityPreview, PlanSeat]] = []
-    fallback: tuple[int, PlanSeat] | None = None
+    fallback: dict[str, tuple[int, PlanSeat]] = {}
     options: list[dict[str, Any]] = []
     for spec in candidates:
         parts = [part.strip() for part in spec.split(":")]
@@ -595,7 +595,8 @@ def _reviewer_with_capacity(
             )
             continue
         preview = checks[0]
-        fits = eligible_capacity(preview)
+        status = capacity_status(preview)
+        fits = status == "usable"
         options.append(
             {
                 "candidate": spec,
@@ -606,13 +607,13 @@ def _reviewer_with_capacity(
         )
         if fits:
             eligible.append((preview, candidate))
-        elif fallback is None:
-            fallback = (len(options) - 1, candidate)
+        else:
+            fallback.setdefault(status, (len(options) - 1, candidate))
     if eligible:
         _, selected = max(eligible, key=lambda pair: capacity_rank(pair[0]))
         return selected, options
     if fallback:
-        index, selected = fallback
+        index, selected = fallback.get("unknown") or fallback["insufficient"]
         options[index]["fallback"] = True
         return selected, options
     return None, options

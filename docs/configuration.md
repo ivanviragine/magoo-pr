@@ -94,7 +94,8 @@ effort set explicitly for a model, `magoo check` explains how to use native
 effort and lists the available levels the adapter can verify.
 
 When using `--capacity-candidate`, Magoo ranks candidates with known headroom
-first. If none qualify, the first candidate that passed preflight runs.
+first. If none qualify, an unmeasured candidate takes precedence over one
+with insufficient quota. Ties follow the configured order.
 Quota and route changes at launch appear in progress messages. The event
 journal records the current route for each attempt.
 
