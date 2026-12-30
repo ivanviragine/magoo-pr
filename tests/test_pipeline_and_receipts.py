@@ -1216,6 +1216,10 @@ def test_checkpoint_survives_an_exception_and_reopens(
     reopened = CliRunner().invoke(app, ["report", "last", "-C", str(root), "--json"])
     assert reopened.exit_code == EXIT_GATE_FAILED, reopened.output
     assert json.loads(reopened.stdout)[expected] == [entry]
+    run.update_state(status="stopped", exit_code=3)
+    stopped = CliRunner().invoke(app, ["report", "last", "-C", str(root), "--json"])
+    assert stopped.exit_code == 3
+    assert json.loads(stopped.stdout)[expected] == [entry]
 
 
 @pytest.mark.parametrize("verdict", ["refuted", "missing", "unconfirmed", "incomplete"])

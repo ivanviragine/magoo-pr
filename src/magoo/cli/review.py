@@ -243,7 +243,12 @@ def _handle_delivery(
         nonlocal revised_exit_code
         rev = apply_finding_revision(run_folder, fid, discussion_id=did)
         if isinstance(rev.get("exit_code"), int) and not isinstance(rev.get("exit_code"), bool):
-            revised_exit_code = rev["exit_code"]
+            from magoo.engine.receipts import RunReceipts
+            from magoo.findings.evidence import load_completed_outcome
+
+            revised_exit_code = result.exit_code = rev["exit_code"]
+            result.outcome = load_completed_outcome(run_folder)
+            result.receipts = RunReceipts.model_validate(store.read_json(run_folder.receipts))
         return rev
 
     try:
@@ -259,7 +264,7 @@ def _handle_delivery(
             apply_revision_fn=_apply_revision,
         )
     except post_mod.PostServiceError as exc:
-        res = {"status": exc.status, "error": str(exc)}
+        res = {"status": exc.status, "error": str(exc), "items": exc.sent, "posted": bool(exc.sent)}
     except (store.StoreError, OSError) as exc:
         res = {"status": "failed", "error": str(exc)}
 
@@ -298,7 +303,7 @@ def _as_json(result: Any, *, delivery: dict[str, Any] | None = None) -> str:
     partial = (
         {
             "failed_phase": result.receipts.failed_phase,
-            "verified_through": checkpoint.phase if checkpoint else None,
+            "saved_phase": checkpoint.phase if checkpoint else None,
             "unclassified": [row.model_dump(mode="json") for row in checkpoint.unclassified]
             if checkpoint
             else [],

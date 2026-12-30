@@ -704,6 +704,7 @@ def test_explicit_batches_resume_after_rejection_and_reconcile_missing_response(
     thread = ReviewThread("t1", "", "app.py", 6, 6, False, False, "reviewer", "comment", 41)
     snapshot = walk_mod.DeliverySnapshot("head-sha-1", "base-sha-1", [], review_threads=[thread])
     monkeypatch.setattr(walk_mod, "fetch_delivery_snapshot", lambda *_: snapshot)
+    monkeypatch.setattr(walk_mod, "current_login", lambda *_: "me")
     submitted: list[dict] = []
     replies: list = []
     interrupted = False
@@ -724,6 +725,7 @@ def test_explicit_batches_resume_after_rejection_and_reconcile_missing_response(
                 reviews=[
                     {
                         "id": 12,
+                        "user": {"login": "me"},
                         "state": "COMMENTED",
                         "body": payload["body"],
                         "commit_id": "head-sha-1",
@@ -740,7 +742,7 @@ def test_explicit_batches_resume_after_rejection_and_reconcile_missing_response(
         repo_root=repo_with_branch,
         semantic_overlap=False,
         edited_bodies={f"F{i}": f"edit {i}" for i in range(1, 12)},
-        reply_targets={"F12": "t1"},
+        reply_targets={"12": "t1"},
         reply_bodies={"F12": "reply"},
         event="REQUEST_CHANGES",
         review_body="Please fix.",
@@ -748,11 +750,30 @@ def test_explicit_batches_resume_after_rejection_and_reconcile_missing_response(
     preview = post.execute_post(run, preview_only=True, **options)
     assert preview["items"] == 12 and preview["batches"] == 2
     assert "edit 11" in preview["markdown"] and "reply" in preview["markdown"]
-    with pytest.raises(post.PostServiceError, match="disconnected"):
+    with pytest.raises(post.PostServiceError, match=r"10 item.*already sent.*disconnected"):
         post.execute_post(run, confirm_digest=preview["digest"], **options)
     refreshed = post.execute_post(run, preview_only=True, **options)
+    assert refreshed["items"] == 2 and "reply" not in refreshed["markdown"]
     result = post.execute_post(run, confirm_digest=refreshed["digest"], **options)
     assert result["posted"] and len(replies) == 1
+    assert not (run.path / "post-batches.json").exists()
+    assert not walk_mod.received(
+        walk_mod.DeliverySnapshot("head-sha-1", "base-sha-1", []),
+        snapshot,
+        submitted[0],
+        "another-reviewer",
+    )
+    monkeypatch.setattr(
+        post, "_record_post", lambda *_a, **_k: (_ for _ in ()).throw(OSError("audit failed"))
+    )
+    options.update(
+        edited_bodies={}, reply_bodies={"12": "second reply"}, event="COMMENT", review_body=""
+    )
+    preview = post.execute_post(run, preview_only=True, **options)
+    accepted = post.execute_post(run, confirm_digest=preview["digest"], **options)
+    assert accepted["posted"] and accepted["audit_error"]
+    assert post.execute_post(run, preview_only=True, **options)["items"] == 0
+    assert len(replies) == 2
     assert [item["event"] for item in submitted] == ["COMMENT", "REQUEST_CHANGES"]
     assert [c["body"] for item in submitted for c in item["comments"]] == [
         f"edit {i}" for i in range(1, 12)

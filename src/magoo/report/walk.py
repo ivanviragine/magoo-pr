@@ -809,12 +809,24 @@ def fetch_delivery_snapshot(repo_root: Path, identity: PullRequestIdentity) -> D
     )
 
 
+def current_login(root: Path, identity: PullRequestIdentity) -> str:
+    """Resolve the sender only when a response was lost and a new review appeared."""
+    user = _gh_api_json("gh", _api_args(identity, "user"), root)
+    return str(user.get("login") or "") if isinstance(user, dict) else ""
+
+
 def received(
     before: DeliverySnapshot,
     after: DeliverySnapshot,
     unit: dict[str, object],
+    login: str,
 ) -> bool:
     """Match a lost response to a new GitHub review or a reply on the selected thread."""
+
+    def ours(row: dict[str, object]) -> bool:
+        user = row.get("user")
+        return bool(login) and isinstance(user, dict) and user.get("login") == login
+
     if "thread_id" in unit:
         root = next(
             (
@@ -827,6 +839,7 @@ def received(
         previous = {item.get("id") for item in before.review_comments}
         return root is not None and any(
             item.get("id") not in previous
+            and ours(item)
             and item.get("in_reply_to_id") == root
             and item.get("body") == unit["body"]
             for item in after.review_comments
@@ -836,6 +849,7 @@ def received(
     for review in after.reviews:
         if (
             review.get("id") in previous
+            or not ours(review)
             or review.get("state") != states[str(unit["event"])]
             or review.get("commit_id") != unit["commit_id"]
             or (review.get("body") or "") != unit["body"]

@@ -877,7 +877,7 @@ def render_html(
             run, run_state or {}, receipts, incomplete_reason
         )
         if checkpoint:
-            diagnostics += f"<p>Verified through {_esc(checkpoint.phase)}. Review incomplete.</p>"
+            diagnostics += f"<p>Saved at {_esc(checkpoint.phase)}. Review incomplete.</p>"
             diagnostics += _list(
                 "Confirmed findings awaiting classification",
                 [

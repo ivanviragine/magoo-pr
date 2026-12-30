@@ -33,9 +33,10 @@ from magoo.ui.console import console
 class PostServiceError(RuntimeError):
     """Posting could not proceed cleanly."""
 
-    def __init__(self, message: str, *, status: str = "failed") -> None:
+    def __init__(self, message: str, *, status: str = "failed", sent: int = 0) -> None:
         super().__init__(message)
         self.status = status
+        self.sent = sent
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,6 +160,11 @@ _ALL_PRIORITIES: tuple[str, ...] = ("P0", "P1", "P2", "P3")
 _WITH_P2_PRIORITIES: tuple[str, ...] = ("P0", "P1", "P2")
 
 
+def _finding_id(value: str) -> str:
+    key = value.strip().upper()
+    return f"F{key}" if key.isdecimal() else key
+
+
 def _select_findings(
     outcome: RunOutcome,
     wanted: list[str] | None,
@@ -172,8 +178,7 @@ def _select_findings(
     selected: list[Finding] = []
     seen: set[str] = set()
     for fid in wanted:
-        key = fid.strip().upper()
-        item = eligible.get(f"F{key}" if key.isdecimal() else key)
+        item = eligible.get(_finding_id(fid))
         if item is None:
             raise PostServiceError(f"Finding `{fid}` is not an open, reportable finding.")
         if item.id not in seen:
@@ -438,6 +443,7 @@ def _build_preview_markdown(
 class _Batch:
     review: dict[str, object] | None
     replies: list[threads_mod.ThreadReply]
+    notes: list[str]
 
     def payload(self) -> dict[str, object]:
         data = dict(self.review or {})
@@ -472,7 +478,11 @@ def _batches(
                 event=event if last else "COMMENT",
             )
         result.append(
-            _Batch(payload, [item for item in group if isinstance(item, threads_mod.ThreadReply)])
+            _Batch(
+                payload,
+                [item for item in group if isinstance(item, threads_mod.ThreadReply)],
+                notes,
+            )
         )
     return result
 
@@ -498,34 +508,58 @@ def _send_batches(
 ) -> None:
     """Save acknowledgements after each GitHub request so partial submissions can resume."""
     receipts = run.path / "post-batches.json"
-    recorded = store.read_json(receipts) if receipts.exists() else {}
-    completed = recorded.get("sent", []) if not recorded.get("complete") else []
-    units: list[tuple[dict[str, object], threads_mod.ThreadReply | None]] = [
-        (reply.to_payload(), reply) for batch in batches for reply in batch.replies
+    sent = _pending_items(run)
+    units: list[tuple[dict[str, object], threads_mod.ThreadReply | None, list[str]]] = [
+        (reply.to_payload(), reply, []) for batch in batches for reply in batch.replies
     ]
-    units.extend((batch.review, None) for batch in batches if batch.review)
-    for index, (unit, reply) in enumerate(units):
-        key = post_digest(unit, identity)
-        if key in completed:
-            continue
+    units.extend((batch.review, None, batch.notes) for batch in batches if batch.review)
+    for unit, reply, notes in units:
         try:
-            if reply:
-                walk_mod.post_thread_replies(repo_root, identity, [reply])
-            else:
-                walk_mod.post_review(repo_root, identity, unit)
-        except walk_mod.UnconfirmedPostError as exc:
             try:
-                current = walk_mod.fetch_delivery_snapshot(repo_root, identity)
-            except walk_mod.PostError:
-                raise exc from None
-            if not walk_mod.received(latest, current, unit):
-                raise
-            latest = current
-        if len(units) > 1 or completed:
-            completed.append(key)
-            store.write_json(
-                receipts, {"digest": digest, "sent": completed, "complete": index == len(units) - 1}
-            )
+                if reply:
+                    walk_mod.post_thread_replies(repo_root, identity, [reply])
+                else:
+                    walk_mod.post_review(repo_root, identity, unit)
+            except walk_mod.UnconfirmedPostError as exc:
+                try:
+                    current = walk_mod.fetch_delivery_snapshot(repo_root, identity)
+                    if current == latest:
+                        raise exc
+                    login = walk_mod.current_login(repo_root, identity)
+                except (walk_mod.PostError, OSError):
+                    raise exc from None
+                if not walk_mod.received(latest, current, unit, login):
+                    raise
+                latest = current
+        except walk_mod.PostError as exc:
+            if sent:
+                status = (
+                    "unconfirmed" if isinstance(exc, walk_mod.UnconfirmedPostError) else "failed"
+                )
+                raise PostServiceError(
+                    f"{len(sent)} item(s) already sent. {exc}", status=status, sent=len(sent)
+                ) from None
+            raise
+        if len(units) > 1 or reply or sent:
+            comments = unit.get("comments") or []
+            if reply:
+                sent.add(post_digest(unit, identity))
+            elif isinstance(comments, list):
+                sent.update(post_digest(comment, identity) for comment in comments)
+            sent.update(post_digest({"note": note}, identity) for note in notes)
+            try:
+                store.write_json(receipts, {"digest": digest, "sent": sorted(sent)})
+            except OSError as exc:
+                raise PostServiceError(
+                    f"{len(sent)} item(s) already sent. Could not save delivery progress: {exc}",
+                    sent=len(sent),
+                ) from None
+
+
+def _pending_items(run: store.RunFolder) -> set[str]:
+    path = run.path / "post-batches.json"
+    recorded = store.read_json(path) if path.exists() else {}
+    return set(recorded.get("sent", []))
 
 
 def execute_post(
@@ -575,15 +609,19 @@ def execute_post(
             "Preview and explicitly confirm Approve or Request changes."
         )
 
+    if finding_ids is not None:
+        finding_ids = [_finding_id(key) for key in finding_ids]
+    if edited_bodies is not None:
+        edited_bodies = {_finding_id(key): value for key, value in edited_bodies.items()}
     normalized_replies: dict[str, str] = {}
     for raw_fid, raw_tid in (reply_targets or {}).items():
-        fid = raw_fid.strip().upper()
+        fid = _finding_id(raw_fid)
         tid = raw_tid.strip()
         if not fid or not tid:
             raise PostServiceError("Reply mappings must use the form FINDING_ID=THREAD_ID.")
         normalized_replies[fid] = tid
     normalized_reply_bodies = {
-        k.strip().upper(): v for k, v in (reply_bodies or {}).items() if k.strip()
+        _finding_id(k): v for k, v in (reply_bodies or {}).items() if k.strip()
     }
     if auto and normalized_replies:
         raise PostServiceError(
@@ -616,11 +654,19 @@ def execute_post(
             event=active_event,
             reviewed_commit=reviewed.reviewed_head_sha if reviewed else commit,
         )
-        if summary_only and reviewed and commit != reviewed.reviewed_head_sha:
+        if (
+            summary_only
+            and reviewed
+            and identity
+            and (
+                commit != reviewed.reviewed_head_sha
+                or identity.reviewed_base_sha != reviewed.reviewed_base_sha
+            )
+        ):
             rendered = (
-                f"**Review of earlier commit `{reviewed.reviewed_head_sha}`**\n\n"
-                f"The current head is `{commit}`. This review covers the earlier commit only.\n\n"
-                + rendered
+                f"**Reviewed `{reviewed.reviewed_base_sha}..{reviewed.reviewed_head_sha}`**\n\n"
+                f"The PR now compares `{identity.reviewed_base_sha}..{commit}`. "
+                "This review covers only the earlier comparison.\n\n" + rendered
             )
         return summary_mod.with_review_summary(body, rendered)
 
@@ -655,7 +701,8 @@ def execute_post(
     selected = _select_findings(outcome, effective_finding_ids, include_p2=include_p2)
     saved_cap = int(plan.reporting.get("max_comments") or 10)
     cap = max_comments or saved_cap
-    explicit = effective_finding_ids is not None or edited_bodies is not None
+    interactive = walk_interactive and sys.stdin.isatty()
+    explicit = effective_finding_ids is not None or edited_bodies is not None or interactive
     allows_empty_items = (
         summary_only
         or review_event == "APPROVE"
@@ -699,10 +746,10 @@ def execute_post(
         prepared_drafts(
             run,
             selected,
-            cap=max(cap, len(selected)) if effective_finding_ids is not None else cap,
+            cap=max(cap, len(selected)) if explicit else cap,
             saved_cap=saved_cap,
             use_saved=True,
-            supplement_unsaved=include_p2 or effective_finding_ids is not None,
+            supplement_unsaved=include_p2 or explicit,
             expected_diff_sha256=plan.target.diff_sha256 if edited_bodies is not None else None,
         )
         if selected
@@ -769,7 +816,8 @@ def execute_post(
         batches = _batches(
             preview, [], cap, _summarized(review_body, review_event, commit), review_event, commit
         )
-        payload: dict[str, object] = {"batches": [part.payload() for part in batches]}
+        data = [part.payload() for part in batches]
+        payload: dict[str, object] = data[0] if len(data) == 1 else {"batches": data}
         preview_parts = _batch_preview(batches)
         return {
             "run": run.id,
@@ -926,7 +974,6 @@ def execute_post(
         return rev
 
     remaining_cap = len(items) if explicit else cap
-    interactive = walk_interactive and sys.stdin.isatty()
     walk_res = (
         walk_mod.walk_items(
             items,
@@ -960,7 +1007,36 @@ def execute_post(
             if r.finding_id is None or r.finding_id.upper() in live_after_walk
         ]
     all_replies = [*explicit_replies, *walk_res.replies]
-    deduped_all = had_items and not items
+    if sent := _pending_items(run):
+        walk_res.kept = [
+            item for item in walk_res.kept if post_digest(item.to_payload(), identity) not in sent
+        ]
+        walk_res.unanchored = [
+            note
+            for note in walk_res.unanchored
+            if post_digest({"note": note}, identity) not in sent
+        ]
+        all_replies = [
+            reply for reply in all_replies if post_digest(reply.to_payload(), identity) not in sent
+        ]
+    if (
+        sent
+        and not (walk_res.kept or walk_res.unanchored or all_replies)
+        and review_event == "COMMENT"
+        and normalized_replies
+        and not review_body.strip()
+    ):
+        return {
+            "run": run.id,
+            "posted": False,
+            "items": 0,
+            "status": "duplicate",
+            "event": review_event,
+            "message": "No new comments remain after deduplication.",
+        }
+    deduped_all = (
+        had_items and not (walk_res.kept or walk_res.unanchored) and (not items or bool(sent))
+    )
     if (
         not walk_res.kept
         and not walk_res.unanchored
@@ -1231,6 +1307,7 @@ def execute_post(
                     event=review_event,
                     reply_threads=[r.thread_id for r in all_replies],
                 )
+                (run.path / "post-batches.json").unlink(missing_ok=True)
             except OSError as exc:
                 audit_error = str(exc)
     except walk_mod.UnconfirmedPostError as exc:

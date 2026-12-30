@@ -228,21 +228,26 @@ def cmd_report(
             )
             webbrowser.open(diagnostic.as_uri())
             console.info(f"Opened {diagnostic}")
-        if plan and receipts and state.get("status") == "failed":
+        if plan and receipts and state.get("status") in {"failed", "partial", "stopped"}:
             from magoo.cli.review import _as_json
             from magoo.engine.pipeline import SessionResult
-            from magoo.findings.policy import EXIT_GATE_FAILED
+            from magoo.findings.policy import EXIT_GATE_FAILED, EXIT_HARNESS_ERROR
             from magoo.report.render import render_result
 
             receipts.overall_passed = False
             if not receipts.reasons:
                 receipts.reasons = [str(state.get("reason") or exc)]
-            result = SessionResult(folder.id, EXIT_GATE_FAILED, folder.path, plan, receipts)
+            code = (
+                EXIT_HARNESS_ERROR
+                if state.get("exit_code") == EXIT_HARNESS_ERROR
+                else EXIT_GATE_FAILED
+            )
+            result = SessionResult(folder.id, code, folder.path, plan, receipts)
             if as_json:
                 console.raw(_as_json(result))
             elif not open_browser:
                 render_result(result)
-            raise typer.Exit(EXIT_GATE_FAILED) from exc
+            raise typer.Exit(code) from exc
         console.error(str(exc))
         raise typer.Exit(1) from exc
 
