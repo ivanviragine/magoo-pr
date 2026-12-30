@@ -362,6 +362,7 @@ class TurnRunner:
             total_duration += float(result.duration_seconds)
             last_version = result.provenance.installed_version or last_version
             last_model = result.provenance.observed_model or seat.model or last_model
+            family = routes.family_of(result.provenance.observed_model) or actual.family
             if result.usage and result.usage.tool_steps is not None:
                 last_tool_steps = (
                     result.usage.tool_steps
@@ -572,7 +573,7 @@ class TurnRunner:
                 version=last_version,
                 model=last_model,
                 effort=seat.effort,
-                family=actual.family,
+                family=family,
                 tool_steps=last_tool_steps,
                 duration_seconds=total_duration,
                 isolated=outside_reads_blocked,
@@ -585,12 +586,12 @@ class TurnRunner:
                 )
             steps_note = f", {last_tool_steps} tool steps" if last_tool_steps is not None else ""
             self.emit_progress(f"[{phase}] {seat.id} done ({total_duration:.1f}s{steps_note})")
-            self.notify(SeatUpdate(phase, seat.id, "passed", attempt))
+            self.notify(SeatUpdate(phase, seat.id, "passed", attempt, " ".join(notices)))
             return TurnOutcome(
                 turn_id=turn_id,
                 parsed=parsed,
                 raw_text=canonical_text,
-                family=actual.family,
+                family=family,
                 error=None,
                 tool=seat.tool,
                 model=last_model,

@@ -344,7 +344,7 @@ class Workspace:
             "status": "refused" if plan.refusals else "ready",
             "label": plan.target.label,
             "refusals": plan.refusals,
-            "plan": render_plan(plan),
+            "plan": "\n".join(filter(None, (config.provider_notice, render_plan(plan)))),
         }
 
     def _draft_path(self, filename: str) -> Path:

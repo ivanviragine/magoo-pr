@@ -2034,8 +2034,8 @@ def _assemble_outcome(
             turns.append(judge_ref)
         if not raised_by:
             raised_by.append(judge_seat.id)
-        if not families and judge_seat.family:
-            families.append(judge_seat.family)
+            if judge_seat.family:
+                families.append(judge_seat.family)
 
         ci_refs = (
             _merge_ci_evidence(*(challenge_ci_by_id.get(src_id, []) for src_id in item.source_ids))

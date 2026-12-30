@@ -188,6 +188,7 @@ def test_stale_reviewer_capacity_still_runs_after_route_change(
     monkeypatch.setattr(routes, "detect", lambda *a, **kw: next(route))
     attempts = []
     progress: list[str] = []
+    updates = []
 
     def inference(request: api.AskRequest, **_kwargs: object) -> api.AskResult:
         attempts.append(request.backend)
@@ -200,6 +201,7 @@ def test_stale_reviewer_capacity_still_runs_after_route_change(
         cancel=threading.Event(),
         turn_timeout=30,
         on_progress=progress.append,
+        on_seat=updates.append,
     )
     seat = PlanSeat(
         id="reviewer",
@@ -221,6 +223,8 @@ def test_stale_reviewer_capacity_still_runs_after_route_change(
     assert len(attempts) == 2 and attempts[0] == attempts[1]
     assert any("quota uncertain" in line for line in progress)
     assert any("changed from openai to microsoft, openai" in line for line in progress)
+    assert updates[-1].state == "passed"
+    assert "microsoft, openai" in updates[-1].detail
     assert seat.companies == ["openai"]
     starts = [e for e in store.read_events(event_log.path) if e.type == EventType.TURN_STARTED]
     assert [e.data["companies"] for e in starts] == [["openai"], ["microsoft", "openai"]]

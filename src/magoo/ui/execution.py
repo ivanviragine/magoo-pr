@@ -126,7 +126,7 @@ class Step:
 
     def mark(self, state: str, detail: str = "") -> None:
         self.state = state
-        self.detail = detail[:500]
+        self.detail = detail
         if state in {"running", "retrying"}:
             if self.started is None:
                 self.started = monotonic()
