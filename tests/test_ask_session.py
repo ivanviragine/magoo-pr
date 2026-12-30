@@ -62,3 +62,48 @@ def test_multiple_runs(repo: Path, magoo_home: Path) -> None:
     assert fields["run 5 reviewed SHA"] == "5"
     assert fields["run 1"] == "partial"
     assert fields["run 3 artifacts"] == str(store.RunFolder(repo, 3).path)
+
+
+def test_page_checkout_and_removed_context(
+    repo_with_branch: Path, tmp_path: Path, magoo_home: Path
+) -> None:
+    from magoo import store
+    from magoo.ui.pull_requests import LivePullRequest
+
+    root = repo_with_branch
+    folder = tmp_path / "feature checkout"
+    git("worktree", "add", str(folder), "feature", cwd=root)
+    (folder / "new.txt").write_text("draft")
+    url = "https://github.com/acme/demo/pull/1"
+    run = store.RunFolder(root, 1)
+    run.path.mkdir(parents=True)
+    run.plan.write_text(
+        json.dumps(
+            {
+                "target": {
+                    "pull_request": {
+                        "base_nwo": "acme/demo",
+                        "number": 1,
+                        "reviewed_head_sha": "before",
+                    }
+                }
+            }
+        )
+    )
+    page = session.Page(runs=["1"], page="report", tab="comments", selected="F2", omit=["tab"])
+    for live in ({}, {url: LivePullRequest(state="OPEN", head="new", author="fork")}):
+        assert session.page_context(root, page, live)["folder"] == str(root)
+    live = {url: LivePullRequest(state="OPEN", head="new", author="me", own_branch="feature")}
+    data = session.page_context(root, page, live)
+    assert data["folder"] == str(folder)
+    assert data["fields"]["PR moved"] == "yes"
+    assert data["fields"]["run 1 reviewed SHA"] == "before"
+    assert data["fields"]["selected"] == "F2"
+    assert data["fields"]["changes"] == "uncommitted"
+    assert "tab" not in data["fields"]
+    page.folder = str(root)
+    assert session.page_context(root, page, live)["folder"] == str(root)
+    page = session.Page(branch="feature")
+    assert session.page_context(root, page, {})["folder"] == str(folder)
+    git("worktree", "add", "--force", str(tmp_path / "second"), "feature", cwd=root)
+    assert session.page_context(root, page, {})["folder"] == str(root)

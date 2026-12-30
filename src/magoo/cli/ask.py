@@ -27,12 +27,20 @@ def ask(
     model: str = typer.Option("", help="Model for that tool."),
     effort: str = typer.Option("", help="Reasoning effort."),
     interactive: bool = typer.Option(False, "--interactive", "-i", hidden=True),
+    page: Path | None = typer.Option(None, "--page", hidden=True),
     repo: Path = typer.Option(Path("."), "--repo-path", "-C"),
 ) -> None:
     """Open an interactive session in this checkout, optionally with review context."""
     from magoo import session, store
     from magoo.git.repo import get_repo_root
 
+    if page:
+        try:
+            typer.echo(page.read_text(encoding="utf-8"))
+        except OSError as exc:
+            typer.echo("Ask session has ended.", err=True)
+            raise typer.Exit(1) from exc
+        return
     if sum((bool(run), pr is not None, local, staged)) > 1:
         raise typer.BadParameter("Choose only one of --run, --pr, --local or --staged.")
     try:

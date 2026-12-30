@@ -5,14 +5,85 @@ from __future__ import annotations
 import json
 from importlib import resources
 from pathlib import Path
+from typing import Any
 
 from crossby import api
 from crossby.ai_tools import AbstractAITool
+from pydantic import BaseModel, ConfigDict
 
 from magoo import store
 from magoo.git.repo import run_git
+from magoo.ui.pull_requests import LivePullRequest
 
 TOOLS = ("claude", "codex")
+
+
+class Page(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    page: str = ""
+    tab: str = ""
+    selected: str = ""
+    runs: list[str] = []
+    pr: str = ""
+    changes: str = ""
+    branch: str = ""
+    folder: str = ""
+    omit: list[str] = []
+
+
+def checkouts(root: Path) -> dict[Path, str]:
+    """Git's NUL-terminated porcelain format preserves spaces and non-ASCII paths."""
+    entries = run_git("worktree", "list", "--porcelain", "-z", cwd=root).stdout
+    folders = {root: ""}
+    for entry in entries.split("\0\0"):
+        rows = entry.split("\0")
+        folder = Path(rows[0].removeprefix("worktree "))
+        if rows[0] and folder.is_dir() and "bare" not in rows:
+            folders[folder.resolve()] = next(
+                (
+                    line.removeprefix("branch refs/heads/")
+                    for line in rows
+                    if line.startswith("branch refs/heads/")
+                ),
+                "",
+            )
+    return folders
+
+
+def page_context(root: Path, page: Page, live: dict[str, LivePullRequest]) -> dict[str, Any]:
+    folders = checkouts(root)
+    pr = page.pr
+    branch = page.branch
+    if page.runs:
+        run = store.find_run(root, page.runs[0])
+        target = store.read_json(run.plan).get("target", {})
+        if pull := target.get("pull_request"):
+            host = pull.get("hostname", "github.com")
+            pr = f"https://{host}/{pull['base_nwo']}/pull/{pull['number']}"
+        elif target.get("kind") == "branch":
+            branch = target["label"]
+    status = live.get(pr.lower())
+    if pr:
+        branch = status.get("own_branch", "") if status else ""
+    matches = [path for path, name in folders.items() if branch and branch == name]
+    folder = root if page.changes or len(matches) != 1 else matches[0]
+    if page.folder:
+        folder = Path(page.folder).resolve()
+        if folder not in folders:
+            raise ValueError("That checkout is no longer available.")
+    fields = context(root, folder, runs=page.runs, pr=pr, changes=page.changes)
+    for key in ("page", "tab", "selected"):
+        if value := getattr(page, key):
+            fields[key] = value
+    if page.runs and pr:
+        sha = fields.get(f"run {run.id} reviewed SHA")
+        head = status.get("head") if status else None
+        fields["PR moved"] = ("yes" if head != sha else "no") if sha and head else "unknown"
+    return {
+        "folder": str(folder),
+        "folders": list(map(str, folders)),
+        "fields": {k: v for k, v in fields.items() if k not in page.omit},
+    }
 
 
 def context(
