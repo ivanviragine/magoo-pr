@@ -1929,6 +1929,7 @@ def test_verified_context_without_a_trigger_stays_an_observation(
             }
             if case == "repaired" and challenge_calls == 1:
                 ref["end_line"] = 99
+                ref["excerpt"] = "missing from the checkout"
             output = _challenge_payload(["F1"])
             output["verdicts"][0].update(
                 verdict="unconfirmed",
