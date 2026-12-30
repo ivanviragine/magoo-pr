@@ -1050,15 +1050,14 @@ function updateCommentCount() {
   const missingComment = event === "COMMENT" && !count;
   $("summary-field").hidden = event !== "APPROVE" || !comments.approval_summary;
   $("include-summary").disabled = preparingPreview || !comments.posting_available;
-  $("comment-count").textContent = `${count} selected · ${cap} maximum`;
+  $("comment-count").textContent = `${count} selected · ${cap} per batch`;
   $("copy-batch").disabled = !count;
   for (const row of draftRows) {
     row.post.disabled = preparingPreview || !comments.posting_available || !row.editor.value.trim();
   }
   $("preview-post").disabled = preparingPreview || !comments.posting_available ||
-    (!count && !allowsEmpty) || missingRequestChanges || count > cap || blank;
-  const reason = comments.moved ? "Posting is paused until a follow-up review of the new commits."
-    : count > cap ? `Select up to ${cap} comments.`
+    (!count && !allowsEmpty) || missingRequestChanges || blank;
+  const reason = comments.moved ? "Use the earlier commit summary or review the new commits."
     : blank ? "Fill in or skip empty comments."
     : missingRequestChanges ? "Add a main review comment or keep a finding as a new draft."
     : missingComment && comments.posting_available
@@ -1175,6 +1174,7 @@ async function openComments(id, {force = false, preserveEdits = false} = {}) {
     disclosure.open = edited?.open ?? index === 0;
     const summary = document.createElement("summary");
     summary.textContent = `${item.priority} ${item.id} · ${item.title}`;
+    if (item.held_reason) summary.textContent += " · Held back: " + item.held_reason;
     const editor = document.createElement("textarea");
     editor.setAttribute("aria-label", "Markdown draft " + item.id);
     editor.value = (edited && (!priorityChanged || userEditedText)) ? edited.text : item.body;
@@ -1318,7 +1318,7 @@ async function showCommentsMoved(id, shown) {
   comments.posting_available = false;
   comments.moved = status;
   $("pr-moved-text").textContent = movedText(status) +
-    " Posting is paused because comments would point at the reviewed code. " +
+    " You can post a summary of the reviewed commit. " +
     "A follow-up review checks whether each finding still applies.";
   $("pr-moved").hidden = false;
   updateCommentCount();
@@ -1541,13 +1541,16 @@ $("review-event").addEventListener("change", () => {
   if (comments) updateCommentCount();
 });
 
+command($("pr-moved-summary"), () => previewPost({}, "COMMENT", {}, true));
+
 async function previewPost(
   bodies,
   eventChoice = $("review-event").value || "COMMENT",
   replies = {},
+  summaryOnly = false,
 ) {
   const allValues = [...Object.values(bodies), ...Object.values(replies).map(r => r.body)];
-  if (preparingPreview || !comments.posting_available ||
+  if (preparingPreview || (!summaryOnly && !comments.posting_available) ||
       allValues.some(body => !body.trim())) return;
   const seq = ++previewSeq;
   preparingPreview = true;
@@ -1568,7 +1571,7 @@ async function previewPost(
       replies,
       review_body: body,
       event: eventChoice,
-      summary: eventChoice === "APPROVE" && $("include-summary").checked,
+      summary: summaryOnly || (eventChoice === "APPROVE" && $("include-summary").checked),
     });
     if (request !== navigation || seq !== previewSeq) {
       if (result.approval) await api("cancel-post", {run, approval: result.approval});
@@ -1612,7 +1615,7 @@ async function previewPost(
   } finally {
     if (seq === previewSeq) {
       preparingPreview = false;
-      $("confirm-event").disabled = false;
+      $("confirm-event").disabled = summaryOnly;
       $("review-event").disabled = false;
       updateCommentCount();
     }

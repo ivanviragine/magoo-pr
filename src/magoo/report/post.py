@@ -33,9 +33,10 @@ from magoo.ui.console import console
 class PostServiceError(RuntimeError):
     """Posting could not proceed cleanly."""
 
-    def __init__(self, message: str, *, status: str = "failed") -> None:
+    def __init__(self, message: str, *, status: str = "failed", sent: int = 0) -> None:
         super().__init__(message)
         self.status = status
+        self.sent = sent
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,20 +160,25 @@ _ALL_PRIORITIES: tuple[str, ...] = ("P0", "P1", "P2", "P3")
 _WITH_P2_PRIORITIES: tuple[str, ...] = ("P0", "P1", "P2")
 
 
+def _finding_id(value: str) -> str:
+    key = value.strip().upper()
+    return f"F{key}" if key.isdecimal() else key
+
+
 def _select_findings(
     outcome: RunOutcome,
     wanted: list[str] | None,
     *,
     include_p2: bool = False,
 ) -> list[Finding]:
-    eligible = {f.id.upper(): f for f in outcome.findings if f.status == "open"}
     if wanted is None:
         allowed = _WITH_P2_PRIORITIES if include_p2 else DEFAULT_DRAFT_PRIORITIES
-        return [item for item in eligible.values() if item.priority in allowed]
+        return [f for f in outcome.findings if f.status == "open" and f.priority in allowed]
+    eligible = {f.id.upper(): f for f in outcome.open_findings(include_all_held=True)}
     selected: list[Finding] = []
     seen: set[str] = set()
     for fid in wanted:
-        item = eligible.get(fid.strip().upper())
+        item = eligible.get(_finding_id(fid))
         if item is None:
             raise PostServiceError(f"Finding `{fid}` is not an open, reportable finding.")
         if item.id not in seen:
@@ -289,7 +295,7 @@ def load_draft_review(
     outcome = load_completed_outcome(run)
     _check_browser_destination(plan, pr_identity_from_run(run))
     cap = int(plan.reporting.get("max_comments") or 10)
-    findings = [f for f in outcome.findings if f.status == "open"]
+    findings = outcome.open_findings(include_all_held=True)
     drafts = prepared_drafts(
         run,
         findings,
@@ -350,7 +356,7 @@ def load_thread_overlaps(
         raise PostServiceError(str(exc)) from None
 
     cap = int(plan.reporting.get("max_comments") or 10)
-    findings = [f for f in outcome.findings if f.status == "open"]
+    findings = outcome.open_findings(include_all_held=True)
     if not findings or not snapshot.review_threads:
         return {"overlaps": {}, "warning": None}
     items = prepared_drafts(
@@ -433,6 +439,124 @@ def _build_preview_markdown(
     return "\n\n".join(parts) + "\n"
 
 
+@dataclass
+class _Batch:
+    review: dict[str, object] | None
+    replies: list[threads_mod.ThreadReply]
+    notes: list[str]
+
+    def payload(self) -> dict[str, object]:
+        data = dict(self.review or {})
+        if self.replies:
+            data["replies"] = [item.to_payload() for item in self.replies]
+        return data
+
+
+def _batches(
+    walk: walk_mod.WalkResult,
+    replies: list[threads_mod.ThreadReply],
+    size: int,
+    body: str,
+    event: walk_mod.ReviewEvent,
+    commit: str,
+) -> list[_Batch]:
+    # Replies and notes count toward batch size. Only the last batch carries the verdict.
+    items = [*replies, *walk.kept, *walk.unanchored]
+    result: list[_Batch] = []
+    for start in range(0, max(1, len(items)), size):
+        group = items[start : start + size]
+        last = start + size >= len(items)
+        drafts = [item for item in group if isinstance(item, walk_mod.DraftComment)]
+        notes = [item for item in group if isinstance(item, str)]
+        payload = None
+        if drafts or notes or (last and (body.strip() or event != "COMMENT")):
+            payload = walk_mod.build_review_payload(
+                drafts,
+                notes,
+                body if last else "",
+                commit_id=commit,
+                event=event if last else "COMMENT",
+            )
+        result.append(
+            _Batch(
+                payload,
+                [item for item in group if isinstance(item, threads_mod.ThreadReply)],
+                notes,
+            )
+        )
+    return result
+
+
+def _batch_preview(batches: list[_Batch]) -> list[str]:
+    parts = []
+    for index, batch in enumerate(batches, 1):
+        if len(batches) > 1:
+            parts.append(f"### Batch {index} of {len(batches)}")
+        parts.extend(_reply_preview_parts(batch.replies))
+        if batch.review:
+            parts.extend(_review_preview_parts(batch.review))
+    return parts
+
+
+def _send_batches(
+    receipts: Path,
+    progress: dict[str, Any],
+    repo_root: Path,
+    identity: PullRequestIdentity,
+    latest: walk_mod.DeliverySnapshot,
+    batches: list[_Batch],
+) -> None:
+    """Acknowledge accepted items even when the final audit cannot be written."""
+    sent = set(progress.get("sent", []))
+    units: list[tuple[dict[str, object], threads_mod.ThreadReply | None, list[str]]] = [
+        (reply.to_payload(), reply, []) for batch in batches for reply in batch.replies
+    ]
+    units.extend((batch.review, None, batch.notes) for batch in batches if batch.review)
+    for index, (unit, reply, notes) in enumerate(units):
+        try:
+            try:
+                if reply:
+                    walk_mod.post_thread_replies(repo_root, identity, [reply])
+                else:
+                    walk_mod.post_review(repo_root, identity, unit)
+            except walk_mod.UnconfirmedPostError as exc:
+                try:
+                    current = walk_mod.fetch_delivery_snapshot(repo_root, identity)
+                    if current == latest:
+                        raise exc
+                    login = walk_mod.current_login(repo_root, identity)
+                except (walk_mod.PostError, OSError):
+                    raise exc from None
+                if not walk_mod.received(latest, current, unit, login):
+                    raise
+                latest = current
+        except walk_mod.PostError as exc:
+            if sent:
+                status = (
+                    "unconfirmed" if isinstance(exc, walk_mod.UnconfirmedPostError) else "failed"
+                )
+                raise PostServiceError(
+                    f"{len(sent)} item(s) already sent. {exc}", status=status, sent=len(sent)
+                ) from None
+            raise
+        comments = unit.get("comments") or []
+        if reply:
+            sent.add(post_digest(unit, identity))
+        elif isinstance(comments, list):
+            sent.update(post_digest(comment, identity) for comment in comments)
+        sent.update(post_digest({"note": note}, identity) for note in notes)
+        try:
+            store.write_json(
+                receipts,
+                {**progress, "sent": sorted(sent), "complete": index + 1 == len(units)},
+            )
+        except OSError as exc:
+            raise PostServiceError(
+                f"{len(sent)} item(s) already sent. Could not save delivery progress: {exc}",
+                sent=len(sent),
+            ) from None
+
+
 def execute_post(
     run: store.RunFolder,
     *,
@@ -456,8 +580,9 @@ def execute_post(
     semantic_overlap: bool = True,
     overlap_ask: Any = None,
     summary: bool | None = None,
+    summary_only: bool = False,
 ) -> dict[str, Any]:
-    """Preview, optionally walk, and post a completed run's findings as ONE batched PR review.
+    """Preview, optionally walk, and post the selected findings.
 
     ``summary`` adds Magoo's review summary to the main review comment. ``None``
     adds it to approvals only.
@@ -466,21 +591,34 @@ def execute_post(
         review_event = walk_mod.normalize_review_event(event)
     except ValueError as exc:
         raise PostServiceError(str(exc)) from None
+    if summary_only:
+        if review_event != "COMMENT" or finding_ids or edited_bodies or reply_targets:
+            raise PostServiceError(
+                "A commit summary is a comment without inline findings or replies."
+            )
+        summary = True
+        finding_ids = []
     if auto and review_event != "COMMENT":
         raise PostServiceError(
             "Unattended delivery (--auto) only supports the Comment review action. "
             "Preview and explicitly confirm Approve or Request changes."
         )
 
+    if finding_ids is not None:
+        finding_ids = [_finding_id(key) for key in finding_ids]
+    if edited_bodies is not None:
+        edited_bodies = {_finding_id(key): value for key, value in edited_bodies.items()}
     normalized_replies: dict[str, str] = {}
     for raw_fid, raw_tid in (reply_targets or {}).items():
-        fid = raw_fid.strip().upper()
+        fid = _finding_id(raw_fid)
         tid = raw_tid.strip()
         if not fid or not tid:
             raise PostServiceError("Reply mappings must use the form FINDING_ID=THREAD_ID.")
+        if fid in normalized_replies and normalized_replies[fid] != tid:
+            raise PostServiceError(f"Choose one thread for {fid}.")
         normalized_replies[fid] = tid
     normalized_reply_bodies = {
-        k.strip().upper(): v for k, v in (reply_bodies or {}).items() if k.strip()
+        _finding_id(k): v for k, v in (reply_bodies or {}).items() if k.strip()
     }
     if auto and normalized_replies:
         raise PostServiceError(
@@ -496,6 +634,8 @@ def execute_post(
     except FindingError as exc:
         raise PostServiceError(str(exc)) from None
 
+    reviewed = pr_identity_from_run(run)
+
     def _summarized(body: str, active_event: walk_mod.ReviewEvent, commit: str) -> str:
         if not (summary if summary is not None else active_event == "APPROVE"):
             return body
@@ -505,8 +645,26 @@ def execute_post(
         except FindingError as exc:
             raise PostServiceError(str(exc)) from None
         rendered = summary_mod.render_review_summary(
-            run, plan, current, event=active_event, reviewed_commit=commit
+            run,
+            plan,
+            current,
+            event=active_event,
+            reviewed_commit=reviewed.reviewed_head_sha if reviewed else commit,
         )
+        if (
+            summary_only
+            and reviewed
+            and identity
+            and (
+                commit != reviewed.reviewed_head_sha
+                or identity.reviewed_base_sha != reviewed.reviewed_base_sha
+            )
+        ):
+            rendered = (
+                f"**Reviewed `{reviewed.reviewed_base_sha}..{reviewed.reviewed_head_sha}`**\n\n"
+                f"The PR now compares `{identity.reviewed_base_sha}..{commit}`. "
+                "This review covers only the earlier comparison.\n\n" + rendered
+            )
         return summary_mod.with_review_summary(body, rendered)
 
     effective_finding_ids = finding_ids
@@ -540,8 +698,11 @@ def execute_post(
     selected = _select_findings(outcome, effective_finding_ids, include_p2=include_p2)
     saved_cap = int(plan.reporting.get("max_comments") or 10)
     cap = max_comments or saved_cap
+    interactive = walk_interactive and sys.stdin.isatty()
+    explicit = effective_finding_ids is not None or edited_bodies is not None or interactive
     allows_empty_items = (
-        review_event == "APPROVE"
+        summary_only
+        or review_event == "APPROVE"
         or (review_event == "REQUEST_CHANGES" and bool(review_body.strip()))
         or (review_event == "COMMENT" and bool(normalized_replies))
     )
@@ -582,10 +743,10 @@ def execute_post(
         prepared_drafts(
             run,
             selected,
-            cap=cap,
+            cap=max(cap, len(selected)) if explicit else cap,
             saved_cap=saved_cap,
-            use_saved=finding_ids is None or edited_bodies is not None,
-            supplement_unsaved=include_p2 or edited_bodies is not None or bool(normalized_replies),
+            use_saved=True,
+            supplement_unsaved=include_p2 or explicit,
             expected_diff_sha256=plan.target.diff_sha256 if edited_bodies is not None else None,
         )
         if selected
@@ -596,9 +757,8 @@ def execute_post(
         supplied_ids = {k.strip().upper() for k in edited_bodies} | set(normalized_replies)
         if supplied_ids != expected_ids:
             raise PostServiceError("Select the exact open findings to include.")
-        total_selected = len(edited_bodies) + len(normalized_replies)
-        if total_selected > cap or any(not body.strip() for body in edited_bodies.values()):
-            raise PostServiceError(f"Select up to {cap} findings with nonempty comments.")
+        if any(not body.strip() for body in edited_bodies.values()):
+            raise PostServiceError("Comments must be nonempty.")
         if any(
             not (normalized_reply_bodies.get(fid, "")).strip()
             for fid in normalized_replies
@@ -618,6 +778,56 @@ def execute_post(
             for finding, item in zip(selected, items, strict=True)
         ]
 
+    # Key retries by the original selection, before GitHub filters accepted drafts.
+    selection = post_digest(
+        {
+            "drafts": sorted(finding_ids or [])
+            if interactive
+            else sorted(item.finding_id or "" for item in items),
+            "replies": normalized_replies,
+            "body": review_body,
+            "event": review_event,
+            "summary": summary,
+            "walk": interactive,
+        },
+        reviewed,
+    )
+    receipts = run.path / "post-batches" / f"{selection}.json"
+    progress = store.read_json(receipts) if receipts.exists() else {}
+    submission = post_digest(
+        {
+            "drafts": [(item.finding_id, item.body) for item in items],
+            "reply_bodies": normalized_reply_bodies,
+        },
+        reviewed,
+    )
+    if progress.get("complete") and progress.get("submission") == submission:
+        return {
+            "run": run.id,
+            "posted": False,
+            "items": 0,
+            "status": "duplicate",
+            "event": review_event,
+            "message": "Review already posted.",
+        }
+    if progress.get("complete"):
+        progress = {}
+    sent = set(progress.get("sent", []))
+    if prior_action := progress.get("action"):
+        review_event = prior_action
+        allows_empty_items = allows_empty_items or review_event == "APPROVE"
+    if restored := progress.get("walk"):
+        normalized_replies = {
+            fid: tid for fid, tid in restored["replies"].items() if fid in findings_by_upper
+        }
+        normalized_reply_bodies = restored["bodies"]
+        items = [
+            replace(item, body=normalized_reply_bodies[item.finding_id])
+            for item in items
+            if item.finding_id in normalized_reply_bodies
+        ]
+        selected = [f for f in selected if f.id in normalized_reply_bodies]
+
     # Split explicitly targeted thread replies from new review drafts.
     reply_draft_bodies: dict[str, str] = {}
     new_items: list[walk_mod.DraftComment | walk_mod.BodyNote] = []
@@ -632,11 +842,12 @@ def execute_post(
             new_items.append(item)
     items = new_items
 
-    identity = pr_identity_from_run(run)
-    if edited_bodies is not None:
+    identity = reviewed
+    if summary_only or edited_bodies is not None:
         _check_browser_destination(plan, identity)
     warnings: list[str] = []
-    for prev in previous_posts(run):
+    earlier_posts = previous_posts(run)
+    for prev in earlier_posts:
         prev_event = f" {prev['event']}" if prev.get("event") else ""
         warnings.append(
             f"Run #{run.id} was already posted{prev_event} to {prev.get('base_nwo')}#"
@@ -644,19 +855,18 @@ def execute_post(
         )
 
     if markdown_only:
-        preview = walk_mod.walk_items(items, interactive=False, max_comments=cap)
-        payload = walk_mod.build_review_payload(
-            preview.kept,
-            preview.unanchored,
-            _summarized(
-                review_body,
-                review_event,
-                identity.reviewed_head_sha if identity else plan.target.checkout_revision or "",
-            ),
-            commit_id=identity.reviewed_head_sha if identity else "local",
-            event=review_event,
+        preview = walk_mod.walk_items(
+            items, interactive=False, max_comments=len(items) if explicit else cap
         )
-        preview_parts = _review_preview_parts(payload)
+        commit = (
+            identity.reviewed_head_sha if identity else plan.target.checkout_revision or "local"
+        )
+        batches = _batches(
+            preview, [], cap, _summarized(review_body, review_event, commit), review_event, commit
+        )
+        data = [part.payload() for part in batches]
+        payload: dict[str, object] = data[0] if len(data) == 1 else {"batches": data}
+        preview_parts = _batch_preview(batches)
         return {
             "run": run.id,
             "posted": False,
@@ -665,6 +875,8 @@ def execute_post(
             "action_label": walk_mod.review_event_label(review_event),
             "digest": post_digest(payload, identity),
             "items": preview.kept_count,
+            "skipped": preview.skipped,
+            "batches": len(batches),
             "warnings": warnings,
             "markdown": "\n\n".join(preview_parts) + "\n" if preview_parts else "",
         }
@@ -683,9 +895,16 @@ def execute_post(
 
     try:
         snapshot = walk_mod.fetch_delivery_snapshot(repo_root, identity)
-        walk_mod.require_reviewed_snapshot(
-            identity, snapshot.current_head_sha, snapshot.current_base_sha
-        )
+        if summary_only:
+            identity = replace(
+                identity,
+                reviewed_head_sha=snapshot.current_head_sha,
+                reviewed_base_sha=snapshot.current_base_sha,
+            )
+        else:
+            walk_mod.require_reviewed_snapshot(
+                identity, snapshot.current_head_sha, snapshot.current_base_sha
+            )
     except walk_mod.PostError as exc:
         raise PostServiceError(str(exc)) from None
 
@@ -710,11 +929,6 @@ def execute_post(
                 line=thread.effective_line,
                 body=reply_draft_bodies[finding.id],
             )
-        )
-
-    if len(explicit_replies) > cap:
-        raise PostServiceError(
-            f"Selected {len(explicit_replies)} thread replies exceeds max_comments ({cap})."
         )
 
     had_items = bool(items)
@@ -795,7 +1009,7 @@ def execute_post(
 
     def _reload_live_findings() -> dict[str, Finding]:
         reloaded = load_completed_outcome(run)
-        live = {f.id.upper(): f for f in reloaded.findings if f.status == "open"}
+        live = {f.id.upper(): f for f in reloaded.open_findings(include_all_held=True)}
         findings_by_id.clear()
         findings_by_id.update({f.id: f for f in live.values()})
         return live
@@ -807,8 +1021,7 @@ def execute_post(
         revised_in_walk = True
         return rev
 
-    remaining_cap = max(0, cap - len(explicit_replies))
-    interactive = walk_interactive and sys.stdin.isatty()
+    remaining_cap = len(items) if explicit else cap
     walk_res = (
         walk_mod.walk_items(
             items,
@@ -842,7 +1055,46 @@ def execute_post(
             if r.finding_id is None or r.finding_id.upper() in live_after_walk
         ]
     all_replies = [*explicit_replies, *walk_res.replies]
-    deduped_all = had_items and not items
+    walk_choices = {}
+    if interactive:
+        walk_choices = {
+            "replies": {r.finding_id: r.thread_id for r in all_replies},
+            "bodies": {
+                **{r.finding_id: r.body for r in all_replies},
+                **{d.finding_id: d.body for d in walk_res.kept},
+                **dict(zip(walk_res.unanchored_ids, walk_res.unanchored, strict=True)),
+            },
+        }
+    if sent:
+        walk_res.kept = [
+            item for item in walk_res.kept if post_digest(item.to_payload(), identity) not in sent
+        ]
+        walk_res.unanchored = [
+            note
+            for note in walk_res.unanchored
+            if post_digest({"note": note}, identity) not in sent
+        ]
+        all_replies = [
+            reply for reply in all_replies if post_digest(reply.to_payload(), identity) not in sent
+        ]
+    if (
+        sent
+        and not (walk_res.kept or walk_res.unanchored or all_replies)
+        and review_event == "COMMENT"
+        and normalized_replies
+        and not review_body.strip()
+    ):
+        return {
+            "run": run.id,
+            "posted": False,
+            "items": 0,
+            "status": "duplicate",
+            "event": review_event,
+            "message": "No new comments remain after deduplication.",
+        }
+    deduped_all = (
+        had_items and not (walk_res.kept or walk_res.unanchored) and (not items or bool(sent))
+    )
     if (
         not walk_res.kept
         and not walk_res.unanchored
@@ -867,7 +1119,7 @@ def execute_post(
     except walk_mod.PostError as exc:
         raise PostServiceError(str(exc)) from None
 
-    if all_replies and latest.review_threads:
+    if all_replies:
         latest_thread_ids = {thread.thread_id for thread in latest.review_threads}
         for reply in all_replies:
             if reply.thread_id not in latest_thread_ids:
@@ -916,7 +1168,7 @@ def execute_post(
 
     def _assemble(
         active_event: walk_mod.ReviewEvent,
-    ) -> tuple[dict[str, object], bool, str, list[str], str]:
+    ) -> tuple[list[_Batch], bool, str, list[str], str]:
         effective_body = review_body
         if (
             active_event == "REQUEST_CHANGES"
@@ -933,21 +1185,15 @@ def execute_post(
             or effective_body.strip()
             or active_event != "COMMENT"
         )
-        built = walk_mod.build_review_payload(
-            walk_res.kept,
-            walk_res.unanchored,
-            effective_body,
-            commit_id=identity.reviewed_head_sha,
-            event=active_event,
+        batches = _batches(
+            walk_res, all_replies, cap, effective_body, active_event, identity.reviewed_head_sha
         )
-        built_digest = post_digest(built, identity, replies=all_replies)
-        stored_payload: dict[str, object] = dict(built)
-        if all_replies:
-            stored_payload["replies"] = [reply.to_payload() for reply in all_replies]
+        data = [batch.payload() for batch in batches]
+        stored_payload: dict[str, object] = data[0] if len(data) == 1 else {"batches": data}
+        built_digest = post_digest(stored_payload, identity)
         store.write_json(payload_path, stored_payload)
         parts = [
-            *(_review_preview_parts(built) if has_review else []),
-            *_reply_preview_parts(all_replies),
+            *_batch_preview(batches),
             *_overlap_preview_parts(overlaps_by_id, replied_ids=replied_ids),
         ]
         markdown = _build_preview_markdown(
@@ -958,9 +1204,9 @@ def execute_post(
             has_review=has_review,
             reply_count=len(all_replies),
         )
-        return built, has_review, built_digest, parts, markdown
+        return batches, has_review, built_digest, parts, markdown
 
-    payload, has_review, digest, preview_parts, md_preview = _assemble(review_event)
+    batches, has_review, digest, preview_parts, md_preview = _assemble(review_event)
 
     tty_confirm = not auto and confirm_digest is None and sys.stdin.isatty()
     if preview_only or (not auto and confirm_digest is None and not tty_confirm):
@@ -974,6 +1220,8 @@ def execute_post(
             "posted": False,
             "needs_confirmation": True,
             "status": "needs_confirmation",
+            "batches": len(batches),
+            "skipped": walk_res.skipped,
             "event": review_event,
             "action_label": (
                 walk_mod.review_event_label(review_event) if has_review else "Thread replies"
@@ -996,16 +1244,17 @@ def execute_post(
                 command.append("--include-p2")
             for fid in finding_ids or []:
                 command.extend(("--finding", fid))
-            for reply in all_replies:
-                if reply.finding_id:
-                    command.extend(("--reply", f"{reply.finding_id}={reply.thread_id}"))
+            for fid, thread_id in normalized_replies.items():
+                command.extend(("--reply", f"{fid}={thread_id}"))
             if max_comments is not None:
                 command.extend(("--max-comments", str(max_comments)))
             if review_event != "COMMENT":
                 command.extend(("--event", walk_mod.review_event_cli_value(review_event)))
             if review_body:
                 command.extend(("--body", review_body))
-            if summary is not None:
+            if summary_only:
+                command.append("--summary-only")
+            elif summary is not None:
                 command.append("--summary" if summary else "--no-summary")
             command.extend(("--confirm", digest))
             confirmation["confirm_command"] = shlex.join(command)
@@ -1043,6 +1292,9 @@ def execute_post(
             if ans in {"y", "yes"}:
                 approved = True
                 break
+            if summary_only and ans in {"a", "r"}:
+                console.warn("The summary covers an earlier commit. Only a comment applies.")
+                continue
             if ans in {"c", "a", "r"}:
                 choices: dict[str, walk_mod.ReviewEvent] = {
                     "c": "COMMENT",
@@ -1070,7 +1322,7 @@ def execute_post(
                         )
                         continue
                     review_event = chosen
-                    payload, has_review, digest, preview_parts, md_preview = _assemble(review_event)
+                    batches, has_review, digest, preview_parts, md_preview = _assemble(review_event)
                 continue
             approved = False
             break
@@ -1092,7 +1344,7 @@ def execute_post(
     try:
         with store.run_lock(run, "post"):
             if _is_duplicate_submission(
-                previous_posts(run), identity=identity, digest=digest, event=review_event
+                history := previous_posts(run), identity=identity, digest=digest, event=review_event
             ):
                 return {
                     "run": run.id,
@@ -1102,23 +1354,18 @@ def execute_post(
                     "status": "duplicate",
                     "message": "Review already posted.",
                 }
-            if has_review:
-                walk_mod.post_review(repo_root, identity, payload)
-            if all_replies:
-                try:
-                    walk_mod.post_thread_replies(
-                        repo_root,
-                        identity,
-                        all_replies,
-                        verify_snapshot=not has_review,
-                    )
-                except walk_mod.PostError as exc:
-                    if has_review and not isinstance(exc, walk_mod.UnconfirmedPostError):
-                        raise walk_mod.UnconfirmedPostError(
-                            f"GitHub accepted the review, but a thread reply failed: {exc}. "
-                            "Check the pull request before retrying."
-                        ) from None
-                    raise
+            current = store.read_json(receipts) if receipts.exists() else {}
+            if history != earlier_posts or (not current.get("complete") and current != progress):
+                raise PostServiceError(
+                    "More comments were posted. Preview the remaining items again."
+                )
+            progress["submission"] = submission
+            if tty_confirm:
+                progress["action"] = review_event
+                if interactive:
+                    progress["walk"] = walk_choices
+                store.write_json(receipts, progress)
+            _send_batches(receipts, progress, repo_root, identity, latest, batches)
             try:
                 _record_post(
                     run,
@@ -1128,6 +1375,7 @@ def execute_post(
                     event=review_event,
                     reply_threads=[r.thread_id for r in all_replies],
                 )
+                receipts.unlink(missing_ok=True)
             except OSError as exc:
                 audit_error = str(exc)
     except walk_mod.UnconfirmedPostError as exc:
@@ -1143,6 +1391,7 @@ def execute_post(
         "run": run.id,
         "posted": True,
         "status": "posted",
+        "batches": len(batches),
         "event": review_event,
         "action_label": (
             walk_mod.review_event_label(review_event) if has_review else "Thread replies"

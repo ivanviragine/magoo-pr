@@ -31,6 +31,8 @@ def build_report_data(
         "usage": usage,
         "receipts": receipts.model_dump(mode="json"),
         "counts": outcome.counts(),
+        "held_count": len(outcome.held_back),
+        "held_blockers": outcome.held_blockers,
         "status": outcome.status,
         "findings": [f.model_dump(mode="json") for f in outcome.findings],
         "held_back": [h.model_dump(mode="json") for h in outcome.held_back],
@@ -66,6 +68,8 @@ def render_markdown(data: dict[str, Any]) -> str:
     ]
     if held_back:
         lines.append(f"- **Held back by reporting policy:** {len(held_back)}")
+        if data.get("held_blockers"):
+            lines.append(f"- **Held blockers included in the verdict:** {data['held_blockers']}")
     lines.extend(
         [
             f"- **Receipts:** {'PASSED' if data['receipts']['overall_passed'] else 'FAILED'} "

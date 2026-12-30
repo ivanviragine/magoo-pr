@@ -5,9 +5,15 @@ local findings and draft comments for open P0 and P1 findings. P2 findings stay
 visible in the report and require explicit opt-in (`--include-p2`, `--finding`,
 or selecting them in the browser) before they enter a GitHub review batch or
 body-note fallback. Use `--post never` for a review with no delivery step, or
-`--json` to return structured results and suppress delivery. Use `--post walk`
+`--json` to return structured results. JSON mode defaults to no delivery.
+An explicit `--post auto` sends the review and records the result under
+`delivery`. Without a terminal, `--post walk` returns a preview and confirmation
+command. Use `--post walk`
 to review the comments interactively, or explicitly pass `--post auto` for
 unattended delivery.
+
+Use `magoo post last --finding F3 --markdown` to preview a held finding by ID.
+You can also select it in the browser. Held findings remain unchecked by default.
 
 ## Preview and post a completed review
 
@@ -25,7 +31,10 @@ and the review stages that ran. Use **Preview summary** to read it before you
 post. Any main review comment you write goes above the summary. Clear the box
 and leave the main comment blank to post a bare approval.
 **Post review to GitHub** sends the batch after rechecking the reviewed refs and
-existing comments. After GitHub accepts the review, the comment editor shows
+existing comments. Explicit selections can cover any number of findings.
+The configured maximum sets each batch size. The final batch carries the
+verdict. Magoo saves acknowledgements and checks GitHub after a lost
+response so a retry can skip accepted comments. After GitHub accepts the review, the comment editor shows
 the delivery time and a link to the pull request.
 
 For a single comment, use **Post to GitHub** on that draft in the report or
@@ -67,7 +76,10 @@ payload before approving it on an interactive terminal.
   `magoo ui`, where the posting page detects the move and pauses posting. The
   follow-up reviews the current head and marks each earlier open finding
   resolved, with quoted evidence checked against both snapshots, or still open.
-  Post from the follow-up run. A run using a different comparison base can
+  To comment on the earlier review, use `magoo post last --summary-only`
+  or select **Preview earlier commit summary**. The preview names both
+  commits and sends one summary comment without a verdict or inline anchors.
+  A run using a different comparison base can
   preview comments offline and requires a fresh review against the PR's own
   base for delivery.
 - Equivalent discussion and inline comments are skipped. Submitted items carry

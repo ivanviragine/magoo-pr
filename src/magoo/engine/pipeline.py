@@ -50,9 +50,11 @@ from magoo.findings.models import (
     Objection,
     Position,
     ResolvedEvidence,
+    ReviewCheckpoint,
     RunOutcome,
     Status,
     TurnRef,
+    Unclassified,
 )
 from magoo.findings.policy import EXIT_GATE_FAILED, EXIT_HARNESS_ERROR, apply_policy, exit_code_for
 from magoo.method import artifacts as art
@@ -111,6 +113,39 @@ class SessionResult:
     @property
     def trustworthy(self) -> bool:
         return self.receipts.overall_passed and self.outcome is not None
+
+    @property
+    def checkpoint(self) -> ReviewCheckpoint | None:
+        if self.trustworthy:
+            return None
+        return ev.load_checkpoint(self.run_dir, self.run_id, self.plan.plan_id)
+
+
+def _checkpoint(
+    run: store.RunFolder,
+    plan: Plan,
+    phase: str,
+    *,
+    outcome: RunOutcome | None = None,
+    confirmed: Sequence[ConfirmedDraft] = (),
+) -> None:
+    saved = ReviewCheckpoint(
+        run=run.id,
+        plan_id=plan.plan_id,
+        revision=plan.target.checkout_revision or "",
+        phase=phase,
+        outcome=outcome,
+        unclassified=[
+            Unclassified(
+                id=item.draft.id,
+                title=item.draft.title,
+                location=item.draft.location,
+                evidence=item.draft.evidence + "\n" + item.verdict.challenge,
+            )
+            for item in confirmed
+        ],
+    )
+    store.write_json(run.checkpoint, saved.model_dump(mode="json"))
 
 
 def prepare_run(
@@ -196,9 +231,7 @@ def execute_run(
         if state.get("status") == "done":
             saved_result = ev.load_completed_outcome(run)
             saved_receipts = rc.RunReceipts.model_validate(store.read_json(run.receipts))
-            code = state.get("exit_code")
-            if not isinstance(code, int):
-                code = exit_code_for(receipts_passed=True, outcome=saved_result)
+            code = exit_code_for(receipts_passed=True, outcome=saved_result)
             return SessionResult(run.id, code, run.path, plan, saved_receipts, outcome=saved_result)
     if plan.repo_workspace != "owned":
         raise PlanError(
@@ -684,6 +717,9 @@ def execute_run(
                 ci_block=ci_block,
             )
 
+        if outcome is not None and receipts.reconciler.baseline_seal_intact:
+            _checkpoint(run, plan, "synthesizer", outcome=outcome)
+
         if (
             plan.requires_full_phases
             and outcome is not None
@@ -712,6 +748,8 @@ def execute_run(
             receipts.reconciler.baseline_seal_intact = rc.verify_baseline_seal(
                 run, receipts.baseline.sha256
             )
+            if outcome is not None and receipts.reconciler.baseline_seal_intact:
+                _checkpoint(run, plan, "final-challenge", outcome=outcome)
         receipts.evaluate(plan=plan)
         receipts.write(run)
 
@@ -764,9 +802,13 @@ def execute_run(
         receipts.reasons.append(reason)
         with contextlib.suppress(OSError):
             receipts.write(run)
+        partial = ev.load_checkpoint(run.path, run.id, plan.plan_id)
+        code = EXIT_GATE_FAILED if partial else EXIT_HARNESS_ERROR
         with contextlib.suppress(OSError):
-            _finish_run(
-                run, event_log, status="failed", reason=reason, exit_code=EXIT_HARNESS_ERROR
+            _finish_run(run, event_log, status="failed", reason=reason, exit_code=code)
+        if partial:
+            return SessionResult(
+                run.id, code, run.path, plan, receipts, target=target, config=config
             )
         raise
     finally:
@@ -1184,6 +1226,7 @@ def _run_full_stages2_and_3(
             ):
                 evidence_pending_ids.add(d.id)
 
+        _checkpoint(run, plan, "challenger", confirmed=confirmed)
         run.challenge_md.write_text(art.render_challenge_md(ch_parsed.verdicts), encoding="utf-8")
         run.findings_final_md.write_text(art.render_findings_final_md(confirmed), encoding="utf-8")
         challenge_reused = ch_out.reused and evidence_pending_ids == set(
@@ -1783,16 +1826,29 @@ def _run_final_challenge(
             f"{blocker.id} ({blocker.priority or 'priority unverified'}): {blocker.evidence}"
             for blocker in receipt.blockers
         )
-        return None
+    elif not parsed.review_complete:
+        receipt.error = parsed.summary
     if turn.turn_id is None:
         return None
-    if not parsed.review_complete:
-        receipt.error = parsed.summary
-        return None
+    if parsed.review_complete and not receipt.blockers:
+        receipt.status = "confirmed"
+    return _apply_final_decisions(
+        outcome,
+        deferred_by_id,
+        verified_verdicts,
+        reporting,
+        TurnRef(run=run.id, turn=turn.turn_id, participant=seat.id),
+    )
 
-    receipt.status = "confirmed"
-    decisions = {item.id: item for item in verified_verdicts}
-    turn_ref = TurnRef(run=run.id, turn=turn.turn_id, participant=seat.id)
+
+def _apply_final_decisions(
+    outcome: RunOutcome,
+    deferred_by_id: dict[str, _UnreconciledDraft],
+    verdicts: list[FinalChallengeVerdict],
+    reporting: ReportingPolicy,
+    turn_ref: TurnRef,
+) -> RunOutcome:
+    decisions = {item.id: item for item in verdicts}
     verified: list[Finding] = []
     for finding in outcome.raw_findings:
         decision = decisions.get(finding.id)
@@ -1815,7 +1871,7 @@ def _run_final_challenge(
                 details["status"] = decision.verdict
                 details["history"] = [
                     *finding.history,
-                    HistoryEntry(run=run.id, status=decision.verdict, note=decision.evidence),
+                    HistoryEntry(run=turn_ref.run, status=decision.verdict, note=decision.evidence),
                 ]
                 outcome.dropped.append(
                     f"{finding.id} — {decision.verdict} in Phase 9: {decision.evidence}"
@@ -1831,9 +1887,7 @@ def _run_final_challenge(
         verified.append(item.confirmed_finding(decision, turn_ref))
     outcome.raw_findings = verified
     outcome.findings, outcome.held_back = apply_policy(verified, reporting)
-    outcome.status = (
-        "findings" if any(item.status == "open" for item in outcome.findings) else "clean"
-    )
+    outcome.refresh_status()
     return outcome
 
 
@@ -2088,12 +2142,9 @@ def _assemble_outcome(
 
     all_raw = [*(refreshed.get(f.id, f) for f in earlier_findings), *new_findings]
     filtered, held_back = apply_policy(all_raw, reporting)
-    open_filtered = [f for f in filtered if f.status == "open"]
-    status = "findings" if open_filtered else "clean"
-    return RunOutcome(
+    outcome = RunOutcome(
         run=run_id,
         prior=plan.prior,
-        status=status,
         findings=filtered,
         raw_findings=all_raw,
         held_back=held_back,
@@ -2101,6 +2152,8 @@ def _assemble_outcome(
         dropped=list(dropped),
         disagreements=disagreements,
     )
+    outcome.refresh_status()
+    return outcome
 
 
 def _persist_outcome_artifacts(
@@ -2315,6 +2368,14 @@ def run_discuss(
         try:
             _materialize_meta(meta, wt_path)
             snapshots, related_pairs = _restore_related_snapshots(plan, meta)
+            readable = [Path(path) for _, path in related_pairs]
+            if current_draft and len(current_draft.encode()) > prompts.MAX_INLINE_DIFF_BYTES:
+                material = Path(tmp_dir) / "discussion"
+                material.mkdir()
+                draft_file = material / "current-draft.md"
+                draft_file.write_text(current_draft, encoding="utf-8")
+                current_draft = f"Read the complete draft at {draft_file.resolve()}"
+                readable.append(material)
             prompt_text = prompts.dig_prompt(
                 finding_id=finding.id,
                 title=finding.title,
@@ -2338,7 +2399,7 @@ def run_discuss(
                 worktree=wt_path,
                 inputs=inputs,
                 model_cls=DigOutput,
-                readable_dirs=[Path(path) for _, path in related_pairs],
+                readable_dirs=readable,
             )
             if turn_out.parsed is None or turn_out.turn_id is None:
                 raise RuntimeError(turn_out.error or "discussion turn failed")
@@ -2503,9 +2564,7 @@ def apply_finding_revision(
 
     base_outcome.raw_findings = updated_raw
     base_outcome.findings, base_outcome.held_back = apply_policy(updated_raw, reporting)
-    base_outcome.status = (
-        "findings" if any(f.status == "open" for f in base_outcome.findings) else "clean"
-    )
+    base_outcome.refresh_status()
 
     receipts_copy = rc.RunReceipts.model_validate(receipts.model_dump())
     final_md_buf: list[str] = []
@@ -2868,6 +2927,10 @@ def _finish_run(
             EventType.CONVERSATION_FINISHED, status=status, reason=reason, exit_code=exit_code
         )
     finally:
+        if status == "done":
+            with contextlib.suppress(OSError):
+                run.checkpoint.unlink(missing_ok=True)
+                (run.path / "report-incomplete.html").unlink(missing_ok=True)
         run.update_state(
             status=status,
             reason=reason,
@@ -2875,6 +2938,21 @@ def _finish_run(
             exit_code=exit_code,
             pid=None,
         )
+        if status == "failed" and exit_code == EXIT_GATE_FAILED:
+            from magoo.report.browser import render_html
+
+            with contextlib.suppress(store.StoreError, ValueError, OSError):
+                plan = Plan.model_validate(store.read_json(run.plan))
+                receipts = rc.RunReceipts.model_validate(store.read_json(run.receipts))
+                report = render_html(
+                    run,
+                    plan,
+                    receipts,
+                    None,
+                    run_state=run.read_state(),
+                    incomplete_reason=reason or "",
+                )
+                (run.path / "report-incomplete.html").write_text(report, encoding="utf-8")
 
 
 def session_usage_summary(run: store.RunFolder) -> dict[str, Any]:

@@ -161,6 +161,24 @@ class RunReceipts(_Model):
     def write(self, run: store.RunFolder) -> None:
         store.write_json(run.receipts, self.model_dump(mode="json"))
 
+    @property
+    def failed_phase(self) -> str | None:
+        if self.overall_passed:
+            return None
+        if self.baseline.status not in {"confirmed", "skipped"}:
+            return "baseline"
+        if not self.reviewers or any(
+            seat.status != "confirmed" or seat.lenses_missing for seat in self.reviewers
+        ):
+            return "reviewer"
+        if self.challenger.status not in {"confirmed", "skipped"} or self.challenger.missing_ids:
+            return "challenger"
+        if self.reconciler.status not in {"confirmed", "skipped"} or self.reconciler.missing_ids:
+            return "synthesizer"
+        if not self.final_challenge or self.final_challenge.status != "confirmed":
+            return "final-challenge"
+        return "verification"
+
     def evaluate(self, *, plan: Plan | None = None) -> None:
         """Compute ``overall_passed``, ``firewall_status``, ``reasons``, and ``warnings``."""
         reasons: list[str] = []

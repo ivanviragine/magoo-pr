@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import signal
+import sys
 import threading
 from pathlib import Path
 from typing import Annotated, Any, NoReturn
@@ -67,7 +69,8 @@ def _run(
         except (GitError, OSError) as exc:
             _exit_error(str(exc), as_json=as_json, cause=exc)
 
-        # JSON output suppresses delivery below. Keep an approved plan's previewed mode.
+        # Preserve preview identity. JSON delivery requires an explicit option.
+        requested_post = overrides.get("post")
         if as_json and plan_id is None:
             overrides.setdefault("post", "never")
 
@@ -199,27 +202,27 @@ def _run(
             signal.signal(signal.SIGINT, prev_sigint)
             signal.signal(signal.SIGTERM, prev_sigterm)
 
+        mode = config.post if not as_json or requested_post else "never"
+        with contextlib.redirect_stdout(sys.stderr) if as_json else contextlib.nullcontext():
+            delivery_exit, delivery = _handle_delivery(
+                result, repo_root=repo_root, post_mode=mode, post_mod=post_mod
+            )
         if as_json:
-            console.raw(_as_json(result))
+            console.raw(_as_json(result, delivery=delivery))
         else:
             render_result(result)
-            delivery_exit = _handle_delivery(
-                result, repo_root=repo_root, post_mode=config.post, post_mod=post_mod
-            )
-            if delivery_exit is not None:
-                raise typer.Exit(delivery_exit)
-
-        raise typer.Exit(result.exit_code)
+        raise typer.Exit(result.exit_code if delivery_exit is None else delivery_exit)
 
 
-def _handle_delivery(result: Any, *, repo_root: Path, post_mode: str, post_mod: Any) -> int | None:
-    if post_mode == "never" or not result.trustworthy:
-        return None
-    if result.outcome is None:
-        return None
+def _handle_delivery(
+    result: Any, *, repo_root: Path, post_mode: str, post_mod: Any
+) -> tuple[int | None, dict[str, Any]]:
+    skipped = {"mode": post_mode, "status": "skipped", "posted": False, "items": 0}
+    if post_mode == "never" or not result.trustworthy or result.outcome is None:
+        return None, skipped
     open_findings = [f for f in result.outcome.findings if f.status == "open"]
     if not open_findings:
-        return None
+        return None, {**skipped, "status": "no_comments"}
     if post_mode == "draft":
         if any(f.priority in post_mod.DEFAULT_DRAFT_PRIORITIES for f in open_findings):
             console.hint(f"Walk or post drafted comments later: magoo post {result.run_id} --walk")
@@ -228,7 +231,7 @@ def _handle_delivery(result: Any, *, repo_root: Path, post_mode: str, post_mod: 
                 "No P0/P1 drafts created; include P2 findings with: "
                 f"magoo post {result.run_id} --include-p2 --walk"
             )
-        return None
+        return None, {**skipped, "status": "draft"}
     from magoo import store
     from magoo.engine.pipeline import apply_finding_revision, run_dig, run_discuss
     from magoo.findings.policy import EXIT_DELIVERY_FAILED
@@ -240,7 +243,13 @@ def _handle_delivery(result: Any, *, repo_root: Path, post_mode: str, post_mod: 
         nonlocal revised_exit_code
         rev = apply_finding_revision(run_folder, fid, discussion_id=did)
         if isinstance(rev.get("exit_code"), int) and not isinstance(rev.get("exit_code"), bool):
-            revised_exit_code = rev["exit_code"]
+            from magoo.engine.receipts import RunReceipts
+            from magoo.findings.evidence import load_completed_outcome
+
+            refreshed = load_completed_outcome(run_folder)
+            result.receipts = RunReceipts.model_validate(store.read_json(run_folder.receipts))
+            revised_exit_code = result.exit_code = rev["exit_code"]
+            result.outcome = refreshed
         return rev
 
     try:
@@ -256,13 +265,15 @@ def _handle_delivery(result: Any, *, repo_root: Path, post_mode: str, post_mod: 
             apply_revision_fn=_apply_revision,
         )
     except post_mod.PostServiceError as exc:
-        res = {"status": exc.status, "error": str(exc)}
+        res = {"status": exc.status, "error": str(exc), "items": exc.sent, "posted": bool(exc.sent)}
     except (store.StoreError, OSError) as exc:
         res = {"status": "failed", "error": str(exc)}
 
+    delivery = {**skipped, **res}
     try:
         run_folder.update_state(
             delivery={
+                "items": delivery["items"],
                 "at": store.now(),
                 "mode": post_mode,
                 "status": res["status"],
@@ -277,22 +288,35 @@ def _handle_delivery(result: Any, *, repo_root: Path, post_mode: str, post_mod: 
     if res["status"] in {"failed", "unconfirmed"}:
         console.error(str(res["error"]))
         if post_mode == "auto":
-            return EXIT_DELIVERY_FAILED
+            return EXIT_DELIVERY_FAILED, delivery
     elif res.get("posted"):
         console.success(f"Posted {res['items']} review item(s) to {res['pr']}.")
     elif res.get("needs_confirmation"):
         console.warn(f"Non-interactive post refused; run: {res['confirm_command']}")
     elif res.get("message"):
         console.info(str(res["message"]))
-    return revised_exit_code
+    return revised_exit_code, delivery
 
 
-def _as_json(result: Any) -> str:
-    outcome = result.outcome if result.trustworthy else None
+def _as_json(result: Any, *, delivery: dict[str, Any] | None = None) -> str:
+    checkpoint = result.checkpoint if not result.trustworthy else None
+    outcome = result.outcome if result.trustworthy else (checkpoint.outcome if checkpoint else None)
+    partial = (
+        {
+            "failed_phase": result.receipts.failed_phase,
+            "saved_phase": checkpoint.phase if checkpoint else None,
+            "unclassified": [row.model_dump(mode="json") for row in checkpoint.unclassified]
+            if checkpoint
+            else [],
+        }
+        if not result.trustworthy
+        else {}
+    )
     return json.dumps(
         {
             "run": result.run_id,
             "exit_code": result.exit_code,
+            **({"delivery": delivery} if delivery is not None else {}),
             "trustworthy": result.trustworthy,
             "gate_passed": result.receipts.overall_passed,
             "gate_reasons": result.receipts.reasons,
@@ -300,7 +324,8 @@ def _as_json(result: Any) -> str:
             "firewall_intact": result.receipts.firewall_status == "confirmed"
             if result.receipts.firewall_status in {"confirmed", "failed"}
             else None,
-            "classification_status": outcome.status if outcome else None,
+            **partial,
+            "classification_status": outcome.status if outcome and result.trustworthy else None,
             "classification_errors": [],
             "raw_findings_count": len(outcome.raw_findings) if outcome else 0,
             "launch": None,
@@ -319,7 +344,9 @@ def _as_json(result: Any) -> str:
             "receipts": result.receipts.model_dump(mode="json"),
             "target": result.plan.target.model_dump(mode="json"),
             "counts": outcome.counts() if outcome else {},
-            "status": outcome.status if outcome else None,
+            "held_count": len(outcome.held_back) if outcome else 0,
+            "held_blockers": outcome.held_blockers if outcome else 0,
+            "status": outcome.status if outcome and result.trustworthy else "incomplete",
             "findings": [{**f.model_dump(mode="json"), "body": f.body} for f in outcome.findings]
             if outcome
             else [],
@@ -330,7 +357,9 @@ def _as_json(result: Any) -> str:
             else [],
             "run_dir": str(result.run_dir),
             "scratchpad": str(result.run_dir),
-            "html": str(result.run_dir / "report.html"),
+            "html": str(
+                result.run_dir / ("report.html" if result.trustworthy else "report-incomplete.html")
+            ),
         },
         indent=2,
         ensure_ascii=False,

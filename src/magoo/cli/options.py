@@ -277,7 +277,9 @@ KeepWorktree = Annotated[
 ]
 Json = Annotated[
     bool,
-    typer.Option("--json", help="Emit one JSON document on stdout. Implies --post never."),
+    typer.Option(
+        "--json", help="Emit one JSON document. Only an explicit --post option enables delivery."
+    ),
 ]
 
 

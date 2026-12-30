@@ -1124,6 +1124,13 @@ def test_browser_follow_up_rechecks_findings_after_the_pr_moves(
     status, stale = _request(server, "/api/preview-post", {"run": first, "bodies": {"F1": "Fix"}})
     assert status == 400 and "follow-up review of the new commits" in stale["error"]
 
+    status, summary = _request(
+        server, "/api/preview-post", {"run": first, "event": "COMMENT", "summary": True}
+    )
+    assert status == 200, summary
+    assert moved_status["reviewed_head"] in summary["markdown"]
+    assert moved_status["current_head"] in summary["markdown"]
+    assert summary["items"] == 0 and summary["event"] == "COMMENT"
     # A follow-up must point at a completed review of the same pull request.
     assert _request(server, "/api/follow-up", {"tab": 1, "run": 999})[0] == 400
     options = {"tab": 1, "target": "123", "tool": "claude", "prior": 999}
@@ -1546,14 +1553,11 @@ def test_browser_explicit_approve_clean_run_and_request_changes_confirmation(
     status, drafts = _request(server, f"/api/drafts?run={run_id}")
     assert status == 200, drafts
     held_summary = drafts["approval_summary"]["markdown"]
-    assert (
-        "**Bottom line:** No open findings met the reporting policy. P0: 0 · P1: 0 · P2: 0"
-        in held_summary
-    )
-    assert (
-        "and found no open findings that met the reporting policy. "
-        "The reporting policy held back 1 finding."
-    ) in held_summary
+    assert "**Bottom line:** 1 finding to fix before merge. P0: 0 · P1: 1" in held_summary
+    assert "The reporting policy held back 1 finding." in held_summary
+    (draft,) = drafts["comments"]
+    assert draft["id"] == held["id"] and not draft["preselected"]
+    assert draft["held_reason"] == "confidence 0.5 is below 0.8"
     assert "Nothing to change to merge." not in held_summary
 
 
