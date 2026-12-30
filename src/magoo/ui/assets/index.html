@@ -486,8 +486,11 @@
   </dialog>
   <dialog id="ask-panel" aria-labelledby="ask-title">
     <header class="actions">
-      <img src="/magoo-logo.png" width="30" height="30" alt="">
-      <h2 id="ask-title">Ask Magoo</h2>
+      <div class="ask-heading">
+        <img src="/magoo-logo.png" width="30" height="30" alt="">
+        <h2 id="ask-title">Ask Magoo</h2>
+        <span id="ask-tool-icon" role="img" hidden></span>
+      </div>
       <button id="ask-new" type="button">New chat</button>
       <button id="ask-expand" type="button" aria-label="Expand chat" title="Expand chat">⤢</button>
       <button id="ask-close" type="button" aria-label="Close Ask Magoo">×</button>

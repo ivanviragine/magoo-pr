@@ -457,10 +457,21 @@ def test_ask_magoo(
         )
 
     monkeypatch.setattr(api, "ask", reply)
+    server.workspace.tools["codex"] = {"id": "codex", "name": "Codex", "models": []}
+    page.reload()
     page.set_viewport_size({"width": width, "height": 800})
+    expect(page.locator('#tool option[value="codex"]')).to_have_count(1)
     page.keyboard.press("Control+k")
     panel = page.locator("#ask-panel")
     expect(panel).to_be_visible()
+    tool = panel.get_by_label("AI tool")
+    indicator = panel.locator("#ask-tool-icon")
+    expect(indicator).to_have_attribute("aria-label", "Claude Code")
+    tool.select_option("codex")
+    expect(panel.get_by_role("img", name="Codex").locator("svg")).to_have_attribute(
+        "data-tool", "codex"
+    )
+    tool.select_option("claude")
     expect(panel.locator("#ask-light")).to_have_attribute("aria-pressed", "true")
     if width > 680:
         grip = panel.locator("#ask-resize")
@@ -484,6 +495,8 @@ def test_ask_magoo(
     expect(panel.locator(".markdown a")).to_have_attribute("rel", "noopener noreferrer")
     assert "Live GitHub discussion" not in calls[0]
     expect(page.locator("#ask-settings")).to_be_hidden()
+    expect(indicator).to_be_visible()
+    expect(panel.locator("#ask-log .ai-tool-icon")).to_have_attribute("data-tool", "claude")
     page.locator("#ask-question").fill("Why?")
     page.keyboard.press("Escape")
     expect(panel).to_be_hidden()

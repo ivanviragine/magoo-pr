@@ -179,7 +179,8 @@ the editor. Both checks work with unsaved edits.
 ## Ask Magoo
 
 Open **Ask Magoo** in `magoo ui` with **⌘K** or **Ctrl+K**. Choose an installed
-AI tool and optionally a model and reasoning effort. Opening the drawer
+AI tool and optionally a model and reasoning effort. The chat header and each
+reply show the tool’s icon. Opening the drawer
 starts no model. Close with **Esc** and reopen to continue. **Stop** cancels a
 reply. **New chat** clears this conversation and lets you change scope.
 Replies render Markdown, including code, tables and links. On desktop,
