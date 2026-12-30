@@ -105,3 +105,6 @@ markers = [
 [tool.coverage.run]
 source = ["magoo"]
 omit = ["tests/*"]
+
+[tool.uv.sources]
+crossby = { git = "https://github.com/ivanviragine/crossby", branch = "crossby-limits-cleanup" }
