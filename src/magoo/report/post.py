@@ -539,23 +539,22 @@ def _send_batches(
                     f"{len(sent)} item(s) already sent. {exc}", status=status, sent=len(sent)
                 ) from None
             raise
-        if len(units) > 1 or reply or sent or progress.get("walk"):
-            comments = unit.get("comments") or []
-            if reply:
-                sent.add(post_digest(unit, identity))
-            elif isinstance(comments, list):
-                sent.update(post_digest(comment, identity) for comment in comments)
-            sent.update(post_digest({"note": note}, identity) for note in notes)
-            try:
-                store.write_json(
-                    receipts,
-                    {**progress, "sent": sorted(sent), "complete": index + 1 == len(units)},
-                )
-            except OSError as exc:
-                raise PostServiceError(
-                    f"{len(sent)} item(s) already sent. Could not save delivery progress: {exc}",
-                    sent=len(sent),
-                ) from None
+        comments = unit.get("comments") or []
+        if reply:
+            sent.add(post_digest(unit, identity))
+        elif isinstance(comments, list):
+            sent.update(post_digest(comment, identity) for comment in comments)
+        sent.update(post_digest({"note": note}, identity) for note in notes)
+        try:
+            store.write_json(
+                receipts,
+                {**progress, "sent": sorted(sent), "complete": index + 1 == len(units)},
+            )
+        except OSError as exc:
+            raise PostServiceError(
+                f"{len(sent)} item(s) already sent. Could not save delivery progress: {exc}",
+                sent=len(sent),
+            ) from None
 
 
 def execute_post(
@@ -782,9 +781,10 @@ def execute_post(
     # Key retries by the original selection, before GitHub filters accepted drafts.
     selection = post_digest(
         {
-            "drafts": [(item.finding_id, item.body) for item in items],
+            "drafts": sorted(finding_ids or [])
+            if interactive
+            else sorted(item.finding_id or "" for item in items),
             "replies": normalized_replies,
-            "reply_bodies": normalized_reply_bodies,
             "body": review_body,
             "event": review_event,
             "summary": summary,
@@ -794,7 +794,14 @@ def execute_post(
     )
     receipts = run.path / "post-batches" / f"{selection}.json"
     progress = store.read_json(receipts) if receipts.exists() else {}
-    if progress.get("complete"):
+    submission = post_digest(
+        {
+            "drafts": [(item.finding_id, item.body) for item in items],
+            "reply_bodies": normalized_reply_bodies,
+        },
+        reviewed,
+    )
+    if progress.get("complete") and progress.get("submission") == submission:
         return {
             "run": run.id,
             "posted": False,
@@ -803,10 +810,16 @@ def execute_post(
             "event": review_event,
             "message": "Review already posted.",
         }
+    if progress.get("complete"):
+        progress = {}
     sent = set(progress.get("sent", []))
+    if prior_action := progress.get("action"):
+        review_event = prior_action
+        allows_empty_items = allows_empty_items or review_event == "APPROVE"
     if restored := progress.get("walk"):
-        review_event = restored["event"]
-        normalized_replies = restored["replies"]
+        normalized_replies = {
+            fid: tid for fid, tid in restored["replies"].items() if fid in findings_by_upper
+        }
         normalized_reply_bodies = restored["bodies"]
         items = [
             replace(item, body=normalized_reply_bodies[item.finding_id])
@@ -833,7 +846,8 @@ def execute_post(
     if summary_only or edited_bodies is not None:
         _check_browser_destination(plan, identity)
     warnings: list[str] = []
-    for prev in previous_posts(run):
+    earlier_posts = previous_posts(run)
+    for prev in earlier_posts:
         prev_event = f" {prev['event']}" if prev.get("event") else ""
         warnings.append(
             f"Run #{run.id} was already posted{prev_event} to {prev.get('base_nwo')}#"
@@ -1330,7 +1344,7 @@ def execute_post(
     try:
         with store.run_lock(run, "post"):
             if _is_duplicate_submission(
-                previous_posts(run), identity=identity, digest=digest, event=review_event
+                history := previous_posts(run), identity=identity, digest=digest, event=review_event
             ):
                 return {
                     "run": run.id,
@@ -1340,12 +1354,17 @@ def execute_post(
                     "status": "duplicate",
                     "message": "Review already posted.",
                 }
-            if (store.read_json(receipts) if receipts.exists() else {}) != progress:
+            current = store.read_json(receipts) if receipts.exists() else {}
+            if history != earlier_posts or (not current.get("complete") and current != progress):
                 raise PostServiceError(
                     "More comments were posted. Preview the remaining items again."
                 )
-            if interactive:
-                progress["walk"] = {**walk_choices, "event": review_event}
+            progress["submission"] = submission
+            if tty_confirm:
+                progress["action"] = review_event
+                if interactive:
+                    progress["walk"] = walk_choices
+                store.write_json(receipts, progress)
             _send_batches(receipts, progress, repo_root, identity, latest, batches)
             try:
                 _record_post(

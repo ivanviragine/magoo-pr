@@ -215,20 +215,21 @@ def cmd_report(
         if (open_browser or as_json) and plan is not None:
             # Keep diagnostics separate from the artifacts written by a running review.
             diagnostic = folder.path / "report-incomplete.html"
-            diagnostic.write_text(
-                render_html(
-                    folder,
-                    plan,
-                    receipts,
-                    None,
-                    run_state=state,
-                    incomplete_reason=str(exc),
-                ),
-                encoding="utf-8",
-            )
-            if open_browser and not as_json:
-                webbrowser.open(diagnostic.as_uri())
-                console.info(f"Opened {diagnostic}")
+            with contextlib.suppress(OSError):
+                diagnostic.write_text(
+                    render_html(
+                        folder,
+                        plan,
+                        receipts,
+                        None,
+                        run_state=state,
+                        incomplete_reason=str(exc),
+                    ),
+                    encoding="utf-8",
+                )
+                if open_browser and not as_json:
+                    webbrowser.open(diagnostic.as_uri())
+                    console.info(f"Opened {diagnostic}")
         if plan and receipts and state.get("status") in {"failed", "partial", "stopped"}:
             from magoo.cli.review import _as_json
             from magoo.engine.pipeline import SessionResult

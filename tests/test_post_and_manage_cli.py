@@ -761,6 +761,7 @@ def test_explicit_batches_resume_after_rejection_and_reconcile_missing_response(
     }
     unrelated = post.execute_post(run, preview_only=True, **other)
     assert post.execute_post(run, confirm_digest=unrelated["digest"], **other)["posted"]
+    options["edited_bodies"]["F11"] = "corrected 11"
     refreshed = post.execute_post(run, preview_only=True, **options)
     assert refreshed["items"] == 2 and "reply" not in refreshed["markdown"]
     result = post.execute_post(run, confirm_digest=refreshed["digest"], **options)
@@ -785,7 +786,8 @@ def test_explicit_batches_resume_after_rejection_and_reconcile_missing_response(
     assert len(replies) == 3
     assert [item["event"] for item in submitted] == ["COMMENT", "REQUEST_CHANGES"]
     assert [c["body"] for item in submitted for c in item["comments"]] == [
-        f"edit {i}" for i in range(1, 12)
+        *(f"edit {i}" for i in range(1, 11)),
+        "corrected 11",
     ]
 
 
