@@ -323,12 +323,19 @@ function mountReviewer(reviewer) {
   };
   for (const box of boxes) box.addEventListener("change", syncLenses);
   card.syncCustom();
-  const testLabel = document.createElement("label");
-  testLabel.textContent = "Tests in a separate checkout (one command per line)";
-  const tests = document.createElement("textarea");
-  tests.rows = 2;
-  tests.value = (reviewer.tests || []).join("\n");
-  testLabel.append(tests);
+  const testLabel = document.createElement("div");
+  const addTest = () => testLabel.insertBefore(testCommand(""), add);
+  const add = makeButton("Add test in a separate checkout", addTest);
+  function testCommand(value) {
+    const row = document.createElement("label");
+    row.textContent = "Test command";
+    const area = document.createElement("textarea");
+    area.rows = 2;
+    area.value = value;
+    row.append(area);
+    return row;
+  }
+  testLabel.append(...(reviewer.tests || []).map(testCommand), add);
   card.append(name, seat, choice, grid, customCaption, customGrid, checklists, testLabel, remove);
   card.read = () => {
     const ids = assignedIds();
@@ -341,7 +348,7 @@ function mountReviewer(reviewer) {
       const text = area.value.trim();
       if (text && text !== area.dataset.baseline) lens_instructions[id] = text;
     }
-    return {...seat.read(), id: idInput.value.trim(), lenses, lens_instructions, tests: tests.value.split("\n").filter(line => line.trim())};
+    return {...seat.read(), id: idInput.value.trim(), lenses, lens_instructions, tests: [...testLabel.querySelectorAll("textarea")].map(t => t.value).filter(t => t.trim())};
   };
   return card;
 }
@@ -498,21 +505,17 @@ function drawRecipe() {
 
   const describe = seat => seat.model || seat.tool || "Default tool";
   const baseline = doc.baseline || doc.challenger;
-  const parallel = baseline.tool === "claude";
-  const timing = !baseline.tool ? "Timing by tool" : parallel ? "Parallel" : "First";
   const baselineNode = stageButton("baseline",
-    (doc.baseline ? describe(baseline) : "Uses challenger") + " · " + timing);
-  $("recipe-baseline").hidden = parallel;
-  $("recipe-baseline").replaceChildren(...(parallel ? [] : [baselineNode]));
-  $("reviewer-group-title").textContent = parallel ? "Parallel review"
-    : cards.length === 1 ? "Reviewer" : "Parallel reviewers";
+    (doc.baseline ? describe(baseline) : "Uses challenger") + " · Parallel");
+  $("recipe-baseline").hidden = true;
+  $("reviewer-group-title").textContent = "Parallel review";
   const reviewers = doc.reviewers.map((seat, i) => {
     const n = seat.lenses === "all" ? config.lenses.length : seat.lenses.length;
     return stageButton(cards[i], describe(seat) + " · " + n + (n === 1 ? " lens" : " lenses"),
       reviewerTitle(seat.id));
   });
   if (reviewers.length % 2) reviewers.at(-1).classList.add("full-row");
-  $("recipe-reviewers").replaceChildren(...(parallel ? [baselineNode] : []), ...reviewers);
+  $("recipe-reviewers").replaceChildren(baselineNode, ...reviewers);
   const final = doc.final_challenge;
   const finalLabel = !final ? "Inherits challenger"
     : final.model || final.tool || (Object.hasOwn(final, "model") ? "Default model" : "Challenger model · overrides");

@@ -256,7 +256,7 @@ def execute_run(
         project=repo_root,
         diff_lines=len(diff_text.splitlines()),
         rejected_dir=run.rejected_outputs,
-        inspection_range=plan.target.inspection_range,
+        inspection_range=meta.get("inspection_range"),
     )
 
     def _progress(msg: str) -> None:
@@ -439,16 +439,20 @@ def execute_run(
                 from magoo.engine.testing import run_tests
 
                 log_dir = run.path / "test-results" / seat.id
-                test_results = run_tests(
-                    repo_root,
-                    checkout_revision,
-                    meta,
-                    log_dir,
-                    seat.tests,
-                    stop_event,
-                    plan.turn_timeout,
-                )
-                test_dirs.append(log_dir)
+                try:
+                    test_results = run_tests(
+                        repo_root,
+                        checkout_revision,
+                        meta,
+                        log_dir,
+                        seat.tests,
+                        stop_event,
+                        plan.turn_timeout,
+                    )
+                    test_dirs.append(log_dir)
+                except (OSError, RuntimeError) as exc:
+                    test_results = f"\n\nRecipe tests could not run. {exc}"
+                    _progress(f"{seat.id}: {test_results.strip()}")
             prompt_text = prompts.reviewer_prompt(
                 seat_id=seat.id,
                 lenses=seat.lenses,
@@ -2366,7 +2370,7 @@ def run_discuss(
         initial_turn_counter=max_turn,
         project=repo_root,
         rejected_dir=run.rejected_outputs,
-        inspection_range=plan.target.inspection_range,
+        inspection_range=meta.get("inspection_range"),
     )
 
     with tempfile.TemporaryDirectory(prefix="magoo-dig-") as tmp_dir:
@@ -2604,7 +2608,7 @@ def apply_finding_revision(
                 initial_turn_counter=max_turn,
                 project=repo_root,
                 rejected_dir=run.rejected_outputs,
-                inspection_range=plan.target.inspection_range,
+                inspection_range=meta.get("inspection_range"),
             )
             final_seat = plan.final_challenge_seat()
             target_summary = (

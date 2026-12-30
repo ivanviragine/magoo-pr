@@ -491,13 +491,15 @@ def test_all_review_backends_use_owned_workspaces_and_the_pinned_tree(
         assert all((checkout / path).is_file() for path in hook_paths)
         if request.allow_skills:
             assert isinstance(request.workspace, api.OwnedWorkspace)
-            assert request.readable_dirs == (checkout.resolve(),)
+            assert checkout.resolve() in request.readable_dirs
+            assert (request.readable_dirs[-1] / "target.diff").read_text() == target.diff
             assert all(not (request.workspace.path / item).exists() for item in hook_paths)
             preview_workspaces.append(request.workspace.path)
         elif isinstance(request.workspace, api.ProjectWorkspace):
             assert request.workspace.path == checkout
         else:
-            assert request.readable_dirs == (checkout.resolve(),)
+            assert checkout.resolve() in request.readable_dirs
+            assert (request.readable_dirs[-1] / "target.diff").read_text() == target.diff
         return _preflight(request)
 
     plan, inputs = build_plan(
@@ -566,6 +568,7 @@ def test_selected_tests_use_the_pinned_staged_tree_in_independent_copies(
         "name: selected\nreviewers:\n"
         + "".join(
             f"  - id: {seat}\n    tests:\n      - test ! -f marker && touch marker"
+            " && git branch private-test-ref"
             f" && echo {seat} && cat zz-last && pwd > '{tmp_path}/{seat}'\n"
             for seat in ("one", "two")
         )
@@ -591,6 +594,7 @@ def test_selected_tests_use_the_pinned_staged_tree_in_independent_copies(
         if "Phases 2-4" in p:
             seat = "one" if "reviewer `one`" in p else "two"
             assert git_read(run.worktree, "git_status")
+            assert "SYMBOL_BEYOND_300" in git_read(run.worktree, "git_diff", staged=True)
             assert "zz-last" in "".join(search(run.worktree, "SYMBOL_BEYOND_300"))
             with pytest.raises(ValueError):
                 git_read(run.worktree, "git_reset")
@@ -610,6 +614,7 @@ def test_selected_tests_use_the_pinned_staged_tree_in_independent_copies(
 
     result = pipeline.execute_run(run, ask=ask, target=target, config=config)
     assert result.trustworthy, run.read_state()
+    assert not git("branch", "--list", "private-test-ref", cwd=repo).strip()
     assert not (repo / "marker").exists() and (repo / "zz-last").read_text() == "UNSTAGED"
 
 

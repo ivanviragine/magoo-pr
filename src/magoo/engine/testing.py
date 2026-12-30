@@ -12,7 +12,7 @@ from time import monotonic
 from typing import Any
 
 from magoo.engine.runner import StoppedError
-from magoo.sandbox.worktree import temporary_checkout
+from magoo.sandbox.worktree import test_checkout
 
 
 def run_tests(
@@ -27,7 +27,7 @@ def run_tests(
     """Return the outcome and readable log paths only to the requesting reviewer."""
     logs.mkdir(parents=True, exist_ok=True)
     results = ["\n\n## Recipe test results (separate checkout)"]
-    with temporary_checkout(root, revision, meta) as checkout:
+    with test_checkout(root, revision, meta) as checkout:
         for i, command in enumerate(commands, 1):
             if cancel.is_set():
                 raise StoppedError()
@@ -51,12 +51,12 @@ def run_tests(
                         "timed out" if process.returncode is None else f"exit {process.returncode}"
                     )
                 finally:
-                    if process.poll() is None:
-                        if os.name == "posix":
-                            with contextlib.suppress(ProcessLookupError):
-                                os.killpg(process.pid, signal.SIGKILL)
-                        else:
-                            process.kill()
-                        process.wait()
+                    if os.name == "posix":
+                        # Shell commands may leave background helpers using this checkout.
+                        with contextlib.suppress(ProcessLookupError):
+                            os.killpg(process.pid, signal.SIGKILL)
+                    elif process.poll() is None:
+                        process.kill()
+                    process.wait()
             results.append(f"- {command} → {status}. Read {log}")
     return "\n".join(results)

@@ -80,7 +80,7 @@ def test_a_failed_gate_names_its_reasons_and_warns_about_legacy_receipts(
     assert "<span class='chip bad'>Review gates not passed</span>" in html
     assert "<section class='callout bad'><h3>Gate reasons</h3>" in html
     assert "<section class='callout warn'><h3>Warnings</h3>" in html
-    assert "<span class='chip warn'>unverified</span>" in html
+    assert "seal intact" in html
     # Backticked seat names read as code, and nothing else is let through as markup.
     assert "Reviewer <code>main</code> missed assigned lenses: billing" in html
     risky = _receipts(overall_passed=False, reasons=["<img src=x onerror=alert(1)> `<b>`"])

@@ -465,8 +465,12 @@ def _review_evidence(
             ),
             _fact(
                 "First-pass answer",
-                _chip(receipts.firewall_status),
-                _esc(f"seal {seal_label}"),
+                _chip(receipts.baseline.status),
+                _esc(
+                    f"seal {seal_label}"
+                    if receipts.baseline.status == "confirmed"
+                    else "not sealed"
+                ),
             ),
             _fact(
                 "Existing CI evidence",

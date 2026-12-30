@@ -538,7 +538,6 @@ def resolve_run_config(
         all_seats: list[Seat] = [
             *recipe.reviewers,
             recipe.challenger,
-            *([recipe.baseline] if recipe.baseline else []),
             *([recipe.synthesizer] if recipe.synthesizer else []),
             recipe.effective_final_challenge(),
         ]

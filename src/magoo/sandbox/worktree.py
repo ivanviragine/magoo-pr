@@ -122,7 +122,13 @@ def materialize_meta(meta: dict[str, Any], worktree: Path) -> None:
             )
             patch_file.write_bytes(patch_bytes)
             try:
-                run_git("apply", "--whitespace=nowarn", str(patch_file), cwd=worktree)
+                run_git(
+                    "apply",
+                    *(["--index"] if meta.get("staged") else []),
+                    "--whitespace=nowarn",
+                    str(patch_file),
+                    cwd=worktree,
+                )
             except GitError as exc:
                 log.warning("sandbox.patch_retry_3way", error=str(exc))
                 run_git("apply", "--3way", "--whitespace=nowarn", str(patch_file), cwd=worktree)
@@ -134,6 +140,17 @@ def materialize_meta(meta: dict[str, Any], worktree: Path) -> None:
             mode=int(entry["mode"]),
         )
         write_untracked_snapshot(worktree, snap)
+
+
+@contextlib.contextmanager
+def test_checkout(root: Path, revision: str, material: dict[str, Any]) -> Iterator[Path]:
+    """Share existing Git objects while keeping each test seat's refs and index private."""
+    with tempfile.TemporaryDirectory(prefix="magoo-tests-") as parent:
+        checkout = Path(parent) / "checkout"
+        run_git("clone", "--shared", "--no-checkout", str(root), str(checkout), cwd=root)
+        run_git("checkout", "--detach", revision, cwd=checkout)
+        materialize_meta(material, checkout)
+        yield checkout
 
 
 @contextlib.contextmanager

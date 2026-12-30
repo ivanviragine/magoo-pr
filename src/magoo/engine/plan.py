@@ -107,16 +107,6 @@ class PlanTargetSummary(_Model):
     ci_status: CIStatus = "missing"
     pull_request: dict[str, Any] | None = None
 
-    @property
-    def inspection_range(self) -> str | None:
-        if (
-            self.base_revision
-            and self.checkout_revision
-            and self.base_revision != self.checkout_revision
-        ):
-            return f"{self.base_revision}..{self.checkout_revision}"
-        return None
-
 
 class PlanLens(_Model):
     """A project checklist saved with the plan that used it."""
@@ -241,7 +231,14 @@ def _digest(data: Any) -> str:
 
 def capture_target_material(target: ReviewTarget) -> dict[str, Any]:
     """Freeze the review inputs shared by approval and worktree reconstruction."""
+    base = target.metadata.get("fork_point") or target.trusted_source.revision
     return {
+        **({"staged": True} if target.metadata.get("staged") == "true" else {}),
+        **(
+            {"inspection_range": f"{base}..{target.checkout_ref}"}
+            if base and base != target.checkout_ref
+            else {}
+        ),
         "intent": target.intent,
         "patch": {"b64": base64.b64encode(target.patch).decode("ascii")} if target.patch else None,
         "files": list(target.files),
@@ -265,6 +262,9 @@ def capture_target_material(target: ReviewTarget) -> dict[str, Any]:
 def _canonical_material(material: dict[str, Any]) -> dict[str, Any]:
     """Extract approval-hashed target material, omitting volatile CI fetch timestamps."""
     fields = {field: material.get(field) for field in _MATERIAL_FIELDS}
+    for key in ("staged", "inspection_range"):
+        if key in material:
+            fields[key] = material[key]
     ci_raw = fields.get("ci_snapshot")
     if isinstance(ci_raw, dict):
         fields["ci_snapshot"] = {k: v for k, v in ci_raw.items() if k != "fetched_at"}
@@ -482,6 +482,8 @@ def _preflight_seat(
                     )
                 )
                 readable_dirs = (root.resolve(),)
+            if (diff_dir := root.parent / "review-material").is_dir():
+                readable_dirs = (*readable_dirs, diff_dir)
             probe = AskRequest(
                 backend=CliBackend(tool=tool_id, model=seat.model, effort=effort_enum),
                 prompt="preflight",
@@ -697,13 +699,12 @@ def build_plan(
     )
     seats: list[PlanSeat] = []
     capacity_options: list[dict[str, Any]] = []
-    base = target.trusted_source.revision
-    inspection_range = (
-        f"{base}..{target.checkout_ref}" if base and base != target.checkout_ref else None
-    )
-    with temporary_checkout(
-        repo_root, target.checkout_ref, capture_target_material(target)
-    ) as checkout:
+    material = capture_target_material(target)
+    inspection_range = material.get("inspection_range")
+    with temporary_checkout(repo_root, target.checkout_ref, material) as checkout:
+        diff_dir = checkout.parent / "review-material"
+        diff_dir.mkdir()
+        (diff_dir / "target.diff").write_text(target.diff, encoding="utf-8")
         for seat_id, stage, seat, lenses in seat_specs:
             if seat.instructions:
                 inputs.instructions[seat_id] = _resolve_seat_instructions(

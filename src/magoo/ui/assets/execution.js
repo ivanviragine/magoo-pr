@@ -94,7 +94,7 @@ function renderExecution(state, surface) {
   box.dataset.stamp = stamp;
   const focused = map.contains(document.activeElement) && document.activeElement.dataset.step;
   const following = detail.contains(document.activeElement);
-  const parallel = steps.filter(s => s.phase === "reviewer" || (s.phase === "baseline" && s.tool === "claude"));
+  const parallel = steps.filter(s => s.phase === "reviewer" || s.phase === "baseline");
   function node(s) {
     const icon = {"final-challenge": "final", snapshot: "baseline"}[s.phase] || s.phase;
     const meta = [s.model || s.tool, s.attempt > 1 ? "Attempt " + s.attempt : ""].filter(Boolean).join(" · ");
