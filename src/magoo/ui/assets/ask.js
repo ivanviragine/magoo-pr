@@ -9,6 +9,7 @@ window.askMagoo = (() => {
   let initialized = false, running = false, launchPage, version = 0;
   let selected, lastPage = "", draftPage = "", removed = new Set();
   let updates = Promise.resolve(), exitTimer;
+  const drafts = new Map();
 
   const grip = $("ask-resize"), expand = $("ask-expand");
   let previousWidth, dragStart;
@@ -126,8 +127,7 @@ window.askMagoo = (() => {
 
   function display(data) {
     running = Boolean(data.cwd);
-    clearTimeout(exitTimer);
-    if (running) exitTimer = setTimeout(checkExit, 1800);
+    if (running && !exitTimer) exitTimer = setTimeout(checkExit, 1800);
     $("ask-scroll").hidden = running;
     $("ask-stop").hidden = !running;
     terminal.hidden = !running;
@@ -175,16 +175,23 @@ window.askMagoo = (() => {
       initialized = true;
     }
     const scope = JSON.stringify({...current(context), omit: []});
-    if (running || draftPage !== scope) {
-      draftPage = scope;
-      if (!running) removed.clear();
+    if (running) {
       launchPage = current(context);
+    } else if (draftPage !== scope) {
+      if (draftPage && question.value) drafts.set(draftPage, {page: launchPage, text: question.value});
+      const draft = drafts.get(scope);
+      drafts.delete(scope);
+      removed = new Set(draft?.page.omit);
+      launchPage = draft?.page || current(context);
+      question.value = draft?.text || "";
+      draftPage = scope;
     }
     error.textContent = "";
     if (!panel.open) panel.show();
     await preview();
     if (running) {
-      await updatePage(launchPage);
+      lastPage = "";
+      await refresh();
       terminal.focus();
     } else question.focus();
   }
@@ -209,18 +216,19 @@ window.askMagoo = (() => {
   }
 
   async function checkExit() {
-    if (!running) return;
+    if (!running) { exitTimer = null; return; }
     try {
       const data = await api("ask-status", {});
-      if (!running) return;
+      if (!running) { exitTimer = null; return; }
       if (!data.running) {
+        exitTimer = null;
         running = false;
         draftPage = "";
         if (panel.open) await open();
         return;
       }
     } catch (err) { error.textContent = err.message; }
-    if (running) exitTimer = setTimeout(checkExit, 1800);
+    exitTimer = running ? setTimeout(checkExit, 1800) : null;
   }
 
   function updatePage(page) {
@@ -235,8 +243,11 @@ window.askMagoo = (() => {
     lastPage = key;
     try {
       const data = await updatePage(page);
-      if (lastPage === key) display(data);
-    } catch (err) { error.textContent = err.message; }
+      if (lastPage === key && running) display(data);
+    } catch (err) {
+      if (lastPage === key) lastPage = "";
+      error.textContent = err.message;
+    }
   }
 
   $("report-host").addEventListener("click", event => {

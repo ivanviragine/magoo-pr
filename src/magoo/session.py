@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import shlex
 import sys
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from importlib import resources
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -18,7 +18,7 @@ from pydantic import BaseModel, ConfigDict
 
 from magoo import store
 from magoo.git.repo import run_git
-from magoo.targets.pr import _remote_identity
+from magoo.targets.pr import GhError, _remote_identity, normalize_pr_reference
 from magoo.ui.pull_requests import LivePullRequest
 
 TOOLS = ("claude", "codex")
@@ -44,8 +44,10 @@ def checkouts(root: Path) -> dict[Path, str]:
     for entry in entries.split("\0\0"):
         rows = entry.split("\0")
         folder = Path(rows[0].removeprefix("worktree "))
-        if folder.resolve().is_relative_to(store.home() / "projects"):
-            continue  # Magoo deletes these worktrees when their reviews finish.
+        if folder.resolve().is_relative_to((store.home() / "projects").resolve()):
+            with suppress(store.StoreError):
+                if not store.read_json(folder.parent / "plan.json").get("keep_worktree"):
+                    continue  # This review will remove its temporary checkout.
         if rows[0] and folder.is_dir() and "bare" not in rows:
             folders[folder.resolve()] = next(
                 (
@@ -79,13 +81,14 @@ def page_context(root: Path, page: Page, live: dict[str, LivePullRequest]) -> di
         for line in run_git("remote", "-v", cwd=root).stdout.splitlines():
             if line.endswith("(fetch)") and (repo := _remote_identity(line.split()[1])):
                 candidates.append(f"https://{repo[0]}/{repo[1]}/pull/")
-        number = pr.removeprefix("#")
-        if number.isdecimal() and len(set(candidates)) == 1:
-            pr = candidates[0] + number
+        with suppress(GhError):
+            pr = normalize_pr_reference(pr.removeprefix("#"))
+        if pr.isdecimal() and len(set(candidates)) == 1:
+            pr = candidates[0] + pr
         key = pr.lower().rstrip("/")
-        if any(key.startswith(prefix) for prefix in candidates):
-            status = live.get(key)
-        branch = status.get("own_branch", "") if status else ""
+        status = live.get(key)
+        local = any(key.startswith(prefix) for prefix in candidates)
+        branch = status.get("own_branch", "") if local and status else ""
     matches = [path for path, name in folders.items() if branch and branch == name]
     folder = root if page.changes or len(matches) != 1 else matches[0]
     if page.folder:

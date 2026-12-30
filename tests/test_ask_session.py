@@ -95,6 +95,7 @@ def test_page_checkout_and_removed_context(
         assert session.page_context(root, page, live)["folder"] == str(root)
     live = {url: LivePullRequest(state="OPEN", head="new", author="me", own_branch="feature")}
     assert session.page_context(root, page, live)["folder"] == str(root)
+    assert session.page_context(root, page, live)["fields"]["PR moved"] == "yes"
     git("remote", "add", "origin", "git@github.com:acme/demo.git", cwd=root)
     assert session.page_context(root, session.Page(pr="1"), live)["folder"] == str(folder)
     assert session.page_context(root, session.Page(pr="2", runs=["1"]), live)["fields"][
