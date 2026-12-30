@@ -60,8 +60,11 @@ def check_evidence(
             before, after = after, before
         if before == after:
             continue
-        old = [normalise(line) for line in before.splitlines()]
-        new = [normalise(line) for line in after.splitlines()]
+        old = [part for line in before.splitlines() if (part := normalise(line))]
+        numbers = {
+            i: part for i, line in enumerate(after.splitlines(), 1) if (part := normalise(line))
+        }
+        new = list(numbers.values())
         haystack = " ".join(new)
         wanted = normalise(text)
         if wanted not in haystack:
@@ -73,11 +76,15 @@ def check_evidence(
             offsets.append(offsets[-1] + len(line) + 1)
         # Align whole lines first so a second copy of a quote in a changed file can count.
         changes: list[tuple[int, int]] = []
-        for tag, a, b, c, d in difflib.SequenceMatcher(None, old, new).get_opcodes():
+        for tag, a, b, c, d in difflib.SequenceMatcher(
+            None, old, new, autojunk=False
+        ).get_opcodes():
             if tag == "insert":
                 changes.append((offsets[c], offsets[d] - 1))
             elif tag == "replace":
-                replaced = difflib.SequenceMatcher(None, " ".join(old[a:b]), " ".join(new[c:d]))
+                replaced = difflib.SequenceMatcher(
+                    None, " ".join(old[a:b]), " ".join(new[c:d]), autojunk=False
+                )
                 for action, _, _, start, stop in replaced.get_opcodes():
                     if action in {"insert", "replace"}:
                         changes.append((offsets[c] + start, offsets[c] + stop))
@@ -87,7 +94,8 @@ def check_evidence(
             if index < 0:
                 break
             if index < stop:
-                matches.append(f"{name}:{bisect_right(offsets, index)}")
+                line_number = list(numbers)[bisect_right(offsets, index) - 1]
+                matches.append(f"{name}:{line_number}")
                 break
     return matches
 
@@ -358,17 +366,18 @@ def close_finding(
     run: store.RunFolder, finding_id: str, kind: Literal["dismiss", "resolve"], note: str = ""
 ) -> Finding:
     """Record the author's decision separately from reviewer evidence."""
-    outcome = load_outcome(run)
-    try:
-        finding = outcome.get(finding_id)
-    except KeyError as exc:
-        raise FindingError(str(exc)) from None
-    if finding.status != "open":
-        raise FindingError(
-            f"{finding.id} is already {finding.status}; only open findings can be closed."
+    with store.run_lock(run, "author", wait_seconds=1):
+        outcome = load_outcome(run)
+        try:
+            finding = outcome.get(finding_id)
+        except KeyError as exc:
+            raise FindingError(str(exc)) from None
+        if finding.status != "open":
+            raise FindingError(
+                f"{finding.id} is already {finding.status}; only open findings can be closed."
+            )
+        _append_author(
+            run,
+            {"kind": kind, "finding": finding.id, "text": note.strip(), "at": store.now()},
         )
-    _append_author(
-        run,
-        {"kind": kind, "finding": finding.id, "text": note.strip(), "at": store.now()},
-    )
-    return load_outcome(run).get(finding.id)
+        return load_outcome(run).get(finding.id)

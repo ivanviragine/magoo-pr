@@ -946,6 +946,12 @@ def test_evidence_tracks_changed_occurrences_in_known_pairs() -> None:
     assert check_evidence("deletion", "2", current=after, prior=before) == ["gone:1"]
     assert check_evidence("deletion", "2", current={}, prior=before) == []
     assert check_evidence("quote", "x", current=after, prior=before, path="other") == []
+    repeated = {"test": "x = 1\n" * 201}
+    updated = {"test": "y = 2\n" + "x = 1\n" * 200}
+    assert check_evidence("quote", "x = 1", current=updated, prior=repeated) == []
+    assert check_evidence(
+        "quote", "one two", current={"test": "\none\n\ntwo"}, prior={"test": None}
+    ) == ["test:2"]
 
 
 @pytest.mark.parametrize(

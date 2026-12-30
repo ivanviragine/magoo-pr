@@ -350,8 +350,23 @@ def execute_run(
                 prior_diff = prior_folder.diff.read_text(encoding="utf-8", errors="replace")
         touched = [*_finding_paths(earlier_findings), *meta.get("files", []), *prior_files]
         if plan.prior is not None:
-            with contextlib.suppress(store.StoreError):
-                touched.extend(store.read_json(prior_folder.target_meta).get("files", []))
+            from magoo.git.repo import GitError, run_git
+
+            with contextlib.suppress(store.StoreError, GitError):
+                previous = store.read_json(prior_folder.target_meta)
+                touched.extend(previous.get("files", []))
+                if prior_revision := previous.get("checkout_ref"):
+                    changed = run_git(
+                        "diff",
+                        "--name-only",
+                        "--no-renames",
+                        "-z",
+                        prior_revision,
+                        checkout_revision,
+                        "--",
+                        cwd=repo_root,
+                    )
+                    touched.extend(filter(None, changed.stdout.split("\0")))
             missing = set(touched).difference(prior_files)
             if missing:
                 prior_files.update(_recover_files(prior_folder, missing))
@@ -2834,8 +2849,10 @@ def _snapshot_touched_files(
             data = text.encode("utf-8")
             digest = store.sha256(data)
             path = folder / digest
-            if not path.exists():
-                path.write_bytes(data)
+            if not path.is_file() or path.read_bytes() != data:
+                temporary = path.with_suffix(".tmp")
+                temporary.write_bytes(data)
+                temporary.replace(path)
             index[rel] = digest
     store.write_json(
         run.touched_files, {"version": ev.SNAPSHOT_VERSION, "revision": revision, "files": index}
