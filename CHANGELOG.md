@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.35.0](https://github.com/ivanviragine/magoo-pr/compare/v0.34.0...v0.35.0) (2026-12-31)
+
+
+### Features
+
+* **ui:** color review labels and highlight code in reports and comment previews ([#148](https://github.com/ivanviragine/magoo-pr/issues/148)) ([c7b2b69](https://github.com/ivanviragine/magoo-pr/commit/c7b2b699490e9df0387cd24ff3c89ed5e292bdce))
+
 ## [0.34.0](https://github.com/ivanviragine/magoo-pr/compare/v0.33.0...v0.34.0) (2026-12-31)
 
 
