@@ -67,6 +67,14 @@ rest collapsible. Search by finding ID, title, or file, then inspect the reviewe
 lines and the final challenge. Copy a finding, code suggestion, or draft comment
 to use in your editor or coding agent.
 
+In phase documents and reports, colored labels identify reviewers, evidence
+types and changes since the previous review. Confidence labels show the exact
+score alongside Low (0–69%), Medium (70–84%) or High (85–100%). Your recipe
+still controls the reporting threshold. Code highlighting runs locally, including
+in offline HTML reports. Use a language on a fenced code block, such as `python`,
+`ts` or `diff`. Inline suggestions use the reviewed file extension. Copy and
+source controls keep the original text.
+
 When you’re ready to share findings, run `magoo post last --walk` to keep, edit,
 or skip each draft comment and approve the final GitHub review.
 [GitHub comment delivery](https://github.com/ivanviragine/magoo-pr/blob/main/docs/comment-delivery.md)

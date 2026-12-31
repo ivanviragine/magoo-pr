@@ -20,12 +20,14 @@ from magoo.engine.plan import Plan, PlanInputs, build_plan, describe_refresh, re
 from magoo.engine.receipts import RunReceipts
 from magoo.engine.runner import SeatUpdate
 from magoo.findings.evidence import FindingError, load_completed_outcome, record_decision
+from magoo.findings.models import RunOutcome
 from magoo.git import repo as git
 from magoo.recipes import form as recipe_form
 from magoo.recipes import loader
 from magoo.recipes.models import LoadedRecipe, ResolvedRunConfig
 from magoo.report import post, summary, walk
 from magoo.report.browser import pr_url, render_html, review_gate_heading
+from magoo.report.highlight import highlight_code
 from magoo.report.markdown import render_markdown
 from magoo.targets import branch, local, pr, stash
 from magoo.targets.base import PullRequestIdentity, ReviewTarget
@@ -225,12 +227,21 @@ def _follow_up_message(
     )
 
 
-def _discussion_for_browser(disc: pipeline.FindingDiscussion) -> dict[str, Any]:
+def _discussion_for_browser(
+    disc: pipeline.FindingDiscussion, outcome: RunOutcome
+) -> dict[str, Any]:
+    try:
+        location = outcome.get(disc.finding_id).location
+    except KeyError:
+        location = ""
     # Keep the exact replacement Markdown separate from its safe rendered preview.
     return {
         **disc.to_dict(),
         "answer_html": render_markdown(disc.output.rationale),
-        "suggestion_html": render_markdown(disc.output.proposed_draft or ""),
+        "suggestion_html": render_markdown(disc.output.proposed_draft or "", location=location),
+        "excerpts_html": [
+            highlight_code(ref.excerpt, "excerpt", ref.path) for ref in disc.output.code_evidence
+        ],
     }
 
 
@@ -1192,7 +1203,7 @@ class Workspace:
         }
         discussions_by_id: dict[str, list[dict[str, Any]]] = {}
         for disc in pipeline.load_discussions(run):
-            entry = _discussion_for_browser(disc)
+            entry = _discussion_for_browser(disc, outcome)
             entry["applied"] = disc.discussion_id in applied_ids
             discussions_by_id.setdefault(disc.finding_id, []).append(entry)
         return {
@@ -1235,7 +1246,7 @@ class Workspace:
             current_draft=current_draft or None,
             thread_context=thread_context,
         )
-        return _discussion_for_browser(disc)
+        return _discussion_for_browser(disc, load_completed_outcome(run))
 
     def apply_revision(self, run_id: int, finding_id: str, discussion_id: str) -> dict[str, Any]:
         run = self._run(run_id)

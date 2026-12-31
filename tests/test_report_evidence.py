@@ -258,10 +258,81 @@ def test_compare_canonical_follow_up_findings(
     new = previous.model_copy(update={"id": "F2", "first_run": 3, "title": "<new>"})
     current = RunOutcome(run=3, prior=1, findings=[recurring, new], raw_findings=[recurring, new])
     comparison = browser._comparison(run, current)
-    assert "Recurring" in comparison and "1 unchanged" in comparison
+    assert "lifecycle tone-blue'>New" in comparison
+    assert "lifecycle tone-pink'>Recurring" in comparison and "1 unchanged" in comparison
     assert "1 new" in comparison and "&lt;new&gt;" in comparison
     assert "href='#finding-F2'" in comparison
     recurring.priority = "P1"
     updated = browser._comparison(run, current)
     assert "1 updated" in updated and "Previously P2" in updated
     assert not browser._comparison(run, baseline)
+
+
+@pytest.mark.parametrize(
+    ("score", "label"),
+    [(0, "Low"), (69, "Low"), (70, "Medium"), (84, "Medium"), (85, "High"), (100, "High")],
+)
+def test_confidence_levels_only_for_complete_generated_fields(score: int, label: str) -> None:
+    source = f"Confidence: {score}\n**Confidence:** {score}%\n\n`Confidence: {score}`"
+    html = browser.render_markdown(source, artifact=True)
+    assert html.count(f">{score}% · {label}</span>") == 2
+    assert "chip confidence" not in browser.render_markdown(source)
+    invalid = "Confidence: 101\nConfidence: 13.5\n**Confidence:** 75 [details](#link)"
+    assert "chip confidence" not in browser.render_markdown(invalid, artifact=True)
+
+
+def test_reviewer_identity_and_evidence_types() -> None:
+    from magoo.report.badges import reviewer_badge
+
+    source = (
+        "## Seat: `security`\nReviewer: `security` (lens `billing`)\n"
+        "Quote: `amount`\nCI evidence: success\nMissing snapshot: none\n"
+        "Reviewer: `<img src=x>`\n"
+    )
+    html = browser.render_markdown(source, artifact=True)
+    assert html.count(reviewer_badge("security")) == 2
+    assert "<img" not in html and "&lt;img src=x&gt;" in html
+    assert "tone-gold'>Quote:" in html and "tone-violet'>CI evidence:" in html
+    assert "tone-red'>Missing snapshot:" in html
+    deep = browser.render_markdown("# Deep Review\n\n**security:** review", artifact=True)
+    assert reviewer_badge("security") in deep
+    assert reviewer_badge("security") not in browser.render_markdown("**security:** review")
+
+
+def test_highlight_preserves_source_and_escapes_code() -> None:
+    import re
+    from html import unescape
+
+    snippet = 'def compute():\n\treturn "</code><img src=x> &"  # F1\n'
+    html = browser.render_markdown(f"```PY more\n{snippet}```\n")
+    assert 'data-language="Python"' in html and 'class="syn-keyword"' in html
+    assert "<img" not in html and "style=" not in html
+    assert unescape(re.sub("<[^>]+>", "", html)).rstrip("\n") == snippet.rstrip("\n")
+    for info in ("unknown", "", "suggestion", 'js"onclick=bad'):
+        plain = browser.render_markdown(f"```{info}\n{snippet}```")
+        assert "syntax" not in plain and "<img" not in plain
+    assert "syntax" not in browser.render_markdown("```py\n" + "x" * 1025 + "\n```")
+    assert 'class="syn-inserted"' in browser.render_markdown("```diff\n+hello\n-world\n```")
+
+
+def test_code_evidence_preserves_multiline_refs_and_literal_markup() -> None:
+    source = (
+        "Evidence: branch skipped\nCode evidence: `lib.py:1-2` (`if safe:\n    return 0`); "
+        "`other.xyz:1-1` (`<img src=x>`)\nCI evidence: green\n"
+    )
+    html = browser.render_markdown(source, artifact=True)
+    assert 'data-language="Python"' in html and '\n    <span class="syn-keyword">return' in html
+    assert "<pre><code>&lt;img src=x&gt;</code></pre>" in html
+    assert "tone-violet'>CI evidence:" in html and "<img" not in html
+    assert "syntax" not in browser.render_markdown(source)
+    malformed = "Code evidence: `lib.py:1-2` (`abc`); missing"
+    assert "missing" in browser.render_markdown(malformed, artifact=True)
+
+
+def test_draft_anchors_apply_to_one_section_only() -> None:
+    fence = "\n\n```suggestion\n    return 0\n```\n"
+    html = browser.render_markdown(
+        "## F1\n**Anchor:** `src/app.py:10-12`" + fence + "## F2" + fence, artifact=True
+    )
+    assert html.count('data-language="Suggestion · Python"') == 1
+    assert '<pre><code class="language-suggestion">    return 0' in html

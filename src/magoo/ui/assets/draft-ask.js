@@ -165,9 +165,18 @@ function draftAssistant(run, row, tools, editMarkdown, edits) {
       ["Related risks", out.dominance], ["What changed", out.specificity]]) {
       if (text) evidence.append(part("p", "", part("strong", "", label + ". "), text));
     }
-    for (const ref of out.code_evidence) {
+    for (const [i, ref] of out.code_evidence.entries()) {
       const end = ref.start_line === ref.end_line ? "" : "-" + ref.end_line;
-      evidence.append(part("code", "", `${ref.path}:${ref.start_line}${end}`), part("pre", "", ref.excerpt));
+      evidence.append(part("code", "evidence tone-teal", `${ref.path}:${ref.start_line}${end}`));
+      const snippet = disc.excerpts_html?.[i];
+      if (snippet) {
+        // Only the server's escaped code renderer supplies HTML.
+        const block = part("div", "");
+        block.innerHTML = snippet;
+        evidence.append(block);
+      } else {
+        evidence.append(part("pre", "", ref.excerpt));
+      }
     }
     evidence.append(part("p", "hint", `${disc.model} · ${disc.inspected_revision.slice(0, 10)} · ${disc.discussion_id}`));
     answer.append(evidence);
