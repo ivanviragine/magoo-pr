@@ -119,6 +119,7 @@ class _PreviewPost(_Input):
 
 class _Markdown(_Input):
     source: str
+    location: str = ""
 
 
 class _ConfirmPost(_Input):
@@ -456,8 +457,8 @@ class _Handler(BaseHTTPRequestHandler):
                     )
                 )
             elif self.path == "/api/render-markdown":
-                source = _Markdown.model_validate_json(body).source
-                self._json({"html": render_markdown(source)})
+                markdown = _Markdown.model_validate_json(body)
+                self._json({"html": render_markdown(markdown.source, location=markdown.location)})
             elif self.path == "/api/post":
                 approval = _ConfirmPost.model_validate_json(body)
                 self._json(workspace.confirm_post(approval.run, approval.approval))

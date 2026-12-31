@@ -1473,7 +1473,7 @@ async function openComments(id, {force = false, preserveEdits = false} = {}) {
       disclosure.open = true;
       if (rendered.hidden) {
         const source = editor.value;
-        const {html} = await api("render-markdown", {source});
+        const {html} = await api("render-markdown", {source, location: item.placement});
         if (editor.value !== source || !editor.isConnected) return;
         // The server Markdown renderer escapes raw HTML and filters links.
         rendered.innerHTML = html;

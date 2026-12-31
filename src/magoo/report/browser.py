@@ -30,7 +30,9 @@ from magoo.findings.models import Finding, RunOutcome, TurnRef
 from magoo.findings.policy import EXIT_GATE_FAILED
 from magoo.method.schemas import FinalChallengeVerdict
 from magoo.report import post, walk
+from magoo.report.badges import confidence_badge, lifecycle_badge, reviewer_badge
 from magoo.report.diff import DiffIndex
+from magoo.report.highlight import highlight_code
 from magoo.report.markdown import render_markdown
 from magoo.report.summary import earlier_findings
 from magoo.review_events import EventType
@@ -171,7 +173,10 @@ def _excerpt(index: DiffIndex, finding: Finding) -> str:
     match = index.excerpt(*location, finding.side) if location else None
     if match is None:
         if finding.quote:
-            return f"<p class='muted'>Saved reviewer quote</p><pre>{_esc(finding.quote)}</pre>"
+            return (
+                "<p class='evidence tone-gold'>Saved reviewer quote</p>"
+                f"<pre>{_esc(finding.quote)}</pre>"
+            )
         return "<p class='muted'>No exact hunk at this location in the saved diff.</p>"
     anchor, rows = match
     start = anchor.start_line or anchor.line
@@ -188,7 +193,7 @@ def _excerpt(index: DiffIndex, finding: Finding) -> str:
     clipped = not any(row.side == anchor.side and row.number == anchor.line for row in rows)
     truncation = "<p class='muted'>The affected range continues beyond this excerpt.</p>"
     return (
-        f"<p class='muted'>Reviewed hunk · {side} {line_range}</p>"
+        f"<p class='evidence tone-teal'>Reviewed hunk · {side} {line_range}</p>"
         f"<pre class='diff' tabindex='0' aria-label='Reviewed diff'><code>"
         f"{chr(10).join(lines)}</code></pre>{truncation if clipped else ''}"
     )
@@ -198,16 +203,16 @@ def _turn_links(refs: list[TurnRef], run_id: int, sources: dict[str, tuple[str, 
     parts = []
     for ref in refs:
         entry = sources.get(ref.turn) if ref.run == run_id else None
-        label = f"{ref.participant} · turn {ref.turn} · run {ref.run}"
+        label = f"{reviewer_badge(ref.participant)} · turn {_esc(ref.turn)} · run {ref.run}"
         if entry:
             key, _ = entry
             parts.append(
-                f"<details data-turn='{key}'><summary>{_esc(label)}</summary>"
+                f"<details data-turn='{key}'><summary>{label}</summary>"
                 "<pre></pre><noscript>Enable JavaScript to read the saved turn.</noscript>"
                 "</details>"
             )
         else:
-            parts.append(f"<p class='muted'>{_esc(label)} · turn unavailable in this report</p>")
+            parts.append(f"<p class='muted'>{label} · turn unavailable in this report</p>")
     return "".join(parts)
 
 
@@ -220,7 +225,7 @@ def _finding_path(
     """Only display evidence attached to this finding, never infer from draft IDs."""
     names = list(dict.fromkeys(finding.raised_by))
     refs = [ref for ref in finding.turns if ref.participant in names]
-    source = _esc(", ".join(names)) if names else "Source unavailable"
+    source = " ".join(reviewer_badge(name) for name in names) if names else "Source unavailable"
     origin = f"<strong>Raised by</strong><p>{source}</p>"
     if refs:
         origin += (
@@ -235,8 +240,8 @@ def _finding_path(
     else:
         review += "<p>Separate notes unavailable</p>"
     decision = (
-        f"<strong>Reported status</strong><p>{_esc(finding.status.capitalize())}"
-        f" · {_esc(finding.priority)} · {finding.confidence}% confidence</p>"
+        f"<strong>Reported status</strong><p>{lifecycle_badge(finding.status.capitalize())}"
+        f" · {_esc(finding.priority)}</p><p>Confidence {confidence_badge(finding.confidence)}</p>"
     )
     if finding.first_run < run_id:
         origin += f"<small>First seen in run {finding.first_run}</small>"
@@ -291,12 +296,12 @@ def _finding(
     fid = finding.id
     location = finding.location
     parsed = walk.parse_anchor(location)
-    status = "" if finding.status == "open" else f"<span class='muted'>{finding.status}</span>"
+    status = "" if finding.status == "open" else lifecycle_badge(finding.status.capitalize())
     if finding.status == "resolved":
         if finding.resolved_evidence:
-            status = _chip("Verified fix", "ok")
+            status = lifecycle_badge("Verified fix")
         elif finding.author_resolution:
-            status = _chip("Manually resolved", "warn")
+            status = lifecycle_badge("Manually resolved")
     reopen = " data-reopen" if finding.can_reopen(run_id) else ""
     evidence = finding.challenge_summary
     if verdict:
@@ -336,18 +341,31 @@ def _finding(
         fix = _copy("Copy fix instructions", instructions, fid)
     suggestion = ""
     if finding.suggestion:
+        snippet = highlight_code(finding.suggestion, "suggestion", location)
+        if not snippet:
+            snippet = f"<pre><code>{_esc(finding.suggestion)}</code></pre>"
         suggestion = (
             f"<div class='item-actions'><h4>Code suggestion</h4>"
             f"{_copy('Copy suggestion', finding.suggestion, fid)}</div>"
-            f"<pre><code>{_esc(finding.suggestion)}</code></pre>"
+            f"{snippet}"
         )
     notes = [f"{entry.at} · {entry.text}" for entry in finding.notes]
     notes.extend(finding.remarks)
-    history = [
-        f"Run {entry.run} · {entry.status}" + (f" · {entry.note}" if entry.note else "")
-        for entry in finding.history
-    ]
-    history_body = _list("Author notes", notes) + _list("Finding history", history)
+    history_body = _list("Author notes", notes)
+    if finding.history:
+        rows = []
+        for index_in_history, entry in enumerate(finding.history):
+            note = f" · {_esc(entry.note)}" if entry.note else ""
+            label = entry.status.capitalize()
+            if (
+                entry.status == "open"
+                and index_in_history
+                and finding.history[index_in_history - 1].status != "open"
+            ):
+                label = "Reopened"
+            status_label = lifecycle_badge(label)
+            rows.append(f"<li>Run {entry.run} · {status_label}{note}</li>")
+        history_body += "<h3>Finding history</h3><ul>" + "".join(rows) + "</ul>"
     if finding.dismissal:
         history_body += (
             f"<p>Dismissed · {_esc(finding.dismissal.at)} · {_esc(finding.dismissal.note)}</p>"
@@ -356,14 +374,15 @@ def _finding(
         history_body += f"<p>Resolved by author · {_esc(decision.at)} · {_esc(decision.text)}</p>"
     if resolved := finding.resolved_evidence:
         history_body += (
-            f"<p>Resolution verified in run {resolved.run} · {_esc(resolved.kind)} "
+            f"<p class='evidence tone-teal'>Resolution verified in run {resolved.run} · "
+            f"{_esc(resolved.kind)} "
             f"{_esc(', '.join(resolved.locations))}</p>"
             f"<pre>{_esc(resolved.text)}</pre>"
         )
     objections = []
     for objection in finding.objections:
         objections.append(
-            f"<p>{_esc(objection.participant)} · run {objection.run}</p>"
+            f"<p>{reviewer_badge(objection.participant)} · run {objection.run}</p>"
             f"{render_markdown(objection.text)}{_turn_links([objection.turn], run_id, sources)}"
         )
     refs = finding.turns + ([finding.resolved_evidence.turn] if finding.resolved_evidence else [])
@@ -374,7 +393,7 @@ def _finding(
     )
     trace = _finding_path(finding, run_id, sources, evidence)
     ci_prov = _list(
-        "CI provenance",
+        "<span class='evidence tone-violet'>CI provenance</span>",
         [
             f"{ref.check_name} · {ref.status} · commit {ref.commit_sha[:10]} · "
             f"trigger path: {'covered' if ref.addresses_trigger_path else 'not established'} · "
@@ -399,7 +418,8 @@ def _finding(
         f"{finding.priority}</span> <code>{_esc(fid)}</code> "
         f"<strong>{_esc(finding.title)}</strong> {status}</span>"
         f"<code class='location'>{_esc(location)}</code></summary>"
-        f"<div class='finding-body'>{lens_row}<h4>Trigger</h4>{render_markdown(finding.evidence)}"
+        f"<div class='finding-body'>{lens_row}<h4 class='evidence tone-blue'>Trigger</h4>"
+        f"{render_markdown(finding.evidence)}"
         f"<h4>Impact</h4>{render_markdown(finding.impact)}"
         f"{_excerpt(index, finding)}{_copy('Copy location', location, fid) if location else ''}"
         f"{_editor_links(checkout, finding, index)}"
@@ -408,7 +428,8 @@ def _finding(
         f"<div class='verdict'><h4>Final challenge <span>{verdict_label}</span></h4>{final_text}"
         f"{ci_prov}"
         f"<details><summary>Show evidence</summary>{artifact_link}"
-        f"<p class='muted'>Confidence {finding.confidence}% · {_esc(finding.introduced)}"
+        f"<p class='muted'>Confidence {confidence_badge(finding.confidence)}"
+        f" · {_esc(finding.introduced)}"
         "</p>"
         f"{''.join(objections)}{_turn_links(refs, run_id, sources)}</details></div>{history_body}"
         "</div></details>"
@@ -456,11 +477,14 @@ def _stage_row(
         if source.is_file()
         else ""
     )
+    heading = _esc(title)
+    if isinstance(stage, ReviewerReceipt):
+        heading = f"{heading} · {reviewer_badge(stage.seat_id)}"
     # A stage that did not finish is the reason to open this tab, so show it.
     opened = " open" if stage.status in {"failed", "pending"} or stage.error else ""
     return (
         f"<details class='stage'{opened}><summary class='row-line'>"
-        f"<span class='row-name'>{_esc(title)}</span>{_chip(stage.status)}"
+        f"<span class='row-name'>{heading}</span>{_chip(stage.status)}"
         f"<span class='row-meta'>{who}</span><span class='row-time'>{stage.duration_s:.1f}s</span>"
         f"</summary><div class='row-body'>"
         f"<p class='{note_class}'>{_esc(stage.error or description)}</p>{extra}{link}"
@@ -567,7 +591,7 @@ def _review_evidence(
             ),
             *[
                 _stage_row(
-                    f"Reviewer · {reviewer.seat_id}",
+                    "Reviewer",
                     reviewer,
                     run.findings_draft_md,
                     "",
@@ -750,7 +774,8 @@ def _draft_section(
                 )
         parts.append(
             f"<details><summary><code>{_esc(finding.id)}</code> {_esc(finding.title)}"
-            f"</summary><p>{_esc(placement)}</p>{render_markdown(item.body)}"
+            f"</summary><p>{_esc(placement)}</p>"
+            f"{render_markdown(item.body, location=finding.location)}"
             f"<details><summary>Markdown source</summary><pre>{_esc(item.body)}</pre></details>"
             f"<div class='item-actions'>{_copy('Copy draft', item.body, finding.id)}"
             f"{command}</div></details>"
@@ -864,18 +889,11 @@ def _comparison(run: store.RunFolder, outcome: RunOutcome) -> str:
             label = "Updated"
             detail = f"Previously {old.priority} · {old.title} · {old.location}"
         counts[label] += 1
-        tone = {
-            "New": "warn",
-            "Manually resolved": "warn",
-            "Updated": "decision",
-            "Reopened": "warn",
-            "Resolved": "ok",
-        }.get(label, "neutral")
-        flags = _chip(label, tone)
+        flags = lifecycle_badge(label)
         if f.status == "open" and len({h.run for h in f.history if h.status == "open"}) >= 3:
-            flags += _chip("Recurring", "decision")
+            flags += lifecycle_badge("Recurring")
         if f.id in held:
-            flags += _chip("Held back", "warn")
+            flags += lifecycle_badge("Held back")
         title = _esc(f"{f.priority} {f.id} · {f.title}")
         if f.id in reported:
             title = f"<a href='#finding-{_esc(f.id)}'>{title}</a>"

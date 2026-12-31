@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import shlex
 import sys
 from collections import Counter
@@ -230,6 +231,12 @@ def review_items(
                 )
             )
     return items
+
+
+def _preview_html(part: str) -> str:
+    # Inline and reply headings carry the reviewed path. Keep the wire body intact.
+    header = re.match(r"#### (?:Reply on existing thread [^\n`]+)?`([^`\n]+)`", part)
+    return render_markdown(part, location=header[1] if header else "")
 
 
 def _review_preview_parts(payload: dict[str, object]) -> list[str]:
@@ -1239,7 +1246,7 @@ def execute_post(
             "destination": destination,
         }
         if preview_only:
-            confirmation["html"] = "".join(render_markdown(part) for part in preview_parts)
+            confirmation["html"] = "".join(_preview_html(part) for part in preview_parts)
         else:
             command = ["magoo", "post", str(run.id), "-C", str(repo_root)]
             if include_p2 and finding_ids is None:

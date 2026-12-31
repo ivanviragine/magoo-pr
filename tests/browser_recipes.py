@@ -821,7 +821,9 @@ def _open_comments(page: Page) -> None:
 
 def test_ask_about_unsaved_draft(page: Page, monkeypatch: pytest.MonkeyPatch) -> None:
     prompts: list[str] = []
-    rewrite = "Could we document the expected behavior for `b == 0`?"
+    rewrite = (
+        "Could we document the expected behavior for `b == 0`?\n\n```suggestion\n    return 0\n```"
+    )
 
     def ask(request: AskRequest, **_kwargs: Any) -> AskResult:
         prompts.append(request.prompt)
@@ -836,7 +838,14 @@ def test_ask_about_unsaved_draft(page: Page, monkeypatch: pytest.MonkeyPatch) ->
                 "specificity": "New helper.",
                 "rationale": "There is no checkout call in this revision.",
                 "depends_on_outside_diff": False,
-                "code_evidence": [],
+                "code_evidence": [
+                    {
+                        "path": "app.py",
+                        "start_line": 6,
+                        "end_line": 6,
+                        "excerpt": "    return a / b",
+                    }
+                ],
                 "proposed_draft": rewrite,
             },
         )
@@ -859,7 +868,8 @@ def test_ask_about_unsaved_draft(page: Page, monkeypatch: pytest.MonkeyPatch) ->
     expect(page.locator(".draft-response")).to_contain_text("no checkout call")
     expect(page.locator("#confirm-post")).to_be_hidden()
     assert original in prompts[0] and "Does checkout call this?" in prompts[0]
-    expect(page.locator(".draft-suggestion code")).to_have_text("b == 0")
+    expect(page.locator(".draft-suggestion p code")).to_have_text("b == 0")
+    expect(page.locator(".draft-suggestion .syn-keyword")).to_have_text("return")
     expect(page.get_by_text("Answer ready.")).to_be_visible()
     page.get_by_text("Edit Markdown", exact=True).click()
     editor.fill("Updated while reading")
@@ -868,6 +878,9 @@ def test_ask_about_unsaved_draft(page: Page, monkeypatch: pytest.MonkeyPatch) ->
     editor.fill(original)
     expect(warning).to_be_hidden()
     expect(page.locator(".draft-evidence p").first).to_be_hidden()
+    page.locator(".draft-evidence summary").click()
+    expect(page.locator(".draft-evidence .syn-keyword")).to_have_text("return")
+    page.locator(".draft-evidence summary").click()
     page.get_by_text("Use this wording", exact=True).click()
     expect(page.locator(".draft-preview")).to_be_hidden()
     expect(editor).to_be_visible()
@@ -1268,3 +1281,51 @@ def test_offline_phase_search_indexes_collapsed_titles(
     doc.locator(".source-toggle").click()
     doc.locator("a[href='#finding-F1']").first.click()
     expect(page.locator("#finding-F1 summary").first).to_be_focused()
+
+
+def test_review_code_is_highlighted_without_changing_the_draft(
+    page: Page, server: ReviewServer, tmp_path: Path
+) -> None:
+    from magoo import store
+
+    _open_comments(page)
+    editor = page.get_by_label("Markdown draft F1")
+    snippet = '    return "<img src=x>" if y == 0 else x / y\n'
+    markdown = "Keep the input safe.\n\n```suggestion\n" + snippet + "```"
+    editor.fill(markdown)
+    page.get_by_text("Preview Markdown", exact=True).click()
+    code = page.locator(".draft-preview pre.syntax code")
+    expect(code.locator(".syn-keyword").first).to_have_text("return")
+    assert code.text_content() == snippet
+    expect(code.locator("img")).to_have_count(0)
+    page.get_by_text("Edit Markdown", exact=True).click()
+    expect(editor).to_have_value(markdown)
+    page.locator("#preview-post").click()
+    preview = page.locator('#payload pre[data-language="Suggestion · Python"] code')
+    expect(preview).to_be_visible()
+    assert preview.text_content() == snippet
+
+    run = store.find_run(server.workspace.root, 1)
+    sample = "export const count = 7;\n"
+    source = (
+        "# Classification\n\nConfidence: 77\nReviewer: `security`\n\n```ts\n" + sample + "```\n"
+    )
+    run.classification_md.write_text(source)
+    report = tmp_path / "portable.html"
+    report.write_text(server.workspace.report(1), encoding="utf-8")
+    page.goto(report.as_uri())
+    page.locator("#artifacts > summary").click()
+    doc = page.locator("#artifact-classification")
+    doc.locator("summary").first.click()
+    expect(doc.locator(".confidence")).to_have_text("77% · Medium")
+    expect(doc.locator(".reviewer")).to_have_text("security")
+    code = doc.locator("pre.syntax code")
+    assert code.text_content() == sample
+    for theme in ("light", "dark"):
+        page.emulate_media(color_scheme=theme)
+        colors = doc.locator(".confidence, .reviewer, .syn-keyword, .syn-literal").evaluate_all(
+            "els => els.map(el => getComputedStyle(el).color)"
+        )
+        assert len(set(colors)) == 4
+    doc.locator(".source-toggle").click()
+    assert doc.locator(".document-source").text_content() == source

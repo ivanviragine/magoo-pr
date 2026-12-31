@@ -14,6 +14,7 @@ from magoo import store
 from magoo.engine.plan import Plan, PlanSeat
 from magoo.engine.receipts import RunReceipts
 from magoo.engine.runner import SeatUpdate
+from magoo.report.badges import reviewer_tone
 from magoo.review_events import ConversationEvent, EventType
 from magoo.usage import finished_attempts, recorded_usage
 
@@ -137,6 +138,7 @@ class Step:
         return {
             "phase": self.phase,
             "id": self.seat.id if self.seat else self.phase,
+            "tone": reviewer_tone(self.seat.id) if self.seat else None,
             "state": self.state,
             "attempt": self.attempt,
             "detail": self.detail,

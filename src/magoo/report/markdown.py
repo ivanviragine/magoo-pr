@@ -8,8 +8,20 @@ from html import escape
 
 from markdown_it import MarkdownIt
 from markdown_it.renderer import RendererHTML
+from markdown_it.rules_block import StateBlock
 from markdown_it.token import Token
 from markdown_it.utils import EnvType, OptionsDict
+
+from magoo.report.badges import confidence_badge, reviewer_badge
+from magoo.report.highlight import highlight_code
+
+_EVIDENCE = {
+    "Evidence": "blue",
+    "Code evidence": "teal",
+    "CI evidence": "violet",
+    "Quote": "gold",
+    "Missing snapshot": "red",
+}
 
 _FIELD = re.compile(
     r"^(Priority|Severity|Confidence|Introduced|File|Reviewer|Evidence|Code evidence|CI evidence|"
@@ -41,16 +53,117 @@ def _tag(value: str) -> str:
     return escape(value)
 
 
+def _confidence(value: str) -> str:
+    if match := re.fullmatch(r"\s*(100|[1-9]?[0-9])%?\s*", value):
+        return " " + confidence_badge(int(match[1]))
+    return escape(value)
+
+
+def _line_start(tokens: Sequence[Token], idx: int) -> bool:
+    return idx == 0 or tokens[idx - 1].type in ("softbreak", "hardbreak")
+
+
+def _bold_field(tokens: Sequence[Token], idx: int) -> str:
+    """Recognize a generated **Label:** at the beginning of a line."""
+    if (
+        2 <= idx < len(tokens) - 1
+        and tokens[idx + 1].type == "strong_close"
+        and tokens[idx - 1].type == "strong_open"
+        and tokens[idx - 2].type == "text"
+        and not tokens[idx - 2].content
+        and _line_start(tokens, idx - 2)
+    ):
+        return tokens[idx].content
+    return ""
+
+
+_REFERENCE = re.compile(r"`([^`\n]+:\d+-\d+)` \(`([^`]*)`\)")
+
+
+def _code_evidence(state: StateBlock, start: int, end: int, silent: bool) -> bool:
+    """Preserve indentation in generated path/excerpt pairs before inline code folds it."""
+    prefix = "Code evidence: "
+    pos = state.bMarks[start]
+    if not state.env.get("artifact") or not state.src.startswith(prefix, pos):
+        return False
+    pos += len(prefix)
+    refs = []
+    limit = state.eMarks[end - 1]
+    while match := _REFERENCE.match(state.src, pos, limit):
+        refs.append(match.groups())
+        pos = match.end()
+        if pos == limit or state.src[pos] == "\n":
+            if not silent:
+                state.push("code_evidence", "", 0).meta["refs"] = refs
+                state.line = start + 1 + state.src.count("\n", state.bMarks[start], pos)
+            return True
+        if not state.src.startswith("; ", pos):
+            break
+        pos += 2
+    return False
+
+
 class _ReviewRenderer(RendererHTML):
+    def code_evidence(
+        self, tokens: Sequence[Token], idx: int, options: OptionsDict, env: EnvType
+    ) -> str:
+        parts = ["<strong class='field-name evidence tone-teal'>Code evidence:</strong>"]
+        for location, source in tokens[idx].meta["refs"]:
+            parts.append(f"<p><code>{escape(location)}</code></p>")
+            parts.append(
+                highlight_code(source, "excerpt", location)
+                or f"<pre><code>{escape(source)}</code></pre>"
+            )
+        return "".join(parts)
+
+    def fence(self, tokens: Sequence[Token], idx: int, options: OptionsDict, env: EnvType) -> str:
+        info = tokens[idx].info.split(maxsplit=1)
+        if info:
+            block = highlight_code(tokens[idx].content, info[0].casefold(), env.get("location", ""))
+            if block:
+                return block
+        return super().fence(tokens, idx, options, env)
+
+    def code_inline(
+        self, tokens: Sequence[Token], idx: int, options: OptionsDict, env: EnvType
+    ) -> str:
+        if env.get("artifact") and idx:
+            previous = tokens[idx - 1].content
+            if _line_start(tokens, idx - 1) and previous in ("Reviewer: ", "Seat: "):
+                return reviewer_badge(tokens[idx].content)
+            if previous == " " and _bold_field(tokens, idx - 3) == "Anchor:":
+                env["location"] = tokens[idx].content
+        return super().code_inline(tokens, idx, options, env)
+
+    def heading_open(
+        self, tokens: Sequence[Token], idx: int, options: OptionsDict, env: EnvType
+    ) -> str:
+        if env.get("artifact"):
+            env.pop("location", None)
+        return self.renderToken(tokens, idx, options, env)
+
     def text(self, tokens: Sequence[Token], idx: int, options: OptionsDict, env: EnvType) -> str:
         # Annotate generated fields only at line boundaries. Leave code, URLs,
         # inline formatting and the stored Markdown completely intact.
-        if env.get("artifact") and (idx == 0 or tokens[idx - 1].type in ("softbreak", "hardbreak")):
-            text = tokens[idx].content
+        text = tokens[idx].content
+        line_end = idx + 1 == len(tokens) or tokens[idx + 1].type in ("softbreak", "hardbreak")
+        if env.get("artifact") and line_end and _bold_field(tokens, idx - 2) == "Confidence:":
+            return _confidence(text)
+        if (
+            env.get("deep_review")
+            and _bold_field(tokens, idx) == text
+            and re.fullmatch(r"[\w.-]+:", text)
+        ):
+            return reviewer_badge(text[:-1]) + ":"
+        if env.get("artifact") and _line_start(tokens, idx):
             if match := _FIELD.match(text):
                 name = "Origin:" if match[1] == "Introduced" else match[0]
-                label = f"<strong class='field-name'>{name}</strong>"
+                tone = _EVIDENCE.get(match[1])
+                css = f"field-name evidence tone-{tone}" if tone else "field-name"
+                label = f"<strong class='{css}'>{name}</strong>"
                 value = text[match.end() :]
+                if match[1] == "Confidence" and line_end:
+                    return label + _confidence(value)
                 if match[1] in ("Priority", "Severity", "Verdict", "Introduced", "Status"):
                     return label + " " + _tag(value.strip())
                 return label + escape(value)
@@ -101,5 +214,13 @@ _PARSER = MarkdownIt(
 ).enable(("table", "strikethrough"))
 
 
-def render_markdown(source: str, *, artifact: bool = False) -> str:
-    return f"<div class='markdown'>{_PARSER.render(source, dict(artifact=artifact))}</div>"
+_PARSER.block.ruler.before("fence", "code_evidence", _code_evidence, {"alt": ["paragraph"]})
+
+
+def render_markdown(source: str, *, artifact: bool = False, location: str = "") -> str:
+    env = dict(
+        artifact=artifact,
+        location=location,
+        deep_review=artifact and source.startswith("# Deep Review\n"),
+    )
+    return f"<div class='markdown'>{_PARSER.render(source, env)}</div>"

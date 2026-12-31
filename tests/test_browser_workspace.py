@@ -645,7 +645,11 @@ def test_browser_recipe_review_and_exact_post_workflow(
     rendered = preview["html"]
     assert "<strong>Thanks for the update.</strong>" in rendered
     assert "Please <strong>guard</strong> division by zero." in rendered
-    assert '<pre><code class="language-suggestion">    return 0\n</code></pre>' in rendered
+    assert 'data-language="Suggestion · Python"' in rendered
+    assert (
+        '<code class="language-suggestion">    <span class="syn-keyword">return</span>' in rendered
+    )
+    assert '<span class="syn-literal">0</span>\n</code></pre>' in rendered
     assert '<th class="align-right">Return</th>' in rendered
     assert "<img" not in rendered and "&lt;img" in rendered
     assert "<p>Diagram</p>" in rendered

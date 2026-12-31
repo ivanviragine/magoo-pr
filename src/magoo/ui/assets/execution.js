@@ -98,7 +98,9 @@ function renderExecution(state, surface) {
   function node(s) {
     const icon = {"final-challenge": "final", snapshot: "baseline"}[s.phase] || s.phase;
     const meta = [s.model || s.tool, s.attempt > 1 ? "Attempt " + s.attempt : ""].filter(Boolean).join(" · ");
-    const copy = part("span", "step-text", part("strong", "", stepName(s)));
+    const identity = ["reviewer", "baseline"].includes(s.phase) && s.tone
+      ? "reviewer tone-" + s.tone : "";
+    const copy = part("span", "step-text", part("strong", identity, stepName(s)));
     if (meta) copy.append(part("small", "", meta));
     const badge = part("span", "step-state", stepStates[s.state] + stepTime(s));
     badge.hidden = preview;
