@@ -301,6 +301,10 @@ def load_outcome(run: store.RunFolder) -> RunOutcome:
     for entry in _author_entries(run.author):
         fid = str(entry.get("finding", "")).upper()
         for finding in by_id.get(fid, []):
+            # A later reviewer verdict can supersede an earlier resolve/reopen pair.
+            # Replay only transitions that record_decision would still allow.
+            if entry.get("kind") in ("dismiss", "resolve") and finding.status != "open":
+                continue
             if entry.get("kind") == "dismiss":
                 finding.status = "dismissed"
                 finding.dismissal = Dismissal(note=str(entry["text"]), at=str(entry["at"]))

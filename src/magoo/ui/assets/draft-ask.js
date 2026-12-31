@@ -11,7 +11,8 @@ function draftAssistant(run, row, tools, editMarkdown, edits) {
   const status = panel.querySelector("[role=status]");
   const answer = panel.querySelector(".draft-answer");
   const context = panel.querySelector("[data-context]");
-  const history = comments.discussions[row.id] || [];
+  const snapshot = comments;
+  const history = snapshot.discussions[row.id] || [];
   const {id, editor} = row;
   const key = JSON.stringify([run, id]);
   const toggle = makeButton("Ask Magoo", () => show(panel.hidden));
@@ -82,6 +83,8 @@ function draftAssistant(run, row, tools, editMarkdown, edits) {
     await follow(pending);
   };
 
+  const current = () => panel.isConnected && comments === snapshot;
+
   async function follow(pending) {
     field.value = pending.question;
     field.readOnly = true;
@@ -90,7 +93,7 @@ function draftAssistant(run, row, tools, editMarkdown, edits) {
     status.textContent = "Checking the reviewed code… You can keep editing.";
     try {
       const disc = await pending.request;
-      if (!panel.isConnected) return;
+      if (!current()) return;
       field.value = "";
       if (!history.some(item => item.discussion_id === disc.discussion_id)) history.push(disc);
       status.textContent = "Answer ready.";
@@ -99,7 +102,8 @@ function draftAssistant(run, row, tools, editMarkdown, edits) {
     } catch (error) {
       status.textContent = error.message;
     } finally {
-      if (pendingDraftAsks.get(key) === pending) pendingDraftAsks.delete(key);
+      // A replacement may still be fetching history captured before this answer.
+      if (current() && pendingDraftAsks.get(key) === pending) pendingDraftAsks.delete(key);
       field.readOnly = false;
       choices.hidden = false;
       field.oninput();

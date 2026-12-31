@@ -1060,10 +1060,19 @@ def test_reopening_keeps_drafts_and_requires_a_fresh_decision(page: Page) -> Non
     expect(body).to_have_value("My edited top-level comment")
 
 
+@pytest.mark.parametrize("during_reload", [False, True])
 def test_pending_draft_answer_survives_run_switch(
-    page: Page, server: ReviewServer, monkeypatch: pytest.MonkeyPatch
+    page: Page, server: ReviewServer, monkeypatch: pytest.MonkeyPatch, during_reload: bool
 ) -> None:
     release = Event()
+    captured, deliver = Event(), Event()
+    drafts = server.workspace.drafts
+
+    def delayed_drafts(run_id: int) -> dict[str, Any]:
+        result = drafts(run_id)
+        captured.set()
+        assert deliver.wait(15)
+        return result
 
     def discuss(run_id: int, finding_id: str, **kwargs: str) -> dict[str, Any]:
         assert release.wait(25)
@@ -1091,10 +1100,20 @@ def test_pending_draft_answer_survives_run_switch(
         page.locator("#report-post").click(timeout=12000)
         expect(page.locator("#comment-target")).to_contain_text("Run 2")
         page.locator("#review-tab-1").click()
+        if during_reload:
+            monkeypatch.setattr(server.workspace, "drafts", delayed_drafts)
         page.locator("#report-post").click()
+        if during_reload:
+            assert captured.wait(5)
+            with page.expect_response("**/api/discuss") as response:
+                release.set()
+            response.value.finished()
+            deliver.set()
         expect(page.locator("#comment-target")).to_contain_text("Run 1")
-        expect(field).to_have_attribute("readonly", "")
+        if not during_reload:
+            expect(field).to_have_attribute("readonly", "")
     finally:
+        deliver.set()
         release.set()
     expect(page.locator(".draft-response")).to_contain_text("Reviewed original cart.")
     expect(field).to_have_value("")

@@ -2331,7 +2331,12 @@ def test_discuss_and_apply_official_revision_verifies_evidence_and_rechecks_fina
 ) -> None:
     import subprocess
 
-    from magoo.findings.evidence import FindingError, add_note, load_completed_outcome
+    from magoo.findings.evidence import (
+        FindingError,
+        add_note,
+        load_completed_outcome,
+        record_decision,
+    )
 
     def _git(*args: str) -> None:
         subprocess.run(
@@ -2557,6 +2562,8 @@ def test_discuss_and_apply_official_revision_verifies_evidence_and_rechecks_fina
             },
         )
 
+    record_decision(run_folder, "F1", "resolve")
+    record_decision(run_folder, "F1", "reopen")
     drop_disc = pipeline.run_discuss(
         run_folder, "F1", question="Is it reachable?", ask=drop_discuss
     )
@@ -2580,7 +2587,11 @@ def test_discuss_and_apply_official_revision_verifies_evidence_and_rechecks_fina
     assert dropped["outcome_status"] == "clean"
     assert dropped["exit_code"] == 0
     assert run_folder.read_state()["exit_code"] == 0
-    assert load_completed_outcome(run_folder).is_clean
+    reloaded = load_completed_outcome(run_folder)
+    assert reloaded.is_clean
+    raw = next(item for item in reloaded.raw_findings if item.id == "F1")
+    assert raw.status == raw.history[-1].status == "refuted"
+    assert len(raw.notes) == 1
 
 
 def test_ci_evidence_flows_read_only_and_verifies_commit_and_trigger_path_provenance(
