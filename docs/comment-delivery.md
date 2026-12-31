@@ -25,6 +25,14 @@ drafts and send a main comment by itself. If you reload the same browser tab
 while the workspace is running, reopen **Edit comments** to recover your text,
 selections and review action. Confirmation always requires a fresh preview.
 
+Magoo checks GitHub for matching discussions as you open the editor. If the
+check fails or covers only part of the discussion, use **Retry check**.
+You can still edit while it runs. The footer keeps the selection count and
+review preview in reach. After delivery, the receipt shows the recorded
+action, time and item count when available. Use **View PR on GitHub** to
+inspect the posted review or **Start follow-up review** to check the latest
+commit. A fresh tab starts with no drafts selected for a previously posted run.
+
 ### Ask about a draft
 
 Select **Ask Magoo** on a finding to check a claim, ask about callers or request

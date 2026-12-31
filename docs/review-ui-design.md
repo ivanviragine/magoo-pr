@@ -85,6 +85,28 @@ Copy acts on the chosen item even with filters active. Leave transcripts, absolu
 
 **New review** opens another tab with its own settings, preview, and running review. Switch tabs to follow progress or stop a specific review. Reloading reconnects to the same tabs while the local workspace is running. Closing a finished tab keeps the report in **Runs**. **Resume review** continues a failed, partial, stopped, or interrupted run from its completed stages, in the tab already showing it or in a new tab. **Follow-up review** previews a review of the PR's current head that checks a completed run's findings. Posting and the report flag a PR that moved since its review. Read findings, receipts, and evidence in the workspace, then choose **Edit comments** to keep, edit, skip, or copy drafts. The confirmation preview identifies the destination PR and reviewed commit and shows the inline comments and body notes. An approval includes Magoo's review summary unless the developer clears that option. Delivery reuses Magoo’s base/head checks, deduplication, and one confirmed GitHub comment review. [Existing walk and delivery logic](../src/magoo/report/walk.py)
 
+## Reading a saved review
+
+In the workspace, use **J** and **K** to move between visible findings.
+Resolving a finding keeps the active filters and advances to the next match.
+**Hide sidebar** makes room for wide diffs on desktop. **Copy fix instructions**
+prepares a prompt with the evidence for an open finding. **VS Code** and
+**Cursor** open the corresponding line in the local checkout when the reviewed
+hunk identifies a file that still exists. The local content can differ from
+the reviewed commit.
+
+A follow-up report offers **Compare runs** using the IDs carried forward from
+its prior review. Unchanged means priority, title and location match. Recurring
+means the finding has been open in at least three distinct runs. Manual
+resolutions remain separate from verified fixes.
+
+Under **Artifacts**, search across saved Markdown, press Enter to open the first
+match, jump to a heading and switch between **Source** and **Rendered**.
+Previous and next phase buttons follow the filtered list. In the workspace,
+select text and choose **Ask about selection** to prepare a question. Refreshing
+the same browser tab restores the report, open documents and reading position
+while the workspace is running.
+
 ## Delivery order and acceptance
 
 **1. Ship the portable report.** Extend the existing renderer with a small view model built from the saved report, receipts, pinned diff, and optional draft artifacts. Keep one self-contained HTML file that opens offline. Escape review text and code, allow only validated navigation targets, and keep the initial reading path functional with JavaScript disabled. Native disclosures and selectable text still work. Load long turn bodies only on expansion. Keep filtering, expansion, and copying local to the page.

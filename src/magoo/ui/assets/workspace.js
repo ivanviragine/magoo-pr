@@ -36,6 +36,7 @@ let homeRequested = false;
 let latestRuns = [];
 let reportSeq = 0;
 let mountedRun = 0;
+let pendingReading;
 
 async function api(path, body) {
   const options = {headers: {"X-Magoo-Token": token}};
@@ -127,6 +128,7 @@ function showSurface(name) {
   renderBrief(preview ? state.job : null);
   renderReportTabs();
   $("report-popout").hidden = !reading;
+  $("compact-reading").hidden = name !== "report";
   $("rail-findings").hidden = name !== "comments";
   if (!reading) {
     $("rail-moved").hidden = true;
@@ -611,6 +613,9 @@ function invalidateReport(id) {
 }
 
 async function decideFinding(id, finding, reopen) {
+  const before = reportMount();
+  const request = navigation;
+  const position = before ? visibleFindings(before).findIndex(row => row.id === "finding-" + finding) : -1;
   await api(reopen ? "reopen" : "resolve", {run: id, finding_id: finding});
   invalidateReport(id);
   if (commentRun === id && shownSurface === "comments") {
@@ -621,24 +626,38 @@ async function decideFinding(id, finding, reopen) {
       comments = null;
     }
     if (viewedRun() === id && shownSurface === "report") {
-      await loadFindings(id);
+      const saved = before === reportMount() && before ? captureReader(before) : null;
+      const triage = saved?.tab === "findings" && request === navigation;
+      if (triage) saved.history = false;
+      await loadFindings(id, saved);
       const mount = reportMount();
-      if (mount && viewedRun() === id && shownSurface === "report") {
+      if (triage && mount && viewedRun() === id && shownSurface === "report" && reportTab === "findings") {
         const row = mount.querySelector("#finding-" + CSS.escape(finding));
         const note = mount.querySelector(".manual");
-        if (reopen && row) {
+        if (reopen && row && !row.hidden) {
           const summary = row.querySelector("summary");
           if (summary) summary.parentElement.open = true;
           (summary || row).scrollIntoView({block: "center"});
           summary?.focus({preventScroll: true});
-        } else if (note) {
+        } else if (!reopen && note) {
           const undo = makeButton("Undo", () => decideFinding(id, finding, true));
           note.setAttribute("role", "status");
           undo.textContent = "Undo " + finding;
           undo.setAttribute("aria-label", undo.textContent + " resolution");
-          note.append(" ", undo);
-          undo.scrollIntoView({block: "center"});
-          undo.focus({preventScroll: true});
+          const rows = visibleFindings(mount);
+          const next = rows[Math.min(position, rows.length - 1)];
+          if (next) {
+            const feedback = part("p", "manual", "Resolved " + finding + " · No fix verified ");
+            feedback.setAttribute("role", "status");
+            feedback.append(undo);
+            next.before(feedback);
+            focusFinding(next);
+            feedback.scrollIntoView({block: "nearest"});
+          } else {
+            note.append(" ", undo);
+            undo.scrollIntoView({block: "center"});
+            undo.focus({preventScroll: true});
+          }
         }
       }
     }
@@ -646,7 +665,7 @@ async function decideFinding(id, finding, reopen) {
   await poll();
 }
 
-async function loadFindings(id) {
+async function loadFindings(id, saved = null) {
   if (!id || loadingRun === id) return;
   if (loadingRun) invalidateReportLoad();
   reportRun = id;
@@ -681,6 +700,9 @@ async function loadFindings(id) {
       `<link rel="stylesheet" href="/report.css"><link rel="stylesheet" href="/markdown.css">${html}`;
     const mount = shadow.querySelector(".report-mount");
     if (mount) {
+      if (mount.querySelectorAll(".finding").length > 1) {
+        mount.querySelector("#filters")?.append(part("p", "triage-hint", "J next finding · K previous finding"));
+      }
       if (mount.querySelector(".overview.complete")) {
         for (const row of mount.querySelectorAll("[data-status='open'], [data-reopen]")) {
           const reopen = row.hasAttribute("data-reopen");
@@ -696,8 +718,24 @@ async function loadFindings(id) {
     }
     host.hidden = false;
     mountedRun = id;
-    reportTab = "findings";
+    const reloading = pendingReading?.run === id;
+    if (reloading) {
+      saved = pendingReading;
+      pendingReading = null;
+    }
+    reportTab = saved?.tab || "findings";
     applyReportTab();
+    if (saved && mount) {
+      restoreReader(mount, saved);
+      // A fresh shadow root may still be waiting for the report styles.
+      for (const link of shadow.querySelectorAll("link")) {
+        if (reloading && !link.sheet) link.addEventListener("load", () => {
+          if (mount.isConnected && reportTab === saved.tab && shownSurface === "report") {
+            readingPane().scrollTop = saved.top;
+          }
+        }, {once: true});
+      }
+    }
     $("report-post").hidden = !mount?.hasAttribute("data-posting-available");
   } catch (error) {
     if (seq === reportSeq) throw error;
@@ -1244,7 +1282,8 @@ function updateCommentCount() {
     $("preview-post").textContent = event === "APPROVE" && !count
       ? "Preview approval" : "Preview review";
   }
-  $("comment-count").textContent += reason ? " · " + reason : "";
+  $("preview-help").textContent = reason;
+  $("preview-help").hidden = !reason;
 }
 
 function commentError(message = "") {
@@ -1258,9 +1297,20 @@ function showDelivery() {
   const status = $("delivery-status");
   status.hidden = !warning && !posted;
   status.dataset.state = warning ? "warning" : "posted";
-  status.textContent = warning || (posted
-    ? `Review posted to GitHub · ${new Date(posted).toLocaleString()}`
-    : "");
+  status.textContent = warning || "";
+  if (warning || !posted) return;
+  const action = {COMMENT: "Comment", APPROVE: "Approval", REQUEST_CHANGES: "Changes requested"};
+  const count = comments.posted_items;
+  const label = ["Review posted to GitHub", action[comments.posted_event],
+    Number.isInteger(count) ? count + (count === 1 ? " item" : " items") : "",
+    new Date(posted).toLocaleString()].filter(Boolean).join(" · ");
+  const link = document.createElement("a");
+  setPRLink(link, "View PR on GitHub ↗");
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  status.append(part("strong", "", label), link,
+    makeButton("Start follow-up review", () => followUp(commentRun)),
+    part("span", "", "Drafts below are available for another review. Include only what you still want to send."));
 }
 
 function setPRLink(element, label) {
@@ -1285,6 +1335,7 @@ function rememberComments() {
   const drafts = new Map(commentEdits.get(key)?.drafts);
   const edits = {
     scope: decisionScope(comments),
+    postedAt: comments.posted_at,
     reviewBody: reviewBody.value,
     reviewEvent: $("review-event").value,
     includeSummary: $("include-summary").checked,
@@ -1334,7 +1385,10 @@ async function openComments(id, {force = false, preserveEdits = false} = {}) {
   const request = ++navigation;
   if (!force && commentRun === id && comments) {
     page("comments");
-    if (comments.posting_available) showCommentsMoved(id, navigation);
+    if (comments.posting_available) {
+      showCommentsMoved(id, navigation);
+      if (draftRows.length && !comments.overlapChecked) loadOverlaps(id);
+    }
     return draftRows;
   }
   if (commentRun !== id || preserveEdits) rememberComments();
@@ -1351,9 +1405,10 @@ async function openComments(id, {force = false, preserveEdits = false} = {}) {
   reviewBody.value = edits?.reviewBody ?? "";
   const clean = !comments.comments.length;
   // A changed finding set requires a fresh review decision.
-  const defaultEvent = clean && !comments.manual_resolutions && comments.posting_available
+  const sameDelivery = (edits?.postedAt ?? null) === (comments.posted_at ?? null);
+  const defaultEvent = clean && !comments.posted_at && !comments.manual_resolutions && comments.posting_available
     ? "APPROVE" : "COMMENT";
-  $("review-event").value = edits?.scope === decisionScope(comments)
+  $("review-event").value = sameDelivery && edits?.scope === decisionScope(comments)
     ? edits.reviewEvent : defaultEvent;
   $("include-summary").checked = edits?.includeSummary ?? true;
   $("summary-preview").open = false;
@@ -1365,6 +1420,7 @@ async function openComments(id, {force = false, preserveEdits = false} = {}) {
   setPRLink($("comment-pr"), "Open pull request ↗");
   commentError();
   showDelivery();
+  $("overlap-status").hidden = true;
   $("pr-moved").hidden = true;
   $("comment-drafts").open = true;
   const container = $("comment-list");
@@ -1390,7 +1446,8 @@ async function openComments(id, {force = false, preserveEdits = false} = {}) {
     const edited = edits?.drafts.get(item.id);
     const priorityChanged = Boolean(edited && edited.priority && edited.priority !== item.priority);
     const userEditedText = Boolean(edited && edited.text !== edited.originalBody);
-    const included = priorityChanged ? Boolean(item.preselected) : (edited?.keep ?? Boolean(item.preselected));
+    const included = priorityChanged || !sameDelivery
+      ? Boolean(item.preselected) : (edited?.keep ?? Boolean(item.preselected));
     const disclosure = document.createElement("details");
     disclosure.open = edited?.open ?? index === 0;
     const summary = document.createElement("summary");
@@ -1450,7 +1507,7 @@ async function openComments(id, {force = false, preserveEdits = false} = {}) {
     const row = {
       id: item.id, priority: item.priority, originalBody: item.body, included, editor,
       disclosure, post, skip, selection, placement, replyHint, defaultPlacement: item.placement,
-      overlapBox, replyTarget: edited?.replyTarget ?? null,
+      overlapBox, replyTarget: sameDelivery ? edited?.replyTarget ?? null : null,
     };
     syncRowPlacement(row);
     post.onclick = () => previewDraft(row);
@@ -1465,7 +1522,7 @@ async function openComments(id, {force = false, preserveEdits = false} = {}) {
   const shown = navigation;
   if (comments.posting_available) showCommentsMoved(id, shown);
   if (comments.posting_available && draftRows.length) {
-    loadOverlaps(id, shown);
+    loadOverlaps(id);
   }
   return draftRows;
 }
@@ -1552,17 +1609,38 @@ function renderRowOverlaps(row, entries) {
   }
 }
 
-async function loadOverlaps(runId, requestToken) {
+async function loadOverlaps(runId) {
+  const snapshot = comments;
+  if (snapshot.checking) return;
+  snapshot.checking = true;
+  const status = $("overlap-status");
+  status.hidden = false;
+  status.dataset.state = "checking";
+  status.textContent = "Checking GitHub discussions…";
+  function unavailable(message) {
+    status.dataset.state = "warning";
+    status.replaceChildren("Thread check incomplete. " + message + " ",
+      makeButton("Retry check", () => loadOverlaps(runId)));
+  }
   try {
     const result = await api("overlaps?run=" + runId);
-    if (requestToken !== navigation || commentRun !== runId) return;
-    const byId = result.overlaps || {};
+    if (comments !== snapshot) return;
+    let matched = 0;
     for (const row of draftRows) {
-      const entries = byId[row.id] || [];
-      if (entries.length) renderRowOverlaps(row, entries);
+      const entries = result.overlaps?.[row.id] || [];
+      if (entries.length) matched++;
+      renderRowOverlaps(row, entries);
     }
-  } catch (_error) {
-    // Non-fatal: users can still review and post drafts normally.
+    if (result.warning) return unavailable(result.warning);
+    snapshot.overlapChecked = true;
+    status.dataset.state = "checked";
+    status.textContent = matched
+      ? `GitHub checked · ${matched} ${matched === 1 ? "draft has" : "drafts have"} related discussions.`
+      : "GitHub checked · No matching discussions found.";
+  } catch (error) {
+    if (comments === snapshot) unavailable(error.message);
+  } finally {
+    snapshot.checking = false;
   }
 }
 
@@ -1749,9 +1827,12 @@ $("send-review").onclick = async () => {
         }
       }
       if (reviewBody.value === batch.reviewBody) reviewBody.value = "";
+      comments.posted_at = result.posted_at;
+      comments.posted_event = result.event || batch.event;
+      comments.posted_items = result.items;
+      $("review-event").value = "COMMENT";
       updateCommentCount();
       rememberComments();
-      comments.posted_at = result.posted_at;
       comments.warning = "";
       showDelivery();
       if (result.audit_error) commentError(result.audit_error);
@@ -1971,10 +2052,12 @@ async function connect() {
       ...config.tools.map(tool => new Option(tool.name, tool.id)));
     toolControls();
     $("startup").hidden = true;
+    const saved = previousReading();
+    pendingReading = saved;
     await poll();
     loadReviewRequests();
     setInterval(poll, 1100);
-    const run = Number(parameters.get("run"));
+    const run = saved?.run || Number(parameters.get("run"));
     try {
       if (Number.isSafeInteger(run) && run > 0) await readReport(run);
       else if (parameters.get("pr")) await useRequestedPR(parameters.get("pr"));

@@ -107,6 +107,24 @@ window.askMagoo = (() => {
     efforts();
   }
 
+  function artifactContext(explicit) {
+    const root = reportMount();
+    if (!root || mountedRun !== viewedRun()) return "";
+    const top = $("rail-sections").getBoundingClientRect().bottom;
+    const docs = [...root.querySelectorAll(".artifact[open]:not([hidden])")];
+    const doc = explicit || docs.find(el => {
+      const rect = el.getBoundingClientRect();
+      return rect.bottom > top && rect.top < innerHeight;
+    });
+    if (!doc) return "";
+    const file = doc.querySelector(".file").textContent;
+    if (doc.querySelector(".markdown").hidden) return file + " · Markdown source";
+    const headings = [...doc.querySelectorAll(".markdown :is(h1,h2,h3,h4,h5,h6)")];
+    const heading = headings.filter(el => el.getBoundingClientRect().top <= top + 100).at(-1)
+      || headings[0];
+    return [file, heading?.textContent.slice(0, 150)].filter(Boolean).join(" · ");
+  }
+
   function current(context = {}) {
     const navPage = document.querySelector("nav [aria-current]")?.dataset.page;
     const page = ["home", "review"].includes(navPage) ? shownSurface : navPage || shownSurface;
@@ -120,7 +138,8 @@ window.askMagoo = (() => {
       runs: run ? [String(run)] : [], pr: context.pr || (kind === "pr" ? target : ""),
       changes: ["staged", "local"].includes(kind) ? kind : "",
       branch: kind === "branch" ? target : "",
-      selected: reading && selected?.run === run ? selected.id : "",
+      selected: page === "report" && reportTab === "artifacts" ? artifactContext(context.artifact)
+        : page === "report" && reportTab === "findings" && selected?.run === run ? selected.id : "",
       omit: [...removed],
     };
   }
@@ -194,11 +213,18 @@ window.askMagoo = (() => {
       question.value = draft?.text || "";
       draftPage = scope;
     }
+    if (context.quote && !running) {
+      const quote = context.quote.slice(0, 4000).replace(/^/gm, "> ");
+      const excerpt = "From " + artifactContext(context.artifact) + "\n" + quote;
+      if (!question.value.includes(excerpt)) {
+        question.value += (question.value ? "\n\n" : "") + excerpt + "\n\n";
+      }
+    }
     error.textContent = "";
     if (!panel.open) panel.show();
     await preview();
     if (running) {
-      if (context.run || context.pr) {
+      if (context.run || context.pr || context.artifact) {
         lastPage = JSON.stringify(current());
         await updatePage(launchPage);
       } else {
@@ -206,6 +232,12 @@ window.askMagoo = (() => {
         await refresh();
       }
       terminal.focus();
+      if (context.quote) {
+        if (!$("copy-fallback").open) {
+          await copy(context.quote);
+          if (!$("copy-fallback").open) notify("Selection copied. Paste it into the active Ask session.");
+        }
+      }
     } else question.focus();
   }
 
@@ -272,10 +304,12 @@ window.askMagoo = (() => {
     }
   }
 
-  $("report-host").addEventListener("click", event => {
+  function selectFinding(event) {
     const finding = event.composedPath().find(el => el.classList?.contains("finding"));
     if (finding) selected = {run: viewedRun(), id: finding.id.replace(/^finding-/, "")};
-  });
+  }
+  $("report-host").addEventListener("click", selectFinding);
+  $("report-host").addEventListener("focusin", selectFinding);
   document.addEventListener("click", event => {
     if (!panel.contains(event.target)) queueMicrotask(refresh);
   });

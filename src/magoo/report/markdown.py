@@ -14,12 +14,18 @@ from markdown_it.utils import EnvType, OptionsDict
 _FIELD = re.compile(
     r"^(Priority|Severity|Confidence|Introduced|File|Reviewer|Evidence|Code evidence|CI evidence|"
     r"Quote|Why|Impact|Action|Verdict|Challenge|Plausibility|Dominance|Specificity|"
-    r"Missing snapshot):"
+    r"Status|Missing snapshot):"
 )
 _VERDICT = re.compile(r"^([A-Z]+[0-9]+) — (confirmed|refuted|unconfirmed)(?: \((P[0-3])\))?:")
 _TAGS = {
     "confirmed": "decision",
-    "refuted": "neutral",
+    "refuted": "ok",
+    "unresolved": "warn",
+    "introduced": "warn",
+    "worsened": "warn",
+    "pre-existing": "neutral",
+    "resolved": "ok",
+    "open": "warn",
     "unconfirmed": "warn",
     "Blocker": "p0",
     "Major": "p1",
@@ -42,9 +48,10 @@ class _ReviewRenderer(RendererHTML):
         if env.get("artifact") and (idx == 0 or tokens[idx - 1].type in ("softbreak", "hardbreak")):
             text = tokens[idx].content
             if match := _FIELD.match(text):
-                label = f"<strong class='field-name'>{match[0]}</strong>"
+                name = "Origin:" if match[1] == "Introduced" else match[0]
+                label = f"<strong class='field-name'>{name}</strong>"
                 value = text[match.end() :]
-                if match[1] in ("Priority", "Severity", "Verdict"):
+                if match[1] in ("Priority", "Severity", "Verdict", "Introduced", "Status"):
                     return label + " " + _tag(value.strip())
                 return label + escape(value)
             if match := _VERDICT.match(text):

@@ -196,3 +196,72 @@ def test_artifact_badges_preserve_source_and_escape_untrusted_fields(run: store.
     assert "<script>" not in html and "<img" not in html
     assert "class='chip" not in browser.render_markdown(source)
     assert run.final_challenge_md.read_text() == source
+
+
+def test_local_editor_links_require_an_existing_reviewed_file(tmp_path: Path) -> None:
+    from magoo.findings.models import Finding
+    from magoo.report.diff import DiffIndex
+
+    root = tmp_path / "project #1"
+    root.mkdir()
+    file = root / "example.py"
+    file.write_text("new\n")
+    finding = Finding(
+        id="F1",
+        title="Review",
+        location="example.py:1",
+        priority="P1",
+        side="RIGHT",
+        evidence="new",
+        impact="unexpected",
+        action="fix",
+        confidence=85,
+    )
+    diff = DiffIndex.parse(
+        "diff --git a/example.py b/example.py\n"
+        "--- a/example.py\n+++ b/example.py\n@@ -1 +1 @@\n-old\n+new\n",
+        include_text=True,
+    )
+    links = browser._editor_links(root, finding, diff)
+    assert "vscode://file" in links and "cursor://file" in links
+    assert "project%20%231/example.py:1" in links
+    assert not browser._editor_links(None, finding, diff)
+    assert not browser._editor_links(root, finding.model_copy(update={"side": "LEFT"}), diff)
+    outside = tmp_path / "other.py"
+    file.rename(outside)
+    assert not browser._editor_links(root, finding, diff)
+    file.symlink_to(outside)
+    assert not browser._editor_links(root, finding, diff)
+
+
+def test_compare_canonical_follow_up_findings(
+    run: store.RunFolder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from magoo.findings.models import Finding, HistoryEntry, RunOutcome
+
+    previous = Finding(
+        id="F1",
+        title="Original",
+        location="file:1",
+        priority="P2",
+        evidence="trigger",
+        impact="bad",
+        action="fix",
+        confidence=90,
+    )
+    run.plan.touch()
+    baseline = RunOutcome(run=1, raw_findings=[previous])
+    monkeypatch.setattr(browser, "load_completed_outcome", lambda _: baseline)
+    recurring = previous.model_copy(
+        update={"history": [HistoryEntry(run=n, status="open") for n in [1, 2, 3]]}
+    )
+    new = previous.model_copy(update={"id": "F2", "first_run": 3, "title": "<new>"})
+    current = RunOutcome(run=3, prior=1, findings=[recurring, new], raw_findings=[recurring, new])
+    comparison = browser._comparison(run, current)
+    assert "Recurring" in comparison and "1 unchanged" in comparison
+    assert "1 new" in comparison and "&lt;new&gt;" in comparison
+    assert "href='#finding-F2'" in comparison
+    recurring.priority = "P1"
+    updated = browser._comparison(run, current)
+    assert "1 updated" in updated and "Previously P2" in updated
+    assert not browser._comparison(run, baseline)

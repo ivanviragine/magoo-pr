@@ -14,6 +14,7 @@
   <script src="/report.js" defer></script>
   <script src="/execution.js" defer></script>
   <script src="/workspace.js" defer></script>
+  <script src="/reader.js" defer></script>
   <script src="/draft-ask.js" defer></script>
   <script src="/recipes.js" defer></script>
   <script src="/ask.js" defer></script>
@@ -51,6 +52,7 @@
           <button id="report-resume" class="primary" type="button" hidden>Resume review</button>
           <button id="report-follow-up" type="button" hidden>Follow-up review</button>
           <button id="rail-findings" type="button" hidden>Findings</button>
+          <button id="compact-reading" type="button" aria-pressed="false" hidden>Hide sidebar</button>
           <button id="report-popout" type="button" hidden>Open in new tab</button>
         </div>
       </div>
@@ -164,6 +166,7 @@
             </div>
           </div>
           <p id="delivery-status" class="delivery-status" role="status" hidden></p>
+          <div id="overlap-status" role="status" hidden></div>
           <div id="pr-moved" class="delivery-status moved-banner" data-state="warning" role="status" hidden>
             <p id="pr-moved-text"></p>
             <button id="pr-moved-summary" type="button">Preview earlier commit summary</button>
@@ -199,10 +202,11 @@
               </div>
               <div id="comment-list"></div>
             </details>
-            <p id="comment-count" class="muted"></p>
-            <div class="actions panel-actions">
+            <p id="preview-help" class="muted" hidden></p>
+            <div class="actions panel-actions" id="review-actions">
+              <span id="comment-count" class="muted"></span>
               <button id="copy-batch" type="button">Copy kept comments</button>
-              <button id="preview-post" class="primary">Preview review</button>
+              <button id="preview-post" class="primary" aria-describedby="preview-help">Preview review</button>
             </div>
           </form>
         </section>

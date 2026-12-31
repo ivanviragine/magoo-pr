@@ -1251,6 +1251,7 @@ def test_browser_follow_up_rechecks_findings_after_the_pr_moves(
     assert outcome.get("F1").status == "resolved"
     assert _request(server, "/api/reopen", {"run": second, "finding_id": "F1"})[0] == 400
     assert "Verified fix" in server.workspace.report(second)
+    assert f"Compare runs {first} → {second}" in server.workspace.report(second)
     assert _request(server, f"/api/pr-status?run={second}")[1]["moved"] is False
 
     def report(run_id: int) -> str:
