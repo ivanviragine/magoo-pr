@@ -158,6 +158,7 @@ _ASSETS = {
     "/lists.js": ("magoo.ui", "lists.js", "text/javascript"),
     "/lists.css": ("magoo.ui", "lists.css", "text/css"),
     "/ask.css": ("magoo.ui", "ask.css", "text/css"),
+    "/reader.js": ("magoo.ui", "reader.js", "text/javascript"),
     "/draft-ask.js": ("magoo.ui", "draft-ask.js", "text/javascript"),
     "/ask.js": ("magoo.ui", "ask.js", "text/javascript"),
     "/workspace.css": ("magoo.ui", "workspace.css", "text/css"),

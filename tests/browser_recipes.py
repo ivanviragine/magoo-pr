@@ -1,5 +1,6 @@
 """Optional Chromium journeys for the recipe editor using simulated PRs and tools."""
 
+import re
 from collections.abc import Iterator
 from functools import partial
 from pathlib import Path
@@ -1117,3 +1118,131 @@ def test_pending_draft_answer_survives_run_switch(
         release.set()
     expect(page.locator(".draft-response")).to_contain_text("Reviewed original cart.")
     expect(field).to_have_value("")
+
+
+def test_report_reader_roundtrip(page: Page) -> None:
+    _open_comments(page)
+    page.locator("#report-tab-findings").click()
+    host = page.locator("#report-host")
+    finding = host.locator("#finding-F1")
+    expect(finding.get_by_text("Copy fix instructions")).to_be_visible()
+    expect(finding.get_by_text("VS Code")).to_have_attribute(
+        "href", re.compile(r"^vscode://file/.*/app\.py:6$")
+    )
+    page.locator("#compact-reading").click()
+    expect(page.locator(".sidebar")).to_be_hidden()
+    page.locator("#compact-reading").click()
+    host.locator("#search").fill("app.py")
+    host.locator("#filter-toggle").click()
+    host.locator("#file").select_option("app.py")
+    finding.get_by_text("Mark resolved").click()
+    expect(host.locator(".manual")).to_be_visible()
+    expect(host.locator("#search")).to_have_value("app.py")
+    expect(host.locator("#file")).to_have_value("app.py")
+    host.get_by_role("button", name="Undo").click()
+    expect(finding).to_be_visible()
+    expect(host.locator("#search")).to_have_value("app.py")
+    page.get_by_role("button", name="Runs", exact=True).click()
+    page.get_by_role("button", name="Read report").first.click()
+    page.locator("#report-tab-artifacts").click()
+    doc = host.locator("#artifact-classification")
+    search = host.locator("#artifact-search")
+    search.fill("classification.md")
+    search.press("Enter")
+    expect(doc.locator(".markdown")).to_be_visible()
+    expect(host.locator("#artifact-context")).to_be_hidden()
+    doc.get_by_text("Source", exact=True).click()
+    expect(doc.locator(".document-source")).to_contain_text("F1")
+    page.reload()
+    expect(doc.locator(".document-source")).to_be_visible()
+    expect(search).to_have_value("classification.md")
+    doc.get_by_text("Rendered", exact=True).click()
+    search.fill("")
+    doc.locator(".reader-tools select").select_option(index=1)
+    heading = doc.locator(".markdown :is(h1,h2,h3)").first
+    expect(heading).to_be_focused()
+    heading.select_text()
+    heading.dispatch_event("pointerup")
+    doc.get_by_text("Ask about selection", exact=True).click()
+    expect(page.locator("#ask-chips")).to_contain_text("selected · classification.md")
+    expect(page.locator("#ask-question")).to_have_value(re.compile(r"> .*Classification", re.I))
+    page.keyboard.press("Escape")
+    doc.locator("[data-step='1']").click()
+    last = host.locator("#artifact-final-challenge")
+    expect(last.locator(".markdown")).to_be_visible()
+    last.get_by_text("Ask Magoo", exact=True).click()
+    expect(page.locator("#ask-chips")).to_contain_text("selected · final-challenge.md")
+    expect(page.locator("#ask-question")).to_have_value("")
+    page.keyboard.press("Escape")
+    doc.locator('a[href="#finding-F1"]').first.click()
+    expect(finding.locator("summary").first).to_be_focused()
+
+
+def test_discussion_check_retry_and_delivery_receipt(
+    page: Page, server: ReviewServer, services: tuple[dict[str, str], list[dict[str, object]]]
+) -> None:
+    _, posted = services
+    answers = iter(
+        [
+            (503, {"error": "Unavailable"}),
+            (200, {"warning": "Partial check", "overlaps": {}}),
+            (200, {"overlaps": {}}),
+        ]
+    )
+
+    def check(route: Route) -> None:
+        status, body = next(answers, (200, {"overlaps": {}}))
+        route.fulfill(status=status, json=body)
+
+    page.route("**/api/overlaps?run=*", check)
+    _open_comments(page)
+    status = page.locator("#overlap-status")
+    expect(status).to_contain_text("Unavailable")
+    status.get_by_text("Retry check").click()
+    expect(status).to_contain_text("Partial check")
+    status.get_by_text("Retry check").click()
+    expect(status).to_contain_text("No matching discussions")
+    page.locator("#preview-post").click()
+    page.locator("#send-review").click()
+    expect(page.locator("#delivery-status")).to_contain_text("Review posted to GitHub")
+    # A new browser tab has no saved selections.
+    browser = page.context.browser
+    assert browser is not None
+    fresh = browser.new_page()
+    fresh.goto(server.url)
+    fresh.locator("#report-post").click()
+    expect(fresh.locator("#delivery-status")).to_contain_text("1 item")
+    expect(fresh.locator("#comment-count")).to_contain_text("0 selected")
+    expect(fresh.locator("#preview-post")).to_be_disabled()
+    expect(fresh.get_by_text("Start follow-up review")).to_be_visible()
+    assert len(posted) == 1
+    fresh.close()
+
+
+def test_triage_moves_between_visible_findings(page: Page, server: ReviewServer) -> None:
+    from magoo import store
+
+    _open_comments(page)
+    run = store.find_run(server.workspace.root, 1)
+    outcome = store.read_json(run.findings_json)
+    first = outcome["findings"][0]
+    second = {**first, "id": "F2", "title": "Second finding", "location": "app.py:2"}
+    outcome["findings"] = outcome["raw_findings"] = [first, second]
+    store.write_json(run.findings_json, outcome)
+    page.reload()
+    host = page.locator("#report-host")
+    f1 = host.locator("#finding-F1")
+    f2 = host.locator("#finding-F2")
+    f1.locator("summary").first.focus()
+    page.keyboard.press("j")
+    expect(f2.locator("summary").first).to_be_focused()
+    page.keyboard.press("k")
+    expect(f1.locator("summary").first).to_be_focused()
+    host.locator("#search").press("j")
+    expect(host.locator("#search")).to_have_value("j")
+    host.locator("#search").fill("app.py")
+    f1.get_by_text("Mark resolved").click()
+    expect(f2.locator("summary").first).to_be_focused()
+    expect(host.locator("#search")).to_have_value("app.py")
+    host.get_by_role("button", name="Undo").click()
+    expect(f1).to_be_visible()

@@ -40,7 +40,11 @@ function draftAssistant(run, row, tools, editMarkdown, edits) {
     toggle.setAttribute("aria-expanded", String(open));
     if (open) {
       row.disclosure.open = true;
-      if (panel.isConnected) field.focus();
+      if (panel.isConnected) {
+        field.focus({preventScroll: true});
+        panel.scrollIntoView({block: "nearest"});
+        field.scrollIntoView({block: "nearest"});
+      }
     }
   }
   show(Boolean(edits?.askOpen));

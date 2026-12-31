@@ -435,3 +435,36 @@ dialog textarea { display: block; width: 100%; min-height: 9rem; margin: .65rem 
   .finding-path {grid-template-columns:minmax(0,1fr)}
   .finding-path > li::after {display:none}
 }
+
+.reader-tools {
+  display: flex; flex-wrap: wrap; gap: .45rem; align-items: center;
+  margin-block: .65rem; font-size: .85rem;
+}
+.reader-tools input, .reader-tools select {
+  min-width: 0; max-width: 100%; flex: 1 1 12rem;
+  background: var(--surface); color: var(--ink); border: 1px solid var(--edge);
+  border-radius: .4rem; padding: .48rem; font: inherit;
+}
+.reader-tools button { float: none; margin: 0; }
+.reader-tools button:disabled { opacity: .55; cursor: default; }
+.document > .reader-tools:first-child { margin-top: 0; padding-bottom: .7rem; border-bottom: 1px solid var(--edge); }
+.document-source { max-height: 65vh; white-space: pre-wrap; overflow: auto; overflow-wrap: anywhere; }
+.phase-steps { justify-content: space-between; border-top: 1px solid var(--edge); padding-top: .85rem; }
+.document :is(h1,h2,h3,h4,h5,h6), .manual { scroll-margin-top: 6rem; }
+.document a { text-underline-offset: .15em; }
+.chip.neutral { color: var(--muted); background: var(--soft); }
+@media (max-width: 600px) {
+  .reader-tools select { flex-basis: 100%; }
+  .reader-tools button { font-size: .76rem; padding: .4rem .5rem; }
+}
+
+.editor-links { display: inline-flex; flex-wrap: wrap; gap: .35rem; margin: .6rem; font-size: .85rem; }
+.editor-links small, .comparison small { color: var(--muted); }
+.comparison { margin: .6rem 0 1rem; padding: .75rem; background: var(--surface); border: 1px solid var(--edge); border-radius: .5rem; }
+.comparison summary { font-weight: 650; }
+.comparison summary span { display: block; font-weight: 500; font-size: .85rem; }
+.comparison ul { list-style: none; padding: 0; margin: 0; }
+.comparison li { border-top: 1px solid var(--edge); padding: .65rem 0; overflow-wrap: anywhere; }
+.comparison .chip { margin-right: .35rem; }
+.triage-hint { font-size: .82rem; color: var(--muted); margin: .4rem 0; }
+@media (pointer: coarse) { .triage-hint { display: none; } }

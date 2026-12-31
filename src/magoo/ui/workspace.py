@@ -1087,7 +1087,7 @@ class Workspace:
             record_decision(run, finding_id, action)
             self.pending.pop(run_id, None)
 
-    def report(self, run_id: int, *, embedded: bool = False) -> str:
+    def report(self, run_id: int, *, embedded: bool = False, local_links: bool = False) -> str:
         run = self._run(run_id)
         plan = Plan.model_validate(store.read_json(run.plan))
         state = store.listed_run_state(run)
@@ -1109,11 +1109,12 @@ class Workspace:
             run_state=state,
             incomplete_reason=verification_error,
             embedded=embedded,
+            checkout=self.root if local_links else None,
         )
 
     def report_fragment(self, run_id: int) -> str:
         """Return the report's reading column for the workspace page."""
-        document = self.report(run_id, embedded=True)
+        document = self.report(run_id, embedded=True, local_links=True)
         main = re.search(r"<main>(.*)</main>", document, re.DOTALL)
         if main is None:
             raise ValueError("The report could not be shown.")
@@ -1159,11 +1160,13 @@ class Workspace:
             if isinstance(delivery, dict) and delivery.get("status") == "unconfirmed"
             else ""
         )
+        receipt = recorded if recorded.get("status") == "posted" else last_post
         preselected_count = 0
         serialized_comments: list[dict[str, Any]] = []
         for finding, item in items:
             default_selected = (
-                finding.id not in held
+                not receipt
+                and finding.id not in held
                 and finding.priority in post.DEFAULT_DRAFT_PRIORITIES
                 and preselected_count < cap
             )
@@ -1199,9 +1202,9 @@ class Workspace:
             "head": identity.reviewed_head_sha,
             "posting_available": identity.comparison_base_sha is None,
             "warning": warning,
-            "posted_at": recorded.get("at")
-            if recorded.get("status") == "posted"
-            else last_post.get("at"),
+            "posted_at": receipt.get("at"),
+            "posted_event": receipt.get("event"),
+            "posted_items": receipt.get("items"),
             "comments": serialized_comments,
             "manual_resolutions": outcome.manual_resolutions,
             "discussions": discussions_by_id,
