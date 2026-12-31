@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.33.0](https://github.com/ivanviragine/magoo-pr/compare/v0.32.0...v0.33.0) (2026-12-31)
+
+
+### Features
+
+* ask Magoo about draft comments and clarify review decisions, targets and artifacts ([#142](https://github.com/ivanviragine/magoo-pr/issues/142)) ([ba13ca2](https://github.com/ivanviragine/magoo-pr/commit/ba13ca227a921c795287daae9839cdb2ca0f11bb))
+
 ## [0.32.0](https://github.com/ivanviragine/magoo-pr/compare/v0.31.0...v0.32.0) (2026-12-31)
 
 
