@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.34.0](https://github.com/ivanviragine/magoo-pr/compare/v0.33.0...v0.34.0) (2026-12-31)
+
+
+### Features
+
+* **ui:** keep review context across findings, phase documents and delivery ([#146](https://github.com/ivanviragine/magoo-pr/issues/146)) ([b2311f9](https://github.com/ivanviragine/magoo-pr/commit/b2311f9b86bf724cf806f71bac71caf5095906a8))
+
 ## [0.33.0](https://github.com/ivanviragine/magoo-pr/compare/v0.32.0...v0.33.0) (2026-12-31)
 
 
