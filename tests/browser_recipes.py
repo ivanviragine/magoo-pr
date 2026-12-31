@@ -1246,3 +1246,25 @@ def test_triage_moves_between_visible_findings(page: Page, server: ReviewServer)
     expect(host.locator("#search")).to_have_value("app.py")
     host.get_by_role("button", name="Undo").click()
     expect(f1).to_be_visible()
+
+
+def test_offline_phase_search_indexes_collapsed_titles(
+    page: Page, server: ReviewServer, tmp_path: Path
+) -> None:
+    _open_comments(page)
+    report = tmp_path / "offline.html"
+    report.write_text(server.workspace.report(1), encoding="utf-8")
+    page.goto(report.as_uri())
+    expect(page.locator(".editor-links")).to_have_count(0)
+    page.locator("#artifacts > summary").click()
+    search = page.locator("#artifact-search")
+    search.fill("classification.md")
+    search.press("Enter")
+    doc = page.locator("#artifact-classification")
+    expect(doc.locator(".markdown")).to_be_visible()
+    expect(doc.get_by_text("Ask Magoo")).to_have_count(0)
+    doc.locator(".source-toggle").click()
+    expect(doc.locator(".document-source")).to_contain_text("F1")
+    doc.locator(".source-toggle").click()
+    doc.locator("a[href='#finding-F1']").first.click()
+    expect(page.locator("#finding-F1 summary").first).to_be_focused()

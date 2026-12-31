@@ -209,7 +209,8 @@ function mountDocuments(root) {
   controls.append(search, count);
   section.querySelector(".rows").before(controls);
   const text = docs.map(doc => [
-    doc.querySelector("summary").innerText, JSON.parse(doc.querySelector("[data-copy]").dataset.copy)
+    ...[...doc.querySelector("summary").children].map(el => el.textContent),
+    JSON.parse(doc.querySelector("[data-copy]").dataset.copy),
   ].join(" ").toLowerCase());
   function filter() {
     const query = search.value.trim().toLowerCase();
