@@ -59,11 +59,17 @@ class Objection(_Model):
 class Finding(_Model):
     """One validated canonical finding with persistent ID and full provenance."""
 
-    def can_reopen(self, run_id: int) -> bool:
+    @property
+    def manually_resolved(self) -> bool:
         return (
             self.status == "resolved"
             and self.author_resolution is not None
             and self.resolved_evidence is None
+        )
+
+    def can_reopen(self, run_id: int) -> bool:
+        return (
+            self.manually_resolved
             and bool(self.history)
             and self.history[-1].run == run_id
             and self.history[-1].status == "resolved"
@@ -184,7 +190,7 @@ class RunOutcome(_Model):
     @property
     def manual_resolutions(self) -> int:
         records = [*self.findings, *(item.finding for item in self.held_back)]
-        return sum(f.can_reopen(self.run) for f in records)
+        return sum(f.manually_resolved for f in records)
 
     def refresh_status(self) -> None:
         self.status = "findings" if self.open_findings() else "clean"

@@ -1,5 +1,8 @@
 "use strict";
 
+// A panel can be rebuilt while a question is being answered.
+const pendingDraftAsks = new Map();
+
 // Draft questions run against the reviewed snapshot. Only an explicit revision can change the report.
 function draftAssistant(run, row, tools, editMarkdown, edits) {
   const panel = $("draft-assistant").content.firstElementChild.cloneNode(true);
@@ -10,6 +13,7 @@ function draftAssistant(run, row, tools, editMarkdown, edits) {
   const context = panel.querySelector("[data-context]");
   const history = comments.discussions[row.id] || [];
   const {id, editor} = row;
+  const key = JSON.stringify([run, id]);
   const toggle = makeButton("Ask Magoo", () => show(panel.hidden));
   const undo = makeButton("Undo rewrite", () => {
     changeDraft(previous);
@@ -70,40 +74,54 @@ function draftAssistant(run, row, tools, editMarkdown, edits) {
     const draft = editor.value;
     const matches = (row.overlaps || []).filter(t => !row.replyTarget || t.thread_id === row.replyTarget.thread_id);
     const thread = matches.slice(0, 3).map(t => `${t.location} (${t.state}) ${t.excerpt}`).join("\n");
+    const request = api("discuss", {
+      run, finding_id: id, current_draft: draft, question, thread_context: thread.slice(0, 6000),
+    });
+    const pending = {request, draft, question};
+    pendingDraftAsks.set(key, pending);
+    await follow(pending);
+  };
+
+  async function follow(pending) {
+    field.value = pending.question;
     field.readOnly = true;
     send.disabled = true;
     choices.hidden = true;
     status.textContent = "Checking the reviewed code… You can keep editing.";
     try {
-      const disc = await api("discuss", {
-        run, finding_id: id, current_draft: draft, question, thread_context: thread.slice(0, 6000),
-      });
+      const disc = await pending.request;
       if (!panel.isConnected) return;
       field.value = "";
-      history.push(disc);
-      status.textContent = hint;
-      render(disc, draft);
+      if (!history.some(item => item.discussion_id === disc.discussion_id)) history.push(disc);
+      status.textContent = "Answer ready.";
+      render(disc, pending.draft);
       if (panel.contains(document.activeElement)) answer.scrollIntoView({block: "nearest"});
     } catch (error) {
       status.textContent = error.message;
     } finally {
+      if (pendingDraftAsks.get(key) === pending) pendingDraftAsks.delete(key);
       field.readOnly = false;
       choices.hidden = false;
       field.oninput();
     }
-  };
+  }
 
   function changeDraft(text) {
     editor.value = text;
     editMarkdown();
     editor.dispatchEvent(new Event("input", {bubbles: true}));
   }
-  editor.addEventListener("input", () => { undo.hidden = true; });
+  let checkSuggestion;
+  editor.addEventListener("input", () => {
+    undo.hidden = true;
+    checkSuggestion?.();
+  });
 
   function render(disc, source) {
     const out = disc.output;
     answer.hidden = false;
     answer.replaceChildren();
+    checkSuggestion = null;
     if (disc.question) answer.append(part("p", "hint", disc.question));
     const response = part("div", "draft-response");
     // Both HTML fields use the server's restricted Markdown renderer.
@@ -112,17 +130,24 @@ function draftAssistant(run, row, tools, editMarkdown, edits) {
     const suggestion = out.proposed_draft;
     if (suggestion?.trim() && suggestion !== editor.value) {
       const use = makeButton("Use this wording", () => {
+        checkSuggestion = null;
+        changed.hidden = true;
         previous = editor.value;
         changeDraft(suggestion);
         undo.hidden = false;
         controls.replaceChildren(part("span", "hint", "Draft updated. The report is unchanged."));
       }, true);
       const controls = part("div", "actions", use, makeButton("Keep my draft", () => {
+        checkSuggestion = null;
+        changed.hidden = true;
         controls.replaceChildren(part("span", "hint", "Draft unchanged."));
         editMarkdown();
       }));
       const changed = part("p", "overlap-note", "Your draft has changed. Check the wording before replacing it.");
-      changed.hidden = source === undefined || source === editor.value;
+      changed.setAttribute("role", "status");
+      if (source === undefined) changed.textContent = "Saved suggestion. Compare it with your current draft before replacing it.";
+      checkSuggestion = () => { changed.hidden = source === editor.value; };
+      checkSuggestion();
       const preview = part("div", "draft-suggestion");
       preview.innerHTML = disc.suggestion_html;
       answer.append(part("strong", "", "Suggested comment"), preview, changed, controls);
@@ -177,5 +202,7 @@ function draftAssistant(run, row, tools, editMarkdown, edits) {
     }
   }
   if (history.length) render(history.at(-1));
+  const pending = pendingDraftAsks.get(key);
+  if (pending) follow(pending);
   return panel;
 }

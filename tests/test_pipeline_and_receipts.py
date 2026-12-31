@@ -1299,6 +1299,8 @@ def test_prior_rerun_verifies_resolution_and_preserves_new_findings(
     if scenario == "manual":
         assert f1.status == "resolved" and f1.author_resolution is not None
         assert f1.resolved_evidence is None
+        assert loaded2.manual_resolutions == 1
+        assert not f1.can_reopen(loaded2.run)
         return
     if scenario == "other_file":
         assert f1.resolved_evidence and f1.resolved_evidence.locations == ["helper.py:1"]

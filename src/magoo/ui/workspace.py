@@ -280,7 +280,9 @@ class Workspace:
         return groups
 
     def _recipes_include(self, reference: str) -> bool:
-        return any(reference in group for group in self.recipes().values())
+        # Display deduplication must not invalidate a saved named recipe.
+        groups = loader.list_recipes(self.root, trusted_tree=loader.checkout_tree(self.root))
+        return any(reference in group for group in groups.values())
 
     def recipe_catalog(self) -> dict[str, Any]:
         """List effective choices in launcher order, keeping broken drafts discoverable."""
@@ -1201,6 +1203,7 @@ class Workspace:
             if recorded.get("status") == "posted"
             else last_post.get("at"),
             "comments": serialized_comments,
+            "manual_resolutions": outcome.manual_resolutions,
             "discussions": discussions_by_id,
             "approval_summary": {
                 "markdown": approval_summary,

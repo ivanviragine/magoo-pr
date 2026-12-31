@@ -1969,3 +1969,22 @@ def test_manual_resolution_revokes_approval_and_reopens(server: ReviewServer) ->
     assert "reopened by author" in server.workspace.report(run_id)
     confirmation = {"run": run_id, "approval": preview["approval"]}
     assert _request(server, "/api/post", confirmation)[0] == 400
+
+
+def test_edited_named_recipe_stays_valid_for_follow_up(
+    server: ReviewServer, repo_with_branch: Path
+) -> None:
+    folder = repo_with_branch / ".magoo/recipes"
+    folder.mkdir(parents=True)
+    recipe = folder / "team.yml"
+    recipe.write_text("name: team\n")
+    git("add", ".magoo/recipes/team.yml", cwd=repo_with_branch)
+    git("commit", "-m", "Add named recipe", cwd=repo_with_branch)
+    recipe.write_text("name: team\n# local edit\n")
+    groups = server.workspace.recipes()
+    assert "team" not in groups["project"]
+    assert ".magoo/recipes/team.yml" in groups["drafts"]
+    body = {"tab": 1, "target": "123", "tool": "claude", "recipe": "team"}
+    assert _request(server, "/api/preview", body)[0] == 202
+    _wait_for_worker(server)
+    assert server.workspace.review_tabs()[0]["options"]["recipe"] == "team"

@@ -61,6 +61,8 @@ def _bottom_line(outcome: RunOutcome) -> str:
         bottom = (
             f"{_plural(outcome.manual_resolutions, 'finding')} manually resolved. Fixes unverified."
         )
+        if open_count:
+            bottom += f" {_plural(open_count, 'non-blocking finding')} still open."
     elif open_count:
         bottom = f"Nothing blocks merge; {_plural(open_count, 'non-blocking finding')}."
     elif _held_back(outcome):

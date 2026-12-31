@@ -27,7 +27,7 @@
       <button id="ask-open" type="button" aria-haspopup="dialog" aria-controls="ask-panel" aria-keyshortcuts="Meta+k Control+k">Ask Magoo <kbd aria-hidden="true">⌘ K</kbd></button>
       <button id="new-tab" type="button">+ New review</button>
       <p class="side-label">Reviews</p>
-      <div id="review-tabs" role="tablist" aria-label="Reviews"></div>
+      <div id="review-tabs" role="group" aria-label="Reviews"></div>
       <nav id="app-nav" aria-label="Workspace">
         <button type="button" data-page="home">Home</button>
         <button type="button" data-page="runs">Runs</button>
@@ -81,7 +81,7 @@
           </div>
         </details>
         <section id="review">
-          <div id="review-panel" role="tabpanel">
+          <div id="review-panel" role="group">
             <form id="launch" class="panel">
               <div class="launch-fields">
                 <label>Review target

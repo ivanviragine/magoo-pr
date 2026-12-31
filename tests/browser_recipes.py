@@ -108,7 +108,7 @@ def test_build_review_and_check_draft(page: Page, repo_with_branch: Path) -> Non
     page.locator("#review-changes").click()
     page.locator("#save-recipe").click()
     expect(page.locator("#recipe-state")).to_have_text("Saved draft")
-    page.locator(".review-tab").last.get_by_role("tab").click()
+    page.locator(".review-tab").last.locator(".review-select").click()
     expect(page.locator("#plan-outcome")).to_contain_text("Settings changed")
     expect(page.locator("#start")).to_be_disabled()
     expect(page.locator("#brief")).to_be_hidden()
@@ -118,7 +118,7 @@ def test_build_review_and_check_draft(page: Page, repo_with_branch: Path) -> Non
 def test_plan_outcome_keeps_refusals_and_errors_next_to_start(
     page: Page, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    page.locator(".review-tab").get_by_role("tab").click()
+    page.locator(".review-tab").locator(".review-select").click()
     outcome = page.locator("#plan-outcome")
     target = page.locator("#launch [name=target]")
     preview = page.locator("#preview")
@@ -205,7 +205,7 @@ def test_project_lens_updates_open_matrix_and_stale_save_keeps_edits(
 
 
 def test_start_review_directly(page: Page, server: ReviewServer) -> None:
-    page.locator(".review-tab").get_by_role("tab").click()
+    page.locator(".review-tab").locator(".review-select").click()
     page.locator("#target-kind").select_option("branch")
     page.locator("#launch [name=target]").fill("feature")
     page.locator("#launch [name=base]").fill("main")
@@ -216,7 +216,7 @@ def test_start_review_directly(page: Page, server: ReviewServer) -> None:
 
 
 def test_branch_review_and_missing_run_link(page: Page, server: ReviewServer) -> None:
-    page.locator(".review-tab").get_by_role("tab").click()
+    page.locator(".review-tab").locator(".review-select").click()
     page.locator("#target-kind").select_option("branch")
     page.locator("#launch [name=target]").fill("feature")
     page.locator("#launch [name=base]").fill("main")
@@ -228,12 +228,12 @@ def test_branch_review_and_missing_run_link(page: Page, server: ReviewServer) ->
     page.reload()
     expect(page.locator("#startup")).to_be_hidden()
     expect(page.locator("#refresh-review-requests")).to_be_enabled()
-    page.locator(".review-tab").get_by_role("tab").click()
+    page.locator(".review-tab").locator(".review-select").click()
     expect(page.locator("#target-kind")).to_have_value("branch")
 
 
 def test_use_recipe_keeps_the_pr_in_an_idle_review(page: Page) -> None:
-    page.locator(".review-tab").get_by_role("tab").click()
+    page.locator(".review-tab").locator(".review-select").click()
     target = page.locator("#launch [name=target]")
     target.fill("123")
     page.get_by_role("button", name="Recipes", exact=True).click()
@@ -352,7 +352,7 @@ def test_follow_retry_to_finding(page: Page, monkeypatch: pytest.MonkeyPatch) ->
         return test_browser_workspace._ask(request, **kwargs)
 
     monkeypatch.setattr(pipeline, "execute_run", partial(pipeline.execute_run, ask=retry))
-    page.locator(".review-tab").get_by_role("tab").click()
+    page.locator(".review-tab").locator(".review-select").click()
     page.locator("#launch [name=target]").fill("123")
     page.locator("#review-recipe").select_option("standard")
     page.locator("#customize summary").click()
@@ -452,7 +452,7 @@ def test_stop_parallel_review(page: Page, monkeypatch: pytest.MonkeyPatch) -> No
         return test_browser_workspace._ask(request, **kwargs)
 
     monkeypatch.setattr(pipeline, "execute_run", partial(pipeline.execute_run, ask=slow_review))
-    page.locator(".review-tab").get_by_role("tab").click()
+    page.locator(".review-tab").locator(".review-select").click()
     page.locator("#launch [name=target]").fill("123")
     page.locator("#review-recipe").select_option("deep")
     page.locator("#preview").click()
@@ -592,7 +592,7 @@ def test_ask_inbox_to_live_review(page: Page, monkeypatch: pytest.MonkeyPatch) -
         return test_browser_workspace._ask(request, **kwargs)
 
     monkeypatch.setattr(pipeline, "execute_run", partial(pipeline.execute_run, ask=slow))
-    page.locator(".review-tab").get_by_role("tab").click()
+    page.locator(".review-tab").locator(".review-select").click()
     url = "https://github.com/acme/demo/pull/123"
     pull = {
         "direct": True,
@@ -661,7 +661,7 @@ def test_request_filters_and_personal_tags(page: Page, monkeypatch: pytest.Monke
 
     monkeypatch.setattr(review_requests, "pending_review_requests", pending)
     page.unroute("**/api/review-requests")
-    page.locator(".review-tab").get_by_role("tab").click()
+    page.locator(".review-tab").locator(".review-select").click()
     page.locator("#refresh-review-requests").click()
     tools = page.locator("#request-tools")
     rows = page.locator(".request-group li")
@@ -859,6 +859,13 @@ def test_ask_about_unsaved_draft(page: Page, monkeypatch: pytest.MonkeyPatch) ->
     expect(page.locator("#confirm-post")).to_be_hidden()
     assert original in prompts[0] and "Does checkout call this?" in prompts[0]
     expect(page.locator(".draft-suggestion code")).to_have_text("b == 0")
+    expect(page.get_by_text("Answer ready.")).to_be_visible()
+    page.get_by_text("Edit Markdown", exact=True).click()
+    editor.fill("Updated while reading")
+    warning = page.get_by_text("Your draft has changed.", exact=False)
+    expect(warning).to_be_visible()
+    editor.fill(original)
+    expect(warning).to_be_hidden()
     expect(page.locator(".draft-evidence p").first).to_be_hidden()
     page.get_by_text("Use this wording", exact=True).click()
     expect(page.locator(".draft-preview")).to_be_hidden()
@@ -961,7 +968,7 @@ def test_reply_preserves_selected_action(
     _open_comments(page)
     page.get_by_text("Reply on this thread", exact=True).click()
     page.locator("#review-event").select_option("REQUEST_CHANGES")
-    single = page.get_by_role("button", name="Preview only F1")
+    single = page.get_by_role("button", name="Preview reply for F1")
     expect(single).to_be_disabled()
     expect(page.locator("#preview-post")).to_be_disabled()
     expect(page.locator("#review-event")).to_have_value("REQUEST_CHANGES")
@@ -1024,3 +1031,70 @@ def test_switch_targets_and_recover_unsent_settings(page: Page) -> None:
     expect(page.locator("#effort")).to_have_value("high")
     expect(page.locator("#start")).to_be_hidden()
     expect(page.locator("#request-tools")).to_be_hidden()
+
+
+def test_reopening_keeps_drafts_and_requires_a_fresh_decision(page: Page) -> None:
+    _open_comments(page)
+    editor = page.get_by_label("Markdown draft F1")
+    editor.fill("My edited inline draft")
+    body = page.locator("#review-body")
+    body.fill("My edited top-level comment")
+    page.locator("#report-tab-findings").click()
+    host = page.locator("#report-host")
+    host.get_by_text("Mark resolved").first.click()
+    expect(host.locator(".manual")).to_be_visible()
+    page.locator("#report-post").click()
+    expect(body).to_have_value("My edited top-level comment")
+    expect(page.locator("#review-event")).to_have_value("COMMENT")
+    page.locator("#review-event").select_option("APPROVE")
+    page.reload()
+    page.locator("#report-post").click()
+    expect(body).to_have_value("My edited top-level comment")
+    page.locator("#report-tab-findings").click()
+    host.locator("#view-history").click()
+    host.get_by_role("button", name="Reopen", exact=True).first.click()
+    expect(host.locator("#open-findings .finding").first).to_be_visible()
+    page.locator("#report-post").click()
+    expect(editor).to_have_value("My edited inline draft")
+    expect(page.locator("#review-event")).to_have_value("COMMENT")
+    expect(body).to_have_value("My edited top-level comment")
+
+
+def test_pending_draft_answer_survives_run_switch(
+    page: Page, server: ReviewServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    release = Event()
+
+    def discuss(run_id: int, finding_id: str, **kwargs: str) -> dict[str, Any]:
+        assert release.wait(25)
+        return {
+            "discussion_id": "t1",
+            "question": kwargs["question"],
+            "answer_html": "<p>Reviewed original cart.</p>",
+            "output": {"code_evidence": [], "rationale": "Reviewed original cart."},
+            "inspected_revision": "abc123",
+            "evidence_verified": True,
+            "model": "test",
+        }
+
+    monkeypatch.setattr(server.workspace, "discuss", discuss)
+    _open_comments(page)
+    page.get_by_role("button", name="Ask Magoo about F1").click()
+    field = page.get_by_label("Question about F1")
+    field.fill("Which cart?")
+    field.press("Enter")
+    try:
+        expect(field).to_have_attribute("readonly", "")
+        page.locator("#new-tab").click()
+        page.locator("#launch [name=target]").fill("123")
+        page.locator("#start-direct").click()
+        page.locator("#report-post").click(timeout=12000)
+        expect(page.locator("#comment-target")).to_contain_text("Run 2")
+        page.locator("#review-tab-1").click()
+        page.locator("#report-post").click()
+        expect(page.locator("#comment-target")).to_contain_text("Run 1")
+        expect(field).to_have_attribute("readonly", "")
+    finally:
+        release.set()
+    expect(page.locator(".draft-response")).to_contain_text("Reviewed original cart.")
+    expect(field).to_have_value("")

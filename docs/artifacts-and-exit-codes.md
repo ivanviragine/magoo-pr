@@ -43,7 +43,7 @@ final-challenge verdict, and copy buttons for findings, suggestions and drafts.
 The Review evidence section contains phase receipts, exclusions and release
 checks. **Artifacts** lists each saved phase by number, role and filename.
 Expand a row to read the formatted Markdown or choose **Copy Markdown** to
-copy its source. The files reflect the review as it ran, before later author edits.
+copy its source. A recheck can update the final challenge, classification and draft comments.
 
 If the saved run failed or stopped before completion, `--open` can
 open `report-incomplete.html` alongside the saved artifacts for diagnosis.

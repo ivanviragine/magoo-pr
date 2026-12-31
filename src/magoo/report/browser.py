@@ -628,8 +628,8 @@ def _artifacts(run: store.RunFolder) -> str:
     return (
         "<details id='artifacts' class='report-section'><summary>Phase artifacts"
         f"<span class='count'>{len(rows)}</span></summary>"
-        "<div class='section-content'><p class='muted'>Saved during this review. "
-        "These files preserve the original output before manual edits.</p>"
+        "<div class='section-content'><p class='muted'>Saved review documents. "
+        "Rechecking a finding can update the final verdicts, classification and drafts.</p>"
         f"<div class='rows'>{''.join(rows)}</div></div></details>"
     )
 

@@ -295,13 +295,12 @@ function renderTabs() {
     button.type = "button";
     button.id = "review-tab-" + job.tab;
     button.title = tabStates.get(job.tab).options.target || label;
-    button.setAttribute("role", "tab");
-    button.setAttribute("aria-controls", "review-panel");
-    button.setAttribute("aria-selected", String(selected));
+    button.className = "review-select";
+    button.setAttribute("aria-controls", "review-workspace");
+    button.setAttribute("aria-pressed", String(selected));
     const posted = job.delivery?.state === "unconfirmed" ? "Check GitHub"
       : job.delivery?.state === "posted" ? "Posted" : "";
     button.setAttribute("aria-label", [label, badgeLabel, phase, posted, "tab " + job.tab].filter(Boolean).join(", "));
-    button.tabIndex = selected ? 0 : -1;
     const title = document.createElement("span");
     title.className = "review-tab-label";
     title.textContent = label;
@@ -617,7 +616,10 @@ async function decideFinding(id, finding, reopen) {
   if (commentRun === id && shownSurface === "comments") {
     await openComments(id, {force: true, preserveEdits: true});
   } else {
-    if (commentRun === id) comments = null;
+    if (commentRun === id) {
+      rememberComments();
+      comments = null;
+    }
     if (viewedRun() === id && shownSurface === "report") {
       await loadFindings(id);
       const mount = reportMount();
@@ -633,7 +635,7 @@ async function decideFinding(id, finding, reopen) {
           const undo = makeButton("Undo", () => decideFinding(id, finding, true));
           note.setAttribute("role", "status");
           undo.textContent = "Undo " + finding;
-          undo.setAttribute("aria-label", "Undo resolution of " + finding);
+          undo.setAttribute("aria-label", undo.textContent + " resolution");
           note.append(" ", undo);
           undo.scrollIntoView({block: "center"});
           undo.focus({preventScroll: true});
@@ -796,7 +798,14 @@ function restoreOptions(state) {
   launch.elements.target.value = options.target || "";
   launch.elements.base.value = options.base || "";
   targetFields(options.kind || "pr");
-  $("review-recipe").value = options.recipe || "";
+  const recipe = $("review-recipe");
+  recipe.querySelector("[data-saved]")?.remove();
+  if (options.recipe && ![...recipe.options].some(o => o.value === options.recipe)) {
+    const saved = new Option(options.recipe + " (saved name)", options.recipe);
+    saved.dataset.saved = "";
+    recipe.add(saved);
+  }
+  recipe.value = options.recipe || "";
   $("tool").value = options.tool || "";
   toolControls();
   $("model").value = options.model || "";
@@ -906,9 +915,9 @@ launch.addEventListener("input", captureOptions);
 launch.addEventListener("change", captureOptions);
 
 $("review-tabs").addEventListener("keydown", event => {
-  if (event.target.getAttribute("role") !== "tab") return;
+  if (!event.target.matches(".review-select")) return;
   const ids = [...tabStates.keys()];
-  const index = ids.indexOf(activeTab);
+  const index = ids.indexOf(Number(event.target.id.slice("review-tab-".length)));
   const next = {
     ArrowLeft: (index + ids.length - 1) % ids.length,
     ArrowRight: (index + 1) % ids.length,
@@ -1171,6 +1180,7 @@ function syncRowPlacement(row) {
     row.placement.textContent = row.defaultPlacement;
     row.post.textContent = "Preview this comment";
   }
+  row.post.setAttribute("aria-label", row.post.textContent + " for " + row.id);
 }
 
 function previewDraft(row) {
@@ -1264,13 +1274,23 @@ function editKey(id, data) {
   return `magoo-comments-${token}-${id}-${data.head}`;
 }
 
+function decisionScope(data) {
+  return JSON.stringify([data.manual_resolutions, data.comments.map(item => [item.id, item.priority])]);
+}
+
 function rememberComments() {
   if (!comments) return;
+  const key = editKey(commentRun, comments);
+  // Keep drafts for closed findings so reopening can restore edits too.
+  const drafts = new Map(commentEdits.get(key)?.drafts);
   const edits = {
+    scope: decisionScope(comments),
     reviewBody: reviewBody.value,
     reviewEvent: $("review-event").value,
     includeSummary: $("include-summary").checked,
-    drafts: draftRows.map(row => [row.id, {
+  };
+  for (const row of draftRows) {
+    drafts.set(row.id, {
       keep: row.included,
       text: row.editor.value,
       originalBody: row.originalBody,
@@ -1279,9 +1299,10 @@ function rememberComments() {
       replyTarget: row.replyTarget,
       question: row.questionInput.value,
       askOpen: !row.ask.hidden,
-    }]),
-  };
-  commentEdits.set(editKey(commentRun, comments), edits);
+    });
+  }
+  edits.drafts = [...drafts];
+  commentEdits.set(key, edits);
   try {
     sessionStorage.setItem(editKey(commentRun, comments), JSON.stringify(edits));
   } catch {
@@ -1295,7 +1316,10 @@ function restoreComments(id, data) {
   if (!edits) {
     try {
       edits = JSON.parse(sessionStorage.getItem(editKey(id, data)));
-      if (edits) notify("Restored comment selections and edits from this tab.");
+      if (Array.isArray(edits?.drafts)) {
+        commentEdits.set(editKey(id, data), edits);
+        notify("Restored comment selections and edits from this tab.");
+      }
     } catch {
       return null;
     }
@@ -1326,9 +1350,11 @@ async function openComments(id, {force = false, preserveEdits = false} = {}) {
   draftRows = [];
   reviewBody.value = edits?.reviewBody ?? "";
   const clean = !comments.comments.length;
-  // A clean review has nothing to comment on, so approval is the useful default.
-  $("review-event").value = edits?.reviewEvent ??
-    (clean && comments.posting_available ? "APPROVE" : "COMMENT");
+  // A changed finding set requires a fresh review decision.
+  const defaultEvent = clean && !comments.manual_resolutions && comments.posting_available
+    ? "APPROVE" : "COMMENT";
+  $("review-event").value = edits?.scope === decisionScope(comments)
+    ? edits.reviewEvent : defaultEvent;
   $("include-summary").checked = edits?.includeSummary ?? true;
   $("summary-preview").open = false;
   // The server renderer escapes raw HTML and filters links from the Markdown.
@@ -1344,7 +1370,9 @@ async function openComments(id, {force = false, preserveEdits = false} = {}) {
   const container = $("comment-list");
   container.replaceChildren();
   if (clean) {
-    container.textContent = comments.posting_available
+    container.textContent = comments.manual_resolutions
+      ? "No open findings. Manual resolutions have not been verified."
+      : comments.posting_available
       ? "No open findings. You can leave a main comment or approve the pull request."
       : "No open findings to post.";
   }
@@ -1403,7 +1431,6 @@ async function openComments(id, {force = false, preserveEdits = false} = {}) {
     copyButton.setAttribute("aria-label", "Copy draft " + item.id);
     const post = document.createElement("button");
     post.type = "button";
-    post.setAttribute("aria-label", `Preview only ${item.id}`);
     const skip = makeButton("Skip", () => {
       row.included = !row.included;
       updateCommentCount();

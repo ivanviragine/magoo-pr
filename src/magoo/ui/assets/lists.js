@@ -353,8 +353,8 @@ function runStatus(row) {
 function findingState(row) {
   if (!row.counts) return "Unknown";
   if (row.counts.blocking) return "Blockers";
-  if (row.counts.manual) return "Manual";
-  return Object.keys(row.counts.open).length ? "Non-blocking" : "Clean";
+  if (Object.keys(row.counts.open).length) return "Non-blocking";
+  return row.counts.manual ? "Manual" : "Clean";
 }
 
 const expandedRuns = new Set();
