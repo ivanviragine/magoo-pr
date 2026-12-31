@@ -696,7 +696,7 @@ def _draft_section(
                 fid = _esc(finding.id)
                 command = (
                     f"<button type='button' data-post-finding='{fid}' hidden "
-                    f"aria-label='Post {fid} to GitHub'>Post to GitHub</button>"
+                    f"aria-label='Preview only {fid}'>Preview comment</button>"
                 )
             else:
                 command = f"<span class='muted'>Run in {_esc(pr.base_nwo)}</span> " + _copy(

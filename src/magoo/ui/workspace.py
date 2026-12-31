@@ -193,6 +193,15 @@ def _follow_up_message(
     )
 
 
+def _discussion_for_browser(disc: pipeline.FindingDiscussion) -> dict[str, Any]:
+    # Keep the exact replacement Markdown separate from its safe rendered preview.
+    return {
+        **disc.to_dict(),
+        "answer_html": render_markdown(disc.output.rationale),
+        "suggestion_html": render_markdown(disc.output.proposed_draft or ""),
+    }
+
+
 class Workspace:
     """Own independent review tabs and delivery previews for a fixed repo."""
 
@@ -1113,7 +1122,7 @@ class Workspace:
         }
         discussions_by_id: dict[str, list[dict[str, Any]]] = {}
         for disc in pipeline.load_discussions(run):
-            entry = disc.to_dict()
+            entry = _discussion_for_browser(disc)
             entry["applied"] = disc.discussion_id in applied_ids
             discussions_by_id.setdefault(disc.finding_id, []).append(entry)
         return {
@@ -1145,6 +1154,7 @@ class Workspace:
         *,
         question: str = "",
         current_draft: str = "",
+        thread_context: str = "",
     ) -> dict[str, Any]:
         run = self._run(run_id)
         disc = pipeline.run_discuss(
@@ -1152,8 +1162,9 @@ class Workspace:
             finding_id,
             question=question,
             current_draft=current_draft or None,
+            thread_context=thread_context,
         )
-        return disc.to_dict()
+        return _discussion_for_browser(disc)
 
     def apply_revision(self, run_id: int, finding_id: str, discussion_id: str) -> dict[str, Any]:
         run = self._run(run_id)

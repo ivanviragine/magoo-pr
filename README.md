@@ -157,8 +157,9 @@ current phase and can be stopped independently. Select a reviewer on the
 
 Open the report to trace a finding from its authors and source turns through
 the challenge notes, reported status and final verdict. To share findings,
-choose **Post to GitHub**. Keep, edit, or
-copy drafts, then preview and confirm one GitHub review. A run with no open
+choose **Edit comments**. Use **Ask Magoo** on a draft to check a claim or
+rewrite the comment against the reviewed commit. You can undo the rewrite.
+Include or skip drafts, then select **Preview review** and confirm the GitHub review. A run with no open
 findings defaults to **Approve**. The approval includes Magoo's review summary,
 with the verdict, bottom line, and review stages, or you can post a bare
 approval.

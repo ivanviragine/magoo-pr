@@ -445,7 +445,7 @@ function renderReportTabs() {
       return button;
     }));
   }
-  // The Post to GitHub page is not one of these sections, so nothing is selected there.
+  // The composer is outside the saved report sections.
   const selected = shownSurface === "report" ? reportTab : null;
   const focusable = available.some(([id]) => id === selected) ? selected : available[0]?.[0];
   for (const button of bar.querySelectorAll("button")) {
@@ -953,7 +953,7 @@ $("report-host").addEventListener("magoo-preview-finding", async event => {
     $("comment-drafts").open = true;
     draft.disclosure.open = true;
     draft.post.focus();
-    await previewPost({[draft.id]: draft.editor.value});
+    if (!draft.post.disabled) draft.post.click();
   } catch (error) {
     notify(error.message);
   }
@@ -966,7 +966,7 @@ function runActions(run, resume = () => resumeRun(run.id)) {
   const buttons = [makeButton(completed ? "Read report" : "Inspect run",
     () => readReport(run.id), gateFailed || (completed && !allowPost))];
   if (allowPost) {
-    buttons.push(makeButton("Post to GitHub", () => openComments(run.id), true));
+    buttons.push(makeButton("Edit comments", () => openComments(run.id), true));
     const followUpButton = makeButton("Follow-up review", () => followUp(run.id));
     followUpButton.title = "Review the PR's current head and check whether these findings still apply.";
     buttons.push(followUpButton);
@@ -1012,7 +1012,7 @@ function keptSelection() {
   const bodies = {};
   const replies = {};
   for (const row of draftRows) {
-    if (!row.keep.checked) continue;
+    if (!row.included) continue;
     if (row.replyTarget) {
       replies[row.id] = {thread_id: row.replyTarget.thread_id, body: row.editor.value};
     } else {
@@ -1023,7 +1023,7 @@ function keptSelection() {
 }
 
 function keptBodies() {
-  return Object.fromEntries(draftRows.filter(row => row.keep.checked)
+  return Object.fromEntries(draftRows.filter(row => row.included)
     .map(row => [row.id, row.editor.value]));
 }
 
@@ -1031,11 +1031,20 @@ function syncRowPlacement(row) {
   if (row.replyTarget) {
     row.placement.textContent =
       `Reply on existing thread (${row.replyTarget.state}) · ${row.replyTarget.location}`;
-    row.post.textContent = "Post reply";
+    row.post.textContent = "Preview reply";
   } else {
     row.placement.textContent = row.defaultPlacement;
-    row.post.textContent = "Post to GitHub";
+    row.post.textContent = "Preview this comment";
   }
+}
+
+function previewDraft(row) {
+  if (row.replyTarget) {
+    return previewPost({}, $("review-event").value, {
+      [row.id]: {thread_id: row.replyTarget.thread_id, body: row.editor.value},
+    });
+  }
+  return previewPost({[row.id]: row.editor.value});
 }
 
 function updateCommentCount() {
@@ -1043,7 +1052,7 @@ function updateCommentCount() {
   const p2Toggle = $("include-p2");
   $("comment-batch-options").hidden = !p2Rows.length;
   if (p2Rows.length) {
-    const checkedP2 = p2Rows.filter(row => row.keep.checked).length;
+    const checkedP2 = p2Rows.filter(row => row.included).length;
     p2Toggle.checked = checkedP2 === p2Rows.length;
     p2Toggle.indeterminate = checkedP2 > 0 && checkedP2 < p2Rows.length;
   } else {
@@ -1059,30 +1068,36 @@ function updateCommentCount() {
   const blank = allValues.some(body => !body.trim());
   const cap = comments.cap;
   const event = $("review-event").value || "COMMENT";
-  const hasSummary = Boolean(reviewBody.value.trim());
-  const allowsEmpty = event === "APPROVE" ||
-    (event === "REQUEST_CHANGES" && (reviewCount > 0 || hasSummary));
-  const missingRequestChanges = event === "REQUEST_CHANGES" && !reviewCount && !hasSummary;
-  const missingComment = event === "COMMENT" && !count;
+  const hasBody = Boolean(reviewBody.value.trim());
+  const missingRequestChanges = event === "REQUEST_CHANGES" && !reviewCount && !hasBody;
+  const missingComment = event === "COMMENT" && !count && !hasBody;
   $("summary-field").hidden = event !== "APPROVE" || !comments.approval_summary;
   $("include-summary").disabled = preparingPreview || !comments.posting_available;
   $("comment-count").textContent = `${count} selected · ${cap} per batch`;
   $("copy-batch").disabled = !count;
   for (const row of draftRows) {
-    row.post.disabled = preparingPreview || !comments.posting_available || !row.editor.value.trim();
+    const needsBody = event === "REQUEST_CHANGES" && Boolean(row.replyTarget) && !hasBody;
+    row.post.disabled = preparingPreview || !comments.posting_available || !row.editor.value.trim() || needsBody;
+    row.post.title = needsBody ? "Add a main review comment to request changes with a reply."
+      : "Preview only this item with the main comment and selected review action.";
+    row.replyHint.hidden = !needsBody;
+    row.skip.textContent = row.included ? "Skip" : "Include";
+    row.skip.setAttribute("aria-label", row.skip.textContent + " " + row.id);
+    row.selection.textContent = row.included ? "Included" : "Skipped";
+    row.selection.dataset.included = String(row.included);
   }
   $("preview-post").disabled = preparingPreview || !comments.posting_available ||
-    (!count && !allowsEmpty) || missingRequestChanges || blank;
+    missingComment || missingRequestChanges || blank;
   const reason = comments.moved ? "Use the earlier commit summary or review the new commits."
     : blank ? "Fill in or skip empty comments."
     : missingRequestChanges ? "Add a main review comment or keep a finding as a new draft."
     : missingComment && comments.posting_available
-      ? "Keep a finding, or choose Approve to approve without comments."
+      ? "Write a main comment, include a draft or reply, or choose Approve."
     : "";
   $("preview-post").title = reason;
   if (!preparingPreview) {
     $("preview-post").textContent = event === "APPROVE" && !count
-      ? "Preview approval" : "Preview GitHub review";
+      ? "Preview approval" : "Preview review";
   }
   $("comment-count").textContent += reason ? " · " + reason : "";
 }
@@ -1109,6 +1124,53 @@ function setPRLink(element, label) {
   element.textContent = label;
 }
 
+// Keep unsent edits in this tab across reloads. Never store preview or approval tokens.
+function editKey(id, data) {
+  return `magoo-comments-${token}-${id}-${data.head}`;
+}
+
+function rememberComments() {
+  if (!comments) return;
+  const edits = {
+    reviewBody: reviewBody.value,
+    reviewEvent: $("review-event").value,
+    includeSummary: $("include-summary").checked,
+    drafts: draftRows.map(row => [row.id, {
+      keep: row.included,
+      text: row.editor.value,
+      originalBody: row.originalBody,
+      priority: row.priority,
+      open: row.disclosure.open,
+      replyTarget: row.replyTarget,
+      question: row.questionInput.value,
+      askOpen: !row.ask.hidden,
+    }]),
+  };
+  commentEdits.set(editKey(commentRun, comments), edits);
+  try {
+    sessionStorage.setItem(editKey(commentRun, comments), JSON.stringify(edits));
+  } catch {
+    // In-memory navigation still works if browser storage is full.
+    notify("Drafts are only in memory. Copy your changes before reloading.");
+  }
+}
+
+function restoreComments(id, data) {
+  let edits = commentEdits.get(editKey(id, data));
+  if (!edits) {
+    try {
+      edits = JSON.parse(sessionStorage.getItem(editKey(id, data)));
+      if (edits) notify("Restored comment selections and edits from this tab.");
+    } catch {
+      return null;
+    }
+  }
+  if (!Array.isArray(edits?.drafts)) return null;
+  return {...edits, drafts: new Map(edits.drafts)};
+}
+
+window.addEventListener("pagehide", rememberComments);
+
 async function openComments(id, {force = false, preserveEdits = false} = {}) {
   const request = ++navigation;
   if (!force && commentRun === id && comments) {
@@ -1116,28 +1178,14 @@ async function openComments(id, {force = false, preserveEdits = false} = {}) {
     if (comments.posting_available) showCommentsMoved(id, navigation);
     return draftRows;
   }
-  if (commentRun !== undefined && (commentRun !== id || !force || preserveEdits)) {
-    commentEdits.set(commentRun, {
-      reviewBody: reviewBody.value,
-      reviewEvent: $("review-event").value,
-      includeSummary: $("include-summary").checked,
-      drafts: new Map(draftRows.map(row => [
-        row.id, {
-          keep: row.keep.checked,
-          text: row.editor.value,
-          originalBody: row.originalBody,
-          priority: row.priority,
-          open: row.disclosure.open,
-          replyTarget: row.replyTarget,
-          question: row.questionInput.value,
-        },
-      ])),
-    });
-  }
+  if (commentRun !== id || preserveEdits) rememberComments();
   const result = await api("drafts?run=" + id);
   if (request !== navigation) return;
-  if (force && !preserveEdits) commentEdits.delete(id);
-  const edits = commentEdits.get(id);
+  if (force && !preserveEdits) {
+    commentEdits.delete(editKey(id, result));
+    sessionStorage.removeItem(editKey(id, result));
+  }
+  const edits = restoreComments(id, result);
   commentRun = id;
   comments = result;
   draftRows = [];
@@ -1162,8 +1210,7 @@ async function openComments(id, {force = false, preserveEdits = false} = {}) {
   container.replaceChildren();
   if (clean) {
     container.textContent = comments.posting_available
-      ? "No open findings. Approve the pull request with Magoo's review summary, " +
-        "your own main comment, or both."
+      ? "No open findings. You can leave a main comment or approve the pull request."
       : "No open findings to post.";
   }
   if (!comments.posting_available) {
@@ -1176,17 +1223,11 @@ async function openComments(id, {force = false, preserveEdits = false} = {}) {
     article.className = "draft";
     const header = document.createElement("div");
     header.className = "draft-heading";
-    const keep = document.createElement("input");
-    keep.type = "checkbox";
+    const selection = part("span", "draft-selection");
     const edited = edits?.drafts.get(item.id);
     const priorityChanged = Boolean(edited && edited.priority && edited.priority !== item.priority);
     const userEditedText = Boolean(edited && edited.text !== edited.originalBody);
-    keep.checked = priorityChanged ? Boolean(item.preselected) : (edited?.keep ?? Boolean(item.preselected));
-    keep.addEventListener("change", updateCommentCount);
-    const label = document.createElement("label");
-    label.className = "keep";
-    keep.setAttribute("aria-label", "Keep " + item.id + " in batch");
-    label.append(keep, "Keep in batch");
+    const included = priorityChanged ? Boolean(item.preselected) : (edited?.keep ?? Boolean(item.preselected));
     const disclosure = document.createElement("details");
     disclosure.open = edited?.open ?? index === 0;
     const summary = document.createElement("summary");
@@ -1195,129 +1236,65 @@ async function openComments(id, {force = false, preserveEdits = false} = {}) {
     const editor = document.createElement("textarea");
     editor.setAttribute("aria-label", "Markdown draft " + item.id);
     editor.value = (edited && (!priorityChanged || userEditedText)) ? edited.text : item.body;
-    editor.rows = 5;
+    editor.rows = 4;
     editor.spellcheck = false;
     editor.addEventListener("input", updateCommentCount);
     const rendered = document.createElement("div");
     rendered.className = "draft-preview";
     rendered.hidden = true;
+    function editMarkdown() {
+      rendered.hidden = true;
+      editor.hidden = false;
+      preview.textContent = "Preview Markdown";
+      disclosure.open = true;
+      editor.focus();
+    }
     const preview = makeButton("Preview Markdown", async () => {
       disclosure.open = true;
       if (rendered.hidden) {
         const source = editor.value;
         const {html} = await api("render-markdown", {source});
-        if (editor.value !== source) return;
+        if (editor.value !== source || !editor.isConnected) return;
         // The server Markdown renderer escapes raw HTML and filters links.
         rendered.innerHTML = html;
         rendered.hidden = false;
         editor.hidden = true;
         preview.textContent = "Edit Markdown";
       } else {
-        rendered.hidden = true;
-        editor.hidden = false;
-        preview.textContent = "Preview Markdown";
-        editor.focus();
+        editMarkdown();
       }
     });
     const copyButton = makeButton("Copy", () => copy(editor.value));
     copyButton.setAttribute("aria-label", "Copy draft " + item.id);
     const post = document.createElement("button");
     post.type = "button";
-    post.textContent = "Post to GitHub";
-    post.setAttribute("aria-label", `Post ${item.id} to GitHub`);
-    const actions = document.createElement("div");
-    actions.className = "actions";
-    actions.append(preview, copyButton, post);
-    header.append(label, actions);
+    post.setAttribute("aria-label", `Preview only ${item.id}`);
+    const skip = makeButton("Skip", () => {
+      row.included = !row.included;
+      updateCommentCount();
+    });
+    const replyHint = part("p", "overlap-note", "Add a main review comment to request changes with a reply.");
+    const actions = part("div", "actions", preview, copyButton, post, skip);
+    const tools = part("div", "actions");
+    header.append(tools, actions);
     const placement = document.createElement("span");
     placement.className = "muted draft-placement";
     placement.textContent = item.placement;
-    summary.append(placement);
+    summary.append(selection, placement);
     const overlapBox = document.createElement("div");
     overlapBox.className = "overlap-list";
     overlapBox.hidden = true;
-    const discussPanel = document.createElement("details");
-    discussPanel.className = "discuss-panel";
-    const discussSummary = document.createElement("summary");
-    discussSummary.textContent = "Discuss with challenger";
-    const revNote = document.createElement("p");
-    revNote.className = "muted";
-    revNote.textContent =
-      `Inspected revision: ${comments.head.slice(0, 10)} · If the PR changed, start a fresh review.`;
-    revNote.title = comments.head;
-    const discussControls = document.createElement("div");
-    discussControls.className = "discuss-controls";
-    const questionInput = document.createElement("input");
-    questionInput.type = "text";
-    questionInput.value = edited?.question || "";
-    questionInput.placeholder =
-      "Ask a focused question (e.g., Does the caller already guard this?)";
-    questionInput.setAttribute("aria-label", `Question for ${item.id}`);
-    const askBtn = document.createElement("button");
-    askBtn.type = "button";
-    askBtn.textContent = "Ask challenger";
-    const discussResult = document.createElement("div");
-    discussResult.className = "discuss-result";
-    discussResult.hidden = true;
-    discussControls.append(questionInput, askBtn);
-    discussPanel.append(discussSummary, revNote, discussControls, discussResult);
     disclosure.append(summary, editor, rendered);
-    article.append(disclosure, overlapBox, discussPanel, header);
-    container.append(article);
     const row = {
-      id: item.id,
-      priority: item.priority,
-      originalBody: item.body,
-      keep,
-      editor,
-      disclosure,
-      post,
-      placement,
-      defaultPlacement: item.placement,
-      overlapBox,
-      discussPanel,
-      discussResult,
-      questionInput,
-      replyTarget: edited?.replyTarget ?? null,
+      id: item.id, priority: item.priority, originalBody: item.body, included, editor,
+      disclosure, post, skip, selection, placement, replyHint, defaultPlacement: item.placement,
+      overlapBox, replyTarget: edited?.replyTarget ?? null,
     };
     syncRowPlacement(row);
-    const savedDiscussions = comments.discussions?.[item.id] || [];
-    if (savedDiscussions.length) {
-      renderRowDiscussion(id, row, savedDiscussions[savedDiscussions.length - 1]);
-    }
-    askBtn.onclick = async () => {
-      askBtn.disabled = true;
-      askBtn.textContent = "Checking snapshot…";
-      commentError();
-      try {
-        const disc = await api("discuss", {
-          run: id,
-          finding_id: item.id,
-          question: questionInput.value.trim(),
-          current_draft: row.editor.value,
-        });
-        if (commentRun !== id) return;
-        renderRowDiscussion(id, row, disc);
-        discussPanel.open = true;
-      } catch (error) {
-        commentError(error.message);
-      } finally {
-        askBtn.disabled = false;
-        askBtn.textContent = "Ask challenger";
-      }
-    };
-    post.onclick = () => {
-      if (row.replyTarget) {
-        const currentEvent = $("review-event").value || "COMMENT";
-        const replyEvent = (currentEvent === "REQUEST_CHANGES" && !reviewBody.value.trim())
-          ? "COMMENT" : currentEvent;
-        previewPost({}, replyEvent, {
-          [row.id]: {thread_id: row.replyTarget.thread_id, body: row.editor.value},
-        });
-      } else {
-        previewPost({[row.id]: row.editor.value});
-      }
-    };
+    post.onclick = () => previewDraft(row);
+    const ask = draftAssistant(id, row, tools, editMarkdown, edited);
+    article.append(disclosure, overlapBox, header, replyHint, ask);
+    container.append(article);
     draftRows.push(row);
   }
   updateCommentCount();
@@ -1341,113 +1318,6 @@ async function showCommentsMoved(id, shown) {
     "A follow-up review checks whether each finding still applies.";
   $("pr-moved").hidden = false;
   updateCommentCount();
-}
-
-function renderRowDiscussion(runId, row, disc) {
-  const box = row.discussResult;
-  box.replaceChildren();
-  box.hidden = false;
-  const out = disc.output || {};
-  const heading = document.createElement("p");
-  const verdictStrong = document.createElement("strong");
-  const prioritySuffix = out.priority ? ` (${out.priority})` : "";
-  verdictStrong.textContent = `Verdict: ${out.verdict || "unknown"}${prioritySuffix}`;
-  const revSpan = document.createElement("span");
-  revSpan.className = "muted";
-  const revShort = String(disc.inspected_revision || "").slice(0, 10);
-  revSpan.textContent = ` · inspected ${revShort} · discussion ${disc.discussion_id}`;
-  revSpan.title = disc.inspected_revision || "";
-  heading.append(verdictStrong, revSpan);
-  box.append(heading);
-  if (disc.question) {
-    const qLine = document.createElement("p");
-    qLine.className = "muted";
-    qLine.textContent = `Question: ${disc.question}`;
-    box.append(qLine);
-  }
-  for (const [label, val] of [
-    ["Challenge", out.challenge],
-    ["Plausibility", out.plausibility],
-    ["Dominance", out.dominance],
-    ["Specificity", out.specificity],
-    ["Rationale", out.rationale],
-  ]) {
-    if (!val) continue;
-    const line = document.createElement("p");
-    line.textContent = `${label}: ${val}`;
-    box.append(line);
-  }
-  for (const ref of out.code_evidence || []) {
-    const span = ref.end_line !== ref.start_line
-      ? `${ref.start_line}-${ref.end_line}` : String(ref.start_line);
-    const evLine = document.createElement("p");
-    evLine.className = "muted";
-    evLine.textContent = `Evidence: ${ref.path}:${span} — ${ref.excerpt}`;
-    box.append(evLine);
-  }
-  if (!disc.evidence_verified && disc.evidence_errors?.length) {
-    const warn = document.createElement("p");
-    warn.className = "overlap-note";
-    warn.textContent = `Snapshot evidence check failed: ${disc.evidence_errors.join("; ")}`;
-    box.append(warn);
-  }
-  const actions = document.createElement("div");
-  actions.className = "actions";
-  if (out.proposed_draft) {
-    actions.append(makeButton("Accept proposed draft", () => {
-      row.editor.value = out.proposed_draft;
-      row.disclosure.open = true;
-      updateCommentCount();
-      notify(`Updated draft text for ${row.id}.`);
-    }));
-  }
-  actions.append(makeButton("Skip for this delivery", () => {
-    row.keep.checked = false;
-    row.replyTarget = null;
-    syncRowPlacement(row);
-    if (row.overlaps?.length) renderRowOverlaps(row, row.overlaps);
-    updateCommentCount();
-  }));
-  if (disc.applied) {
-    const appliedNote = document.createElement("span");
-    appliedNote.className = "muted";
-    appliedNote.textContent = "Official revision applied";
-    actions.append(appliedNote);
-  } else if (disc.proposes_official_change && disc.evidence_verified &&
-      disc.current_priority === row.priority) {
-    const applyBtn = makeButton("Apply official revision (recheck gate)", async () => {
-      const requestToken = navigation;
-      applyBtn.disabled = true;
-      applyBtn.textContent = "Rechecking final gate…";
-      commentError();
-      try {
-        const rev = await api("apply-revision", {
-          run: runId,
-          finding_id: row.id,
-          discussion_id: disc.discussion_id,
-        });
-        invalidateReport(runId);
-        if (viewedRun() === runId && !$("review-workspace").hidden &&
-            (shownSurface === "report" || shownSurface === "comments")) {
-          loadFindings(runId).catch(error => notify(error.message));
-        }
-        notify(`Applied official revision ${rev.revision_id} (${rev.status} · ${rev.priority}).`);
-        if (requestToken === navigation && commentRun === runId) {
-          await openComments(runId, {force: true, preserveEdits: true});
-        }
-      } catch (error) {
-        if (requestToken === navigation && commentRun === runId) {
-          commentError(error.message);
-          applyBtn.disabled = false;
-          applyBtn.textContent = "Apply official revision (recheck gate)";
-        } else {
-          notify(error.message);
-        }
-      }
-    }, true);
-    actions.append(applyBtn);
-  }
-  box.append(actions);
 }
 
 function renderRowOverlaps(row, entries) {
@@ -1490,19 +1360,19 @@ function renderRowOverlaps(row, entries) {
             state: overlap.state,
             location: overlap.location,
           };
-          row.keep.checked = true;
+          row.included = true;
         }
         syncRowPlacement(row);
-        renderRowOverlaps(row, entries);
+        if (entries.length) renderRowOverlaps(row, entries);
         updateCommentCount();
       },
       isSelected,
     );
     const skipBtn = makeButton("Skip draft", () => {
       row.replyTarget = null;
-      row.keep.checked = false;
+      row.included = false;
       syncRowPlacement(row);
-      renderRowOverlaps(row, entries);
+      if (entries.length) renderRowOverlaps(row, entries);
       updateCommentCount();
     });
     right.append(replyBtn, skipBtn);
@@ -1537,12 +1407,12 @@ async function loadOverlaps(runId, requestToken) {
 $("include-p2").addEventListener("change", () => {
   const checked = $("include-p2").checked;
   for (const row of draftRows) {
-    if (row.priority === "P2") row.keep.checked = checked;
+    if (row.priority === "P2") row.included = checked;
   }
   updateCommentCount();
 });
 
-command($("comment-report"), () => readReport(commentRun));
+
 command($("copy-batch"), () => copy(Object.values(keptBodies()).join("\n\n---\n\n")));
 
 $("comment-form").addEventListener("submit", event => {
@@ -1615,11 +1485,18 @@ async function previewPost(
     $("payload-source").open = false;
     $("payload-source").querySelector("pre").textContent = result.markdown;
     $("confirm-event").value = result.event || "COMMENT";
+    // Changing the verdict must still produce a valid review.
+    const noReviewContent = !body.trim() && !Object.keys(bodies).length;
+    $("confirm-event").querySelector('[value="REQUEST_CHANGES"]').disabled =
+      !summaryOnly && noReviewContent;
+    $("confirm-event").querySelector('[value="COMMENT"]').disabled =
+      !summaryOnly && noReviewContent && !Object.keys(replies).length;
     setPRLink($("confirm-pr"), comments.destination + " ↗");
     const noun = result.items === 1 ? "item" : "items";
     const actionLabel = result.action_label || "Comment";
-    $("confirm-target").textContent =
-      `${actionLabel} · ${result.items} ${noun} · reviewed commit ${comments.head} · digest ${result.digest}`;
+    const scope = result.items ? `${result.items} ${noun}` : body.trim() ? "Main comment" : "No inline comments";
+    $("confirm-target").textContent = `${actionLabel} · ${scope} · commit ${comments.head.slice(0, 10)}`;
+    $("confirm-revision").textContent = `Commit ${comments.head} · digest ${result.digest}`;
     $("confirm-error").textContent = (result.warnings || []).join(" ");
     $("send-review").disabled = false;
     if (!$("confirm-post").open) $("confirm-post").showModal();
@@ -1703,7 +1580,7 @@ $("send-review").onclick = async () => {
       for (const row of draftRows) {
         if (batch.bodies[row.id] === row.editor.value ||
             batch.replies?.[row.id]?.body === row.editor.value) {
-          row.keep.checked = false;
+          row.included = false;
           row.replyTarget = null;
           syncRowPlacement(row);
           if (row.overlaps?.length) renderRowOverlaps(row, row.overlaps);
@@ -1711,6 +1588,7 @@ $("send-review").onclick = async () => {
       }
       if (reviewBody.value === batch.reviewBody) reviewBody.value = "";
       updateCommentCount();
+      rememberComments();
       comments.posted_at = result.posted_at;
       comments.warning = "";
       showDelivery();

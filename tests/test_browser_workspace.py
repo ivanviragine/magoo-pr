@@ -1476,6 +1476,29 @@ def test_browser_preselects_only_p0_and_p1_while_allowing_explicit_p2_delivery(
     ]
 
 
+def test_browser_comment_only_still_requires_content_and_confirmed_preview(
+    server: ReviewServer,
+    services: tuple[dict[str, str], list[dict[str, object]]],
+) -> None:
+    _, posted = services
+    assert _request(server, "/api/start", {"tab": 1, "target": "123", "tool": "claude"})[0] == 202
+    _wait_for_worker(server)
+    run_id = server.workspace.review_tabs()[0]["run"]
+    request = {"run": run_id, "event": "COMMENT", "bodies": {}, "review_body": "   "}
+    assert _request(server, "/api/preview-post", request)[0] == 400
+    request["review_body"] = "Thanks for covering this!"
+    status, preview = _request(server, "/api/preview-post", request)
+    assert status == 200 and preview["items"] == 0
+    assert "Thanks for covering this!" in preview["markdown"]
+    assert not posted
+    confirmation = {"run": run_id, "approval": preview["approval"]}
+    assert _request(server, "/api/post", confirmation)[1]["posted"] is True
+    assert _request(server, "/api/post", confirmation)[0] == 400
+    assert len(posted) == 1
+    assert posted[0]["event"] == "COMMENT" and posted[0]["comments"] == []
+    assert posted[0]["body"] == request["review_body"]
+
+
 def test_browser_explicit_approve_clean_run_and_request_changes_confirmation(
     server: ReviewServer,
     services: tuple[dict[str, str], list[dict[str, object]]],
@@ -1749,6 +1772,7 @@ def test_browser_discuss_and_apply_official_revision_rechecks_gate_and_invalidat
                 },
             )
         assert "Is b guaranteed non-zero?" in request.prompt
+        assert "Reviewer asked for an explicit guard" in request.prompt
         return _ok_result(
             request,
             {
@@ -1782,6 +1806,7 @@ def test_browser_discuss_and_apply_official_revision_rechecks_gate_and_invalidat
         server,
         "/api/discuss",
         {
+            "thread_context": "Reviewer asked for an explicit guard",
             "run": run_id,
             "finding_id": "F1",
             "question": "Is b guaranteed non-zero?",
@@ -1793,6 +1818,7 @@ def test_browser_discuss_and_apply_official_revision_rechecks_gate_and_invalidat
     assert disc["proposes_official_change"] is True
     assert disc["evidence_verified"] is True
     assert disc["output"]["proposed_draft"] == "Optional guard for `b == 0`."
+    assert "<code>b == 0</code>" in disc["suggestion_html"]
 
     status, rev = _request(
         server,

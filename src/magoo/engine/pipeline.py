@@ -2339,6 +2339,7 @@ def run_discuss(
     *,
     question: str = "",
     current_draft: str | None = None,
+    thread_context: str = "",
     ask: AskFn = api.ask,
 ) -> FindingDiscussion:
     """Run one focused read-only challenger turn on a finding and record its evidence."""
@@ -2393,6 +2394,12 @@ def run_discuss(
                 draft_file = material / "current-draft.md"
                 draft_file.write_text(current_draft, encoding="utf-8")
                 current_draft = f"Read the complete draft at {draft_file.resolve()}"
+            # A follow-up can refer to earlier answers, but only on this finding and snapshot.
+            previous = [
+                {"question": d.question[:800], "answer": d.output.rationale[:1200]}
+                for d in load_discussions(run)
+                if d.finding_id == finding.id and d.inspected_revision == inspected_rev
+            ]
             prompt_text = prompts.dig_prompt(
                 finding_id=finding.id,
                 title=finding.title,
@@ -2409,6 +2416,8 @@ def run_discuss(
                 question=question.strip() or None,
                 current_draft=current_draft,
                 inspected_revision=inspected_rev,
+                previous=previous[-3:],
+                thread_context=thread_context,
             )
             turn_out = runner.run_project_turn(
                 seat=seat,

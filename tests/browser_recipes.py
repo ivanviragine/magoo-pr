@@ -782,3 +782,188 @@ def test_pull_request_statuses_in_home_and_runs(
     home.click()
     expect(recent).to_be_visible()
     expect(page.locator(".review-tab")).to_have_count(1)
+
+
+def _open_comments(page: Page) -> None:
+    page.locator("#review-tab-1").click()
+    page.locator("#launch [name=target]").fill("123")
+    page.locator("#customize summary").click()
+    page.locator("#tool").select_option("claude")
+    page.locator("#start-direct").click()
+    page.locator("#report-post").click(timeout=12000)
+    expect(page.locator("#comments")).to_be_visible()
+
+
+def test_ask_about_unsaved_draft(page: Page, monkeypatch: pytest.MonkeyPatch) -> None:
+    prompts: list[str] = []
+    rewrite = "Could we document the expected behavior for `b == 0`?"
+
+    def ask(request: AskRequest, **_kwargs: Any) -> AskResult:
+        prompts.append(request.prompt)
+        return _ok_result(
+            request,
+            {
+                "verdict": "reprioritize",
+                "priority": "P2",
+                "challenge": "No callers found.",
+                "plausibility": "A direct call can fail.",
+                "dominance": "Independent.",
+                "specificity": "New helper.",
+                "rationale": "There is no checkout call in this revision.",
+                "depends_on_outside_diff": False,
+                "code_evidence": [],
+                "proposed_draft": rewrite,
+            },
+        )
+
+    monkeypatch.setattr(pipeline, "run_discuss", partial(pipeline.run_discuss, ask=ask))
+    _open_comments(page)
+    editor = page.get_by_label("Markdown draft F1")
+    original = "This **crashes checkout**."
+    editor.fill(original)
+    page.get_by_text("Preview Markdown", exact=True).click()
+    expect(page.locator(".draft-preview strong")).to_have_text("crashes checkout")
+    page.get_by_role("button", name="Ask Magoo about F1").click()
+    page.get_by_text("Soften tone", exact=True).click()
+    question = page.get_by_label("Question about F1")
+    assert "friendly" in question.input_value()
+    question.fill("Does checkout call this?")
+    question.press("End")
+    question.press("Shift+Enter")
+    question.press("Enter")
+    expect(page.locator(".draft-response")).to_contain_text("no checkout call")
+    expect(page.locator("#confirm-post")).to_be_hidden()
+    assert original in prompts[0] and "Does checkout call this?" in prompts[0]
+    expect(page.locator(".draft-suggestion code")).to_have_text("b == 0")
+    expect(page.locator(".draft-evidence p").first).to_be_hidden()
+    page.get_by_text("Use this wording", exact=True).click()
+    expect(page.locator(".draft-preview")).to_be_hidden()
+    expect(editor).to_be_visible()
+    expect(editor).to_have_value(rewrite)
+    expect(page.locator(".draft summary").first).to_contain_text("P1 F1")
+    page.locator("#preview-post").click()
+    expect(page.locator("#payload")).to_contain_text("Could we document")
+    page.locator("#cancel-post").click()
+    page.get_by_text("Undo rewrite", exact=True).click()
+    expect(editor).to_have_value(original)
+    question.fill("What about other callers?")
+    question.press("Enter")
+    expect(page.get_by_text("Previous questions", exact=True)).to_be_visible()
+    assert "Does checkout call this?" in prompts[1]
+    assert "There is no checkout call" in prompts[1]
+    page.get_by_text("Keep my draft", exact=True).click()
+    expect(editor).to_have_value(original)
+    page.set_viewport_size({"width": 390, "height": 844})
+    assert page.locator(".content").evaluate("node => node.scrollWidth <= node.clientWidth")
+
+    def recheck(request: AskRequest, **_kwargs: Any) -> AskResult:
+        assert "Final Challenge (Phase 9)" in request.prompt
+        return _ok_result(
+            request,
+            {
+                "verdicts": [
+                    {
+                        "id": "F1",
+                        "verdict": "confirmed",
+                        "priority": "P2",
+                        "evidence": "Verified downgrade to P2.",
+                        "depends_on_outside_diff": False,
+                        "code_evidence": [],
+                    }
+                ],
+                "review_complete": True,
+                "summary": "Downgrade confirmed.",
+            },
+        )
+
+    monkeypatch.setattr(
+        pipeline, "apply_finding_revision", partial(pipeline.apply_finding_revision, ask=recheck)
+    )
+    page.locator(".draft-revision summary").click()
+    expect(page.locator(".draft summary").first).to_contain_text("P1 F1")
+    page.get_by_text("Recheck and update report", exact=True).click()
+    expect(page.locator(".draft summary").first).to_contain_text("P2 F1")
+    expect(editor).to_have_value(original)
+    expect(page.locator("#comment-count")).to_contain_text("0 selected")
+
+
+def test_main_comment_without_drafts(
+    page: Page, services: tuple[dict[str, str], list[dict[str, object]]]
+) -> None:
+    _, posted = services
+    _open_comments(page)
+    page.get_by_role("button", name="Skip F1").click()
+    preview = page.locator("#preview-post")
+    expect(preview).to_be_disabled()
+    page.locator("#review-body").fill("Could we add a regression test?")
+    preview.click()
+    expect(page.locator("#payload")).to_have_text("Could we add a regression test?")
+    expect(page.locator("#confirm-event")).to_have_value("COMMENT")
+    assert not posted
+    page.locator("#send-review").click()
+    expect(page.locator("#delivery-status")).to_be_visible()
+    assert len(posted) == 1
+    assert posted[0]["comments"] == [] and posted[0]["event"] == "COMMENT"
+    assert posted[0]["body"] == "Could we add a regression test?"
+
+
+def test_reply_preserves_selected_action(
+    page: Page,
+    services: tuple[dict[str, str], list[dict[str, object]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from magoo.report import threads, walk
+
+    current, posted = services
+    thread = threads.ReviewThread(
+        thread_id="thread-9",
+        url="https://github.com/acme/demo/pull/123#discussion_r99",
+        path="app.py",
+        line=6,
+        original_line=6,
+        is_resolved=False,
+        is_outdated=False,
+        author="dev",
+        excerpt="Division by zero in div() when denominator b is 0.",
+    )
+    snapshot = walk.DeliverySnapshot(current["head"], current["base"], [], review_threads=[thread])
+    monkeypatch.setattr(walk, "fetch_delivery_snapshot", lambda *_args: snapshot)
+    detect = threads.detect_thread_overlaps
+    monkeypatch.setattr(
+        threads,
+        "detect_thread_overlaps",
+        lambda a, b, **kw: detect(a, b, **{**kw, "semantic": False}),
+    )
+    _open_comments(page)
+    page.get_by_text("Reply on this thread", exact=True).click()
+    page.locator("#review-event").select_option("REQUEST_CHANGES")
+    single = page.get_by_role("button", name="Preview only F1")
+    expect(single).to_be_disabled()
+    expect(page.locator("#preview-post")).to_be_disabled()
+    expect(page.locator("#review-event")).to_have_value("REQUEST_CHANGES")
+    page.locator("#review-body").fill("Please cover the zero case.")
+    single.click()
+    expect(page.locator("#confirm-event")).to_have_value("REQUEST_CHANGES")
+    expect(page.locator("#payload")).to_contain_text("Reply on existing thread")
+    page.locator("#cancel-post").click()
+    assert not posted
+
+
+def test_comment_reload_recovers_text_without_confirmation(
+    page: Page, services: tuple[dict[str, str], list[dict[str, object]]]
+) -> None:
+    _, posted = services
+    _open_comments(page)
+    editor = page.get_by_label("Markdown draft F1")
+    editor.fill("Could we add a guard?")
+    page.locator("#review-body").fill("One blocking issue")
+    page.locator("#review-event").select_option("REQUEST_CHANGES")
+    page.locator("#preview-post").click()
+    expect(page.locator("#confirm-post")).to_be_visible()
+    page.reload()
+    page.locator("#report-post").click()
+    expect(page.locator("#confirm-post")).to_be_hidden()
+    expect(page.locator("#review-event")).to_have_value("REQUEST_CHANGES")
+    expect(page.locator("#review-body")).to_have_value("One blocking issue")
+    expect(editor).to_have_value("Could we add a guard?")
+    assert not posted

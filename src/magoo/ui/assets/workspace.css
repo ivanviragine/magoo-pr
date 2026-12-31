@@ -364,23 +364,52 @@ label.keep input { margin: .24rem 0 0; }
   font-weight: 650;
 }
 .overlap-note { color: var(--warning); font-size: .8rem; margin: 0; }
-.discuss-panel {
-  padding: .55rem .7rem;
-  border: 1px solid var(--border);
-  border-radius: 8px;
+#review-workspace:has(#comments:not([hidden])) :is(#report-post, #rail-findings) { display: none; }
+.draft-selection {
+  display: inline-block;
+  margin-inline-start: .55rem;
+  padding: .08rem .45rem;
+  border-radius: 6px;
+  font-size: .75rem;
+  color: var(--muted);
   background: var(--surface);
 }
-.discuss-controls { display: flex; flex-wrap: wrap; gap: .45rem; margin-top: .45rem; }
-.discuss-controls input { flex: 1 1 16rem; }
-.discuss-result {
+.draft-selection[data-included="true"] { color: var(--success); background: var(--success-bg); }
+.draft-heading button[aria-controls] { color: var(--accent); background: var(--active); }
+.draft-assistant {
   display: grid;
-  gap: .35rem;
-  margin-top: .55rem;
-  padding-top: .55rem;
-  border-top: 1px solid var(--border);
-  font-size: .85rem;
+  gap: .6rem;
+  min-width: 0;
+  padding: .85rem;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 9px;
+  background: var(--surface);
+  font-size: .9rem;
 }
-.discuss-result p { margin: 0; }
+.draft-prompts { gap: .35rem; }
+.draft-prompts button {
+  font-size: .8rem;
+  font-weight: 550;
+  padding: .25rem .6rem;
+  min-height: 32px;
+  border-radius: 18px;
+}
+.draft-question { display: flex; gap: .5rem; align-items: flex-end; }
+.draft-question textarea { flex: 1; min-height: 3.5rem; font: inherit; }
+.draft-answer {
+  min-width: 0;
+  display: grid;
+  gap: .5rem;
+  padding-top: .7rem;
+  border-top: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.draft-response, .draft-suggestion { min-width: 0; overflow-x: auto; }
+.draft-suggestion { background: var(--subtle); padding: .7rem; border-radius: 8px; }
+.draft-answer details > * + * { margin-top: .4rem; }
+.draft-answer details { min-width: 0; }
+.draft-revision { border-top: 1px solid var(--border); padding-top: .5rem; }
 .delivery-status, .inline-error {
   margin-bottom: .85rem;
   padding: .72rem .95rem;

@@ -134,6 +134,7 @@ class _Finding(_Input):
 class _Discuss(_Finding):
     question: str = ""
     current_draft: str = ""
+    thread_context: str = Field(default="", max_length=6000)
 
 
 class _ApplyRevision(_Input):
@@ -157,6 +158,7 @@ _ASSETS = {
     "/lists.js": ("magoo.ui", "lists.js", "text/javascript"),
     "/lists.css": ("magoo.ui", "lists.css", "text/css"),
     "/ask.css": ("magoo.ui", "ask.css", "text/css"),
+    "/draft-ask.js": ("magoo.ui", "draft-ask.js", "text/javascript"),
     "/ask.js": ("magoo.ui", "ask.js", "text/javascript"),
     "/workspace.css": ("magoo.ui", "workspace.css", "text/css"),
     "/workspace.js": ("magoo.ui", "workspace.js", "text/javascript"),
@@ -472,6 +474,7 @@ class _Handler(BaseHTTPRequestHandler):
                         discuss_req.finding_id,
                         question=discuss_req.question,
                         current_draft=discuss_req.current_draft,
+                        thread_context=discuss_req.thread_context,
                     )
                 )
             elif self.path == "/api/apply-revision":
