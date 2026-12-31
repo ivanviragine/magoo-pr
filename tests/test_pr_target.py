@@ -145,6 +145,9 @@ def test_pr_detects_a_different_launch_repository(
     "reference",
     [
         "0",
+        "#0",
+        "##12",
+        "#12abc",
         "main",
         "http://github.com/acme/demo/pull/7",
         "https://github.com/acme/demo/issues/7",

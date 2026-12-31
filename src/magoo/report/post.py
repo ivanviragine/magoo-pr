@@ -705,6 +705,8 @@ def execute_post(
         or review_event == "APPROVE"
         or (review_event == "REQUEST_CHANGES" and bool(review_body.strip()))
         or (review_event == "COMMENT" and bool(normalized_replies))
+        # The browser can explicitly deselect every draft and send just the main comment.
+        or (edited_bodies == {} and not selected and bool(review_body.strip()))
     )
     if not selected and not allows_empty_items:
         if edited_bodies is not None:
@@ -712,7 +714,7 @@ def execute_post(
                 raise PostServiceError(
                     "Requesting changes requires at least one finding or a main review comment."
                 )
-            raise PostServiceError("Select at least one open finding to post.")
+            raise PostServiceError("Write a main review comment or select a finding.")
         if review_event == "REQUEST_CHANGES":
             raise PostServiceError(
                 "Requesting changes requires at least one finding or a review comment (`--body`)."

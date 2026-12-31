@@ -157,21 +157,22 @@ def test_an_older_run_without_a_final_challenge_keeps_a_row_for_it(run: store.Ru
 def test_phase_artifacts_are_labelled_rows_and_the_group_appears_only_with_artifacts(
     run: store.RunFolder,
 ) -> None:
-    assert "Phase artifacts" not in browser._review_evidence(run, _receipts(), None)
+    assert not browser._artifacts(run)
 
     run.baseline_md.write_text("# Baseline\n\nNothing urgent.\n", encoding="utf-8")
     run.challenge_md.write_text("# Challenge\n", encoding="utf-8")
-    html = browser._review_evidence(run, _receipts(), None)
+    html = browser._artifacts(run)
 
     assert "Phase artifacts<span class='count'>2</span>" in html
     assert (
         "<details id='artifact-baseline-review' class='artifact'><summary class='row-line'>"
+        "<span class='chip phase analysis'>Phase 0</span>"
         "<span class='row-name'>Blind baseline</span>"
         "<code class='file'>baseline-review.md</code></summary>"
     ) in html
     assert "<span class='row-name'>Draft challenge</span><code class='file'>challenge.md" in html
     # The stage's "View" link still lands on the artifact row.
-    assert "href='#artifact-baseline-review'" in html
+    assert "href='#artifact-baseline-review'" in browser._review_evidence(run, _receipts(), None)
 
 
 def test_missing_receipts_say_so_without_the_stage_layout(run: store.RunFolder) -> None:
@@ -179,3 +180,19 @@ def test_missing_receipts_say_so_without_the_stage_layout(run: store.RunFolder) 
 
     assert "Stage receipts have not been saved (<code>receipts.json</code>)." in html
     assert "Review pipeline" not in html and "class='facts'" not in html
+
+
+def test_artifact_badges_preserve_source_and_escape_untrusted_fields(run: store.RunFolder) -> None:
+    source = (
+        "# Decisions\n\nPriority: P1\nEvidence: <script>bad()</script>\n"
+        "Action: `Priority: P0`\n\n- F1 — confirmed (P1): unsafe <img src=x>\n"
+    )
+    run.final_challenge_md.write_text(source)
+    html = browser._artifacts(run)
+    assert "Phase 9" in html
+    assert html.count("class='chip p1'") == 2
+    assert "class='chip decision'>confirmed" in html
+    assert "<code>Priority: P0</code>" in html
+    assert "<script>" not in html and "<img" not in html
+    assert "class='chip" not in browser.render_markdown(source)
+    assert run.final_challenge_md.read_text() == source

@@ -608,7 +608,7 @@ def test_browser_recipe_review_and_exact_post_workflow(
     assert "<details id='draft-comments' class='report-section'>" in report
     assert "<summary>Markdown source</summary>" in report
     assert "data-post-finding='F1'" in report
-    assert "Review gates passed" in report
+    assert "Review complete" in report
     assert " data-posting-available>" in report
     assert embedded_headers["X-Frame-Options"] == "SAMEORIGIN"
     assert (
@@ -1249,6 +1249,8 @@ def test_browser_follow_up_rechecks_findings_after_the_pr_moves(
     outcome = load_outcome(store.find_run(server.workspace.root, second))
     assert outcome.prior == first
     assert outcome.get("F1").status == "resolved"
+    assert _request(server, "/api/reopen", {"run": second, "finding_id": "F1"})[0] == 400
+    assert "Verified fix" in server.workspace.report(second)
     assert _request(server, f"/api/pr-status?run={second}")[1]["moved"] is False
 
     def report(run_id: int) -> str:
@@ -1474,6 +1476,29 @@ def test_browser_preselects_only_p0_and_p1_while_allowing_explicit_p2_delivery(
     assert posted[0]["comments"] == [
         {"path": "util.py", "line": 2, "side": "RIGHT", "body": by_id["F2"]["body"]}
     ]
+
+
+def test_browser_comment_only_still_requires_content_and_confirmed_preview(
+    server: ReviewServer,
+    services: tuple[dict[str, str], list[dict[str, object]]],
+) -> None:
+    _, posted = services
+    assert _request(server, "/api/start", {"tab": 1, "target": "123", "tool": "claude"})[0] == 202
+    _wait_for_worker(server)
+    run_id = server.workspace.review_tabs()[0]["run"]
+    request = {"run": run_id, "event": "COMMENT", "bodies": {}, "review_body": "   "}
+    assert _request(server, "/api/preview-post", request)[0] == 400
+    request["review_body"] = "Thanks for covering this!"
+    status, preview = _request(server, "/api/preview-post", request)
+    assert status == 200 and preview["items"] == 0
+    assert "Thanks for covering this!" in preview["markdown"]
+    assert not posted
+    confirmation = {"run": run_id, "approval": preview["approval"]}
+    assert _request(server, "/api/post", confirmation)[1]["posted"] is True
+    assert _request(server, "/api/post", confirmation)[0] == 400
+    assert len(posted) == 1
+    assert posted[0]["event"] == "COMMENT" and posted[0]["comments"] == []
+    assert posted[0]["body"] == request["review_body"]
 
 
 def test_browser_explicit_approve_clean_run_and_request_changes_confirmation(
@@ -1749,6 +1774,7 @@ def test_browser_discuss_and_apply_official_revision_rechecks_gate_and_invalidat
                 },
             )
         assert "Is b guaranteed non-zero?" in request.prompt
+        assert "Reviewer asked for an explicit guard" in request.prompt
         return _ok_result(
             request,
             {
@@ -1782,6 +1808,7 @@ def test_browser_discuss_and_apply_official_revision_rechecks_gate_and_invalidat
         server,
         "/api/discuss",
         {
+            "thread_context": "Reviewer asked for an explicit guard",
             "run": run_id,
             "finding_id": "F1",
             "question": "Is b guaranteed non-zero?",
@@ -1793,6 +1820,7 @@ def test_browser_discuss_and_apply_official_revision_rechecks_gate_and_invalidat
     assert disc["proposes_official_change"] is True
     assert disc["evidence_verified"] is True
     assert disc["output"]["proposed_draft"] == "Optional guard for `b == 0`."
+    assert "<code>b == 0</code>" in disc["suggestion_html"]
 
     status, rev = _request(
         server,
@@ -1912,6 +1940,51 @@ def test_managed_target_preview(server: ReviewServer, repo_with_branch: Path, ki
     _wait_for_worker(server)
     review = server.workspace.tabs[1]
     assert review.prepared, review.snapshot()
+    scope = review.job["scope"]
+    assert scope["files"] == review.prepared.target.files
+    if kind in ("local", "staged"):
+        assert (scope["staged"], scope["unstaged"], scope["untracked"]) == (1, 0, 0)
     assert review.prepared.plan.post == "never"
     assert review.prepared.target.kind == ("local" if kind == "staged" else kind)
     assert not store.run_ids(repo_with_branch)
+
+
+def test_manual_resolution_revokes_approval_and_reopens(server: ReviewServer) -> None:
+    assert _request(server, "/api/start", {"tab": 1, "target": "#123", "tool": "claude"})[0] == 202
+    _wait_for_worker(server)
+    run_id = server.workspace.review_tabs()[0]["run"]
+    body = {"run": run_id, "finding_id": "F1"}
+    request = {"run": run_id, "event": "COMMENT", "bodies": {"F1": "Please fix this."}}
+    status, preview = _request(server, "/api/preview-post", request)
+    assert status == 200
+    assert _request(server, "/api/reopen", body)[0] == 400
+    assert _request(server, "/api/resolve", body)[0] == 200
+    assert server.workspace.review_tabs()[0]["counts"]["manual"] == 1
+    _, drafts = _request(server, f"/api/drafts?run={run_id}")
+    summary = drafts["approval_summary"]["markdown"]
+    assert "manually resolved" in summary and "Nothing to change to merge" not in summary
+    assert _request(server, "/api/reopen", body)[0] == 200
+    assert _request(server, "/api/reopen", body)[0] == 400
+    assert server.workspace.review_tabs()[0]["counts"]["manual"] == 0
+    assert "reopened by author" in server.workspace.report(run_id)
+    confirmation = {"run": run_id, "approval": preview["approval"]}
+    assert _request(server, "/api/post", confirmation)[0] == 400
+
+
+def test_edited_named_recipe_stays_valid_for_follow_up(
+    server: ReviewServer, repo_with_branch: Path
+) -> None:
+    folder = repo_with_branch / ".magoo/recipes"
+    folder.mkdir(parents=True)
+    recipe = folder / "team.yml"
+    recipe.write_text("name: team\n")
+    git("add", ".magoo/recipes/team.yml", cwd=repo_with_branch)
+    git("commit", "-m", "Add named recipe", cwd=repo_with_branch)
+    recipe.write_text("name: team\n# local edit\n")
+    groups = server.workspace.recipes()
+    assert "team" not in groups["project"]
+    assert ".magoo/recipes/team.yml" in groups["drafts"]
+    body = {"tab": 1, "target": "123", "tool": "claude", "recipe": "team"}
+    assert _request(server, "/api/preview", body)[0] == 202
+    _wait_for_worker(server)
+    assert server.workspace.review_tabs()[0]["options"]["recipe"] == "team"

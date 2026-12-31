@@ -57,6 +57,12 @@ def _bottom_line(outcome: RunOutcome) -> str:
     open_count = sum(counts.values())
     if blocking:
         bottom = f"{_plural(blocking, 'finding')} to fix before merge."
+    elif outcome.manual_resolutions:
+        bottom = (
+            f"{_plural(outcome.manual_resolutions, 'finding')} manually resolved. Fixes unverified."
+        )
+        if open_count:
+            bottom += f" {_plural(open_count, 'non-blocking finding')} still open."
     elif open_count:
         bottom = f"Nothing blocks merge; {_plural(open_count, 'non-blocking finding')}."
     elif _held_back(outcome):
@@ -77,6 +83,8 @@ def _found(outcome: RunOutcome) -> str:
         return f"found {_plural(open_count, 'non-blocking finding')}"
     if _held_back(outcome):
         return "found no open findings that met the reporting policy"
+    if outcome.manual_resolutions:
+        return "has no remaining open findings after manual resolution"
     return "found no open issues"
 
 
@@ -133,6 +141,11 @@ def render_review_summary(
     files = _plural(plan.target.files_changed, "file")
     commit = f"commit `{reviewed_commit[:10]}`" if reviewed_commit else "this change"
     summary = f"Magoo reviewed {commit} ({files} changed) and {_found(outcome)}."
+    if outcome.manual_resolutions:
+        summary += (
+            f" The author manually resolved {_plural(outcome.manual_resolutions, 'finding')}."
+            " Magoo has not verified the changes."
+        )
     held_back = _held_back(outcome)
     if held_back:
         summary += f" The reporting policy held back {_plural(held_back, 'finding')}."

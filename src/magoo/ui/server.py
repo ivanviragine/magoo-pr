@@ -134,6 +134,7 @@ class _Finding(_Input):
 class _Discuss(_Finding):
     question: str = ""
     current_draft: str = ""
+    thread_context: str = Field(default="", max_length=6000)
 
 
 class _ApplyRevision(_Input):
@@ -157,6 +158,7 @@ _ASSETS = {
     "/lists.js": ("magoo.ui", "lists.js", "text/javascript"),
     "/lists.css": ("magoo.ui", "lists.css", "text/css"),
     "/ask.css": ("magoo.ui", "ask.css", "text/css"),
+    "/draft-ask.js": ("magoo.ui", "draft-ask.js", "text/javascript"),
     "/ask.js": ("magoo.ui", "ask.js", "text/javascript"),
     "/workspace.css": ("magoo.ui", "workspace.css", "text/css"),
     "/workspace.js": ("magoo.ui", "workspace.js", "text/javascript"),
@@ -290,6 +292,8 @@ class _Handler(BaseHTTPRequestHandler):
                 package, name, content_type = _ASSETS[path]
                 asset = resources.files(package).joinpath("assets", name).read_bytes()
                 self._send(asset, content_type)
+            elif path == "/api/target-choices":
+                self._json(workspace.target_choices())
             elif path == "/api/config":
                 catalog = workspace.lens_catalog()
                 self._json(
@@ -460,10 +464,13 @@ class _Handler(BaseHTTPRequestHandler):
                 approval = _ConfirmPost.model_validate_json(body)
                 workspace.cancel_post(approval.run, approval.approval)
                 self._json({"status": "cancelled"})
-            elif self.path == "/api/resolve":
+            elif self.path in ("/api/resolve", "/api/reopen"):
                 decision = _Finding.model_validate_json(body)
-                workspace.resolve_finding(decision.run, decision.finding_id)
-                self._json({"status": "resolved"})
+                reopen = self.path == "/api/reopen"
+                workspace.decide_finding(
+                    decision.run, decision.finding_id, "reopen" if reopen else "resolve"
+                )
+                self._json({"status": "open" if reopen else "resolved"})
             elif self.path == "/api/discuss":
                 discuss_req = _Discuss.model_validate_json(body)
                 self._json(
@@ -472,6 +479,7 @@ class _Handler(BaseHTTPRequestHandler):
                         discuss_req.finding_id,
                         question=discuss_req.question,
                         current_draft=discuss_req.current_draft,
+                        thread_context=discuss_req.thread_context,
                     )
                 )
             elif self.path == "/api/apply-revision":

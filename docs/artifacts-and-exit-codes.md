@@ -41,7 +41,11 @@ snapshot of the reviewed changes. It provides searchable, collapsible
 findings, exact diff excerpts where the line can be located, the recorded
 final-challenge verdict, and copy buttons for findings, suggestions and drafts.
 The Review evidence section contains phase receipts, exclusions and release
-checks. If the saved run failed or stopped before completion, `--open` can
+checks. **Artifacts** lists each saved phase by number, role and filename.
+Expand a row to read the formatted Markdown or choose **Copy Markdown** to
+copy its source. A recheck can update the final challenge, classification and draft comments.
+
+If the saved run failed or stopped before completion, `--open` can
 open `report-incomplete.html` alongside the saved artifacts for diagnosis.
 When a stage fails, `magoo report last --json` returns exit code 4 and
 `trustworthy: false` with the failed phase, reasons and any verified findings.
@@ -113,3 +117,8 @@ errors can occur before JSON output is set up. Standalone commands such as
 Run `magoo resolve F1 --run last` or choose **Mark resolved** in the report.
 An optional `--note` records your reason. The author journal keeps this decision
 through follow-ups, separately from a reviewer proving the fix in code.
+
+In the workspace, use **Undo** after a manual resolution or open **History**
+in the original run and choose **Reopen**. Magoo records both decisions and
+discards any pending posting approval for that run. Fixes verified during a
+follow-up retain their evidence and cannot be reopened this way.

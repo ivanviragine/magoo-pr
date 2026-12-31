@@ -59,6 +59,22 @@ class Objection(_Model):
 class Finding(_Model):
     """One validated canonical finding with persistent ID and full provenance."""
 
+    @property
+    def manually_resolved(self) -> bool:
+        return (
+            self.status == "resolved"
+            and self.author_resolution is not None
+            and self.resolved_evidence is None
+        )
+
+    def can_reopen(self, run_id: int) -> bool:
+        return (
+            self.manually_resolved
+            and bool(self.history)
+            and self.history[-1].run == run_id
+            and self.history[-1].status == "resolved"
+        )
+
     id: str
     priority: Priority
     title: str
@@ -170,6 +186,11 @@ class RunOutcome(_Model):
             if include_all_held or item.priority in {"P0", "P1"}:
                 records.setdefault(item.id, item)
         return [item for item in records.values() if item.status == "open"]
+
+    @property
+    def manual_resolutions(self) -> int:
+        records = [*self.findings, *(item.finding for item in self.held_back)]
+        return sum(f.manually_resolved for f in records)
 
     def refresh_status(self) -> None:
         self.status = "findings" if self.open_findings() else "clean"

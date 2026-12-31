@@ -17,12 +17,32 @@ You can also select it in the browser. Held findings remain unchecked by default
 
 ## Preview and post a completed review
 
-In `magoo ui`, choose **Post to GitHub** from a completed run or its report.
+In `magoo ui`, choose **Edit comments** from a completed run or its report.
 Write a **Main review comment** in Markdown and use **Preview Markdown** to
 see how each draft renders. If you leave the main comment blank and post only
-inline drafts, Magoo uses “See the inline review comments.”
+inline drafts, Magoo uses “See the inline review comments.” You can also skip all
+drafts and send a main comment by itself. If you reload the same browser tab
+while the workspace is running, reopen **Edit comments** to recover your text,
+selections and review action. Confirmation always requires a fresh preview.
 
-Choose **Preview GitHub review** to check the destination, anchors, and text.
+### Ask about a draft
+
+Select **Ask Magoo** on a finding to check a claim, ask about callers or request
+a rewrite. Pick a suggested question or type your own. Enter sends the question.
+Shift+Enter adds a line. The review's challenger reads the pinned snapshot,
+current draft, recent answers for this finding and available matching thread
+excerpts. Questions run only when you send them. The sidebar's general Ask Magoo
+session stays separate.
+
+**Use this wording** updates the draft. **Undo rewrite** restores the previous
+text until you edit it again. Open **Evidence and reasoning** for code references.
+If Magoo suggests changing the finding, expand that proposal and select
+**Recheck and update report** to run the final check before changing the saved
+report. Neither action posts a comment.
+
+### Confirm delivery
+
+Choose **Preview review** to check the destination, anchors, and text.
 When a completed run has no open findings, the action defaults to **Approve**
 and **Preview approval** prepares an approval with no inline comments.
 Approvals include Magoo's review summary unless you clear **Include Magoo's
@@ -37,9 +57,12 @@ verdict. Magoo saves acknowledgements and checks GitHub after a lost
 response so a retry can skip accepted comments. After GitHub accepts the review, the comment editor shows
 the delivery time and a link to the pull request.
 
-For a single comment, use **Post to GitHub** on that draft in the report or
-comment editor. Confirm the one-comment preview to submit it. Other drafts
-remain available for individual or batch delivery.
+For a single draft, use **Preview comment** in the report or **Preview this
+comment** in the editor. The preview includes your main comment and chosen
+review action. If you select **Reply on this thread**, use **Preview reply**.
+Requesting changes with replies alone requires a main review comment. You can
+also explicitly choose **Comment** to send a reply without a review verdict.
+Other drafts remain available for individual or batch delivery.
 
 ```bash
 magoo post last --markdown

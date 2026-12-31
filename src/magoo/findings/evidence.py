@@ -301,6 +301,10 @@ def load_outcome(run: store.RunFolder) -> RunOutcome:
     for entry in _author_entries(run.author):
         fid = str(entry.get("finding", "")).upper()
         for finding in by_id.get(fid, []):
+            # A later reviewer verdict can supersede an earlier resolve/reopen pair.
+            # Replay only transitions that record_decision would still allow.
+            if entry.get("kind") in ("dismiss", "resolve") and finding.status != "open":
+                continue
             if entry.get("kind") == "dismiss":
                 finding.status = "dismissed"
                 finding.dismissal = Dismissal(note=str(entry["text"]), at=str(entry["at"]))
@@ -312,6 +316,12 @@ def load_outcome(run: store.RunFolder) -> RunOutcome:
                 finding.author_resolution = AuthorNote(text=str(entry["text"]), at=str(entry["at"]))
                 finding.history.append(
                     HistoryEntry(run=run.id, status="resolved", note="resolved by author")
+                )
+            elif entry.get("kind") == "reopen" and finding.can_reopen(run.id):
+                finding.status = "open"
+                finding.author_resolution = None
+                finding.history.append(
+                    HistoryEntry(run=run.id, status="open", note="reopened by author")
                 )
             elif entry.get("kind") == "note":
                 finding.notes.append(AuthorNote(text=str(entry["text"]), at=str(entry["at"])))
@@ -364,6 +374,15 @@ def dismiss_finding(run: store.RunFolder, finding_id: str, note: str = "") -> Fi
 def close_finding(
     run: store.RunFolder, finding_id: str, kind: Literal["dismiss", "resolve"], note: str = ""
 ) -> Finding:
+    return record_decision(run, finding_id, kind, note)
+
+
+def record_decision(
+    run: store.RunFolder,
+    finding_id: str,
+    kind: Literal["dismiss", "resolve", "reopen"],
+    note: str = "",
+) -> Finding:
     """Record the author's decision separately from reviewer evidence."""
     with store.run_lock(run, "author", wait_seconds=1):
         outcome = load_outcome(run)
@@ -371,7 +390,10 @@ def close_finding(
             finding = outcome.get(finding_id)
         except KeyError as exc:
             raise FindingError(str(exc)) from None
-        if finding.status != "open":
+        if kind == "reopen":
+            if not finding.can_reopen(run.id):
+                raise FindingError("Only findings manually resolved in this run can be reopened.")
+        elif finding.status != "open":
             raise FindingError(
                 f"{finding.id} is already {finding.status}; only open findings can be closed."
             )
