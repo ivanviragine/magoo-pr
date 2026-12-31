@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.32.0](https://github.com/ivanviragine/magoo-pr/compare/v0.31.0...v0.32.0) (2026-12-31)
+
+
+### Features
+
+* show AI tool icons in Ask Magoo ([#132](https://github.com/ivanviragine/magoo-pr/issues/132)) ([cc6ba65](https://github.com/ivanviragine/magoo-pr/commit/cc6ba6564ed5dd4d02aa6b7b623f68564a37532c))
+* simplify project reviews and preserve partial findings ([#141](https://github.com/ivanviragine/magoo-pr/issues/141)) ([0708ed6](https://github.com/ivanviragine/magoo-pr/commit/0708ed6df15ab9116553042155ed2d95201ab2eb))
+
 ## [0.31.0](https://github.com/ivanviragine/magoo-pr/compare/v0.30.0...v0.31.0) (2026-12-30)
 
 
