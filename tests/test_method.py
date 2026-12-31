@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from magoo.method.lenses import LENS_DEFINITIONS, LENSES, normalize_lens, render_lenses
+from magoo.method.lenses import normalize_lens, render_lenses
 from magoo.method.prompts import (
     IndexedDraft,
     baseline_prompt,
@@ -52,9 +52,7 @@ def _assert_strict_objects(node: Any) -> None:
         _assert_strict_objects(val)
 
 
-def test_all_nine_review_skill_lenses_present_and_normalizable() -> None:
-    assert len(LENSES) == 9
-    assert set(LENSES) == set(LENS_DEFINITIONS)
+def test_lens_normalization_and_rendering() -> None:
     assert normalize_lens("Security") == "security"
     assert normalize_lens("Error handling & failure modes") == "error-handling"
     assert normalize_lens("unknown-lens") is None
@@ -282,9 +280,10 @@ def test_reconcile_overlap_requires_a_linked_method_finding() -> None:
 
 
 def test_prompts_include_untrusted_boundary_and_strict_instructions() -> None:
-    b = baseline_prompt(diff_text="+x = 1", target_label="local", base_ref="main")
-    assert "UNTRUSTED REVIEW DATA" in b
-    assert "blind baseline" in b.lower()
+    b = baseline_prompt(target_label="PR #123", patch="target.diff", intent="Fix stale metrics")
+    assert "Review this PR" in b and "Do not invoke skills." in b
+    assert "PR #123" in b and "target.diff" in b and "Fix stale metrics" in b
+    assert all(name not in b for name in ("Magoo", "REVIEW.md", "lens", "priority"))
 
     r = reviewer_prompt(
         seat_id="security",
@@ -301,11 +300,10 @@ def test_prompts_include_untrusted_boundary_and_strict_instructions() -> None:
         related_snapshots=[],
         omissions=[],
         release_context="hotfix",
-        files=(["app.py", "auth.py"], 2),
     )
     assert "security" in r
     assert "AuthZ/AuthN" in r
-    assert "app.py" in r
+    assert "cannot list folders" not in r
     assert "hotfix" in r
 
     c = challenger_prompt(

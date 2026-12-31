@@ -25,8 +25,8 @@ For document reviews or group decisions, suggest Comitia. Use Magoo for code rev
 
 ## Set up review defaults
 
-For a single-agent assessment of a supplied diff use `magoo-light`. To ask
-about existing runs in a terminal, use `magoo ask --run last`.
+For an interactive coding session with review context, use `magoo ask --run last`.
+The bundled `magoo-ask` skill explains the artifacts and relevant commands.
 
 `magoo setup` installs the bundled skills and opens the built-in recipe
 configurator in a terminal. The editor can assign one backend to all seats in a recipe or edit
@@ -40,7 +40,7 @@ Ask what matters for the recommendation, such as which providers may receive cod
 or whether to favor speed or independent model families. Present the proposed
 choices and use `magoo-recipe` to edit and validate them if needed. Save accepted
 choices with `magoo setup --defaults-file <file>` using the preview's `defaults`
-object. Treat setup and approval of a specific review plan as separate decisions.
+object. Setup does not start a review.
 
 ## Recipes (Profiles)
 
@@ -70,28 +70,27 @@ with `-r` to select a local project draft.
      `--effort`, `--baseline-tool/model/effort`,
      `--seat LENSES:TOOL[:MODEL[:EFFORT]]` (repeatable per-lens tool/model binding),
      `--challenge-tool/model/effort`, `--synthesizer-tool/model/effort`,
-     `--final-challenge-tool/model/effort`, `--rigor`, `--providers`, `--lens`,
+     `--final-challenge-tool/model/effort`, `--rigor`, `--lens`,
      `--weight`, `--instruction`, `--context`, and `--no-auto-context`.
      Use `--seat-options 'SEAT=JSON'` to set instructions, skills, MCP, or search access.
      Run `magoo <target> --help` for the full option list.
 
-2. **Preview the plan first (`magoo check`).**
-   Run `magoo check <target> ... [-r <recipe>]` and show the user the full plan:
-   seats, tools/models/efforts, companies on route, max sessions, and `plan_id`.
-   If the plan is refused, explain why and stop or adjust the recipe/flags.
-   Stop here if the user asked only for a preview.
+2. **Run requested reviews directly.**
+   Use `magoo <target> ... -r <recipe> --post never --json` for a local report.
+   Use the user's chosen delivery mode when they explicitly request one.
+   Show the actual tools, models and provider companies with the result.
 
-3. **Wait for user approval, then run Magoo.**
-   Once the user approves, run the exact command `check` printed (adding `--json` if you
-   want structured output):
-   `magoo <target> ... -r <recipe> --plan <plan_id> --json`
-   Magoo runs the full review sequence through the final challenge. `--json`
-   skips comment delivery. If the user wants local PR drafts, include
-   `--post draft` in the preview and run, and omit `--json` from the run.
+   Use `--post draft` for local drafts and `--post auto` only when the
+   user wants to publish comments to GitHub.
+
+3. **Use an optional preview when requested.**
+   Run `magoo check <target> ... [-r <recipe>]` for the plan and stop if the
+   user asked only for a preview. The printed `--plan` command uses the current
+   inputs and reports any changes to the earlier preview.
 
 4. **Present the verified results.**
    - Show receipt status (`overall_passed`, `firewall_status`, and warnings such as
-     `tool_steps=0`). Report `unverified` baseline isolation as a backend limit.
+     `tool_steps=0`). A broken first-pass seal fails the review.
    - If the gate fails, show its reasons and use `magoo resume <run_id>` if the run can resume.
    - Lead with the bottom line and P0/P1/P2 counts.
    - List each open finding with its ID (`F1`, `F2`, ...), priority, `path:line`, evidence,
@@ -102,8 +101,7 @@ with `-r` to select a local project draft.
 5. **Iterate & verify fixes.**
    - When asked to fix findings, edit code finding by finding and log what you changed:
      `magoo note F1 --text "added null guard in auth.py:42"`
-   - Re-verify the fix with:
-     `magoo check <target> ... --prior last` → approve → `magoo <target> ... --prior last --plan <id>`
+   - Verify fixes with `magoo <target> ... --prior last --post never`.
    - Magoo checks proposed resolutions against saved and current code evidence.
 
 6. **Dismissals & PR posting require explicit user approval.**

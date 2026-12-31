@@ -667,28 +667,14 @@ def find_heuristic_overlaps(
     return out
 
 
-def _approved_overlap_seat(plan: Plan) -> PlanSeat | None:
-    """Pick an approved provider seat recorded in ``plan.json`` for semantic overlap checks."""
-    candidates: list[PlanSeat] = []
-    for role in ("final_challenge", "challenger", "synthesizer"):
+def _overlap_seat(plan: Plan) -> PlanSeat | None:
+    """Prefer the saved final challenger for semantic thread comparisons."""
+    for role in ("final-challenge", "challenger", "synthesizer"):
         try:
-            seat = plan.final_challenge_seat() if role == "final_challenge" else plan.seat(role)
+            return plan.seat(role)
         except KeyError:
             continue
-        if seat not in candidates:
-            candidates.append(seat)
-    for seat in plan.seats:
-        if seat not in candidates:
-            candidates.append(seat)
-    for seat in candidates:
-        limit = plan.providers_for(seat.id)
-        if limit is None:
-            return seat
-        allowed = {p.strip().lower() for p in limit}
-        seat_companies = {c.strip().lower() for c in seat.companies if c.strip()}
-        if seat_companies and seat_companies.issubset(allowed):
-            return seat
-    return None
+    return plan.seats[0] if plan.seats else None
 
 
 def _parse_overlap_output(result: AskResult) -> ThreadOverlapOutput:
@@ -716,8 +702,8 @@ def detect_thread_overlaps(
 ) -> tuple[dict[str, list[ThreadOverlap]], str | None]:
     """Compare selected drafts against relevant existing PR review threads.
 
-    When ``semantic=True`` and an approved provider seat exists in ``plan``, sends
-    only bounded, relevant excerpts to that approved route and treats all thread
+    When ``semantic=True`` and a reviewer seat exists in ``plan``, sends
+    only bounded, relevant excerpts to that reviewer and treats all thread
     content as untrusted review data. Falls back to heuristic matching if semantic
     comparison is disabled or unavailable.
     """
@@ -728,11 +714,11 @@ def detect_thread_overlaps(
     if not semantic or plan is None:
         return find_heuristic_overlaps(drafts, threads), None
 
-    seat = _approved_overlap_seat(plan)
+    seat = _overlap_seat(plan)
     if seat is None:
         return (
             find_heuristic_overlaps(drafts, threads),
-            "No approved provider route in plan.json for semantic thread comparison; "
+            "No review seat in plan.json for semantic thread comparison; "
             "using lexical overlap hints.",
         )
 
@@ -775,19 +761,11 @@ def detect_thread_overlaps(
         with tempfile.TemporaryDirectory(prefix="magoo-overlap-") as tmp_dir:
             tool_id = AIToolID(seat.tool)
             workspace = api.ProjectWorkspace(path=Path(tmp_dir))
-            actual = routes.route(tool_id, seat.model, project=workspace.path)
-            if set(actual.companies) != set(seat.companies):
-                raise routes.RouteError(
-                    f"provider route changed from {', '.join(seat.companies)} to "
-                    f"{', '.join(actual.companies)}"
-                )
-            limit = plan.providers_for(seat.id)
-            if limit is not None:
-                allowed = {p.strip().lower() for p in limit}
-                if not {c.strip().lower() for c in actual.companies}.issubset(allowed):
-                    raise routes.RouteError(
-                        f"provider route {', '.join(actual.companies)} is outside allowlist"
-                    )
+            actual = routes.detect(tool_id, seat.model, project=workspace.path)
+            notice = None
+            if not actual.companies or set(actual.companies) != set(seat.companies):
+                route = ", ".join(routes.display(c) for c in actual.companies) or "unknown"
+                notice = f"Current provider route for thread comparison is {route}."
             backend = CliBackend(
                 tool=tool_id,
                 model=seat.model or None,
@@ -837,4 +815,4 @@ def detect_thread_overlaps(
                 context_note=_context_note(thread),
             )
         )
-    return overlaps, None
+    return overlaps, notice

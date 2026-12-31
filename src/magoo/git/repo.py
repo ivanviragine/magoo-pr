@@ -24,18 +24,26 @@ class GitError(RuntimeError):
 
 @overload
 def run_git(
-    *args: str, cwd: Path, check: bool = True, text: Literal[True] = True
+    *args: str,
+    cwd: Path,
+    env: dict[str, str] | None = None,
+    check: bool = True,
+    text: Literal[True] = True,
 ) -> subprocess.CompletedProcess[str]: ...
 
 
 @overload
 def run_git(
-    *args: str, cwd: Path, check: bool = True, text: Literal[False]
+    *args: str,
+    cwd: Path,
+    env: dict[str, str] | None = None,
+    check: bool = True,
+    text: Literal[False],
 ) -> subprocess.CompletedProcess[bytes]: ...
 
 
 def run_git(
-    *args: str, cwd: Path, check: bool = True, text: bool = True
+    *args: str, cwd: Path, env: dict[str, str] | None = None, check: bool = True, text: bool = True
 ) -> subprocess.CompletedProcess[str] | subprocess.CompletedProcess[bytes]:
     """Run a git command in *cwd* and return the completed process.
 
@@ -48,6 +56,7 @@ def run_git(
     proc = subprocess.run(
         ["git", *args],
         cwd=cwd,
+        env=env,
         capture_output=True,
         text=text,
         check=False,

@@ -33,18 +33,13 @@ def c() -> Console:
         lambda c: c.step(HOSTILE),
         lambda c: c.hint(HOSTILE),
         lambda c: c.detail(HOSTILE),
-        lambda c: c.kv("key", HOSTILE),
+        lambda c: c.kv("target", "untrusted [/] value"),
         lambda c: c.kv(HOSTILE, "value"),
         lambda c: c.rule(HOSTILE),
     ],
 )
 def test_hostile_content_never_crashes(c: Console, call) -> None:
     call(c)  # must not raise MarkupError
-
-
-def test_the_originally_reported_crash_is_fixed(c: Console) -> None:
-    """The exact repro from the review: a bracket-adjacent closing tag."""
-    c.kv("target", "untrusted [/] value")  # must not raise
 
 
 def test_content_is_shown_literally_not_interpreted(capsys: pytest.CaptureFixture[str]) -> None:

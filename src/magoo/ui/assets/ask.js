@@ -4,10 +4,12 @@ window.askMagoo = (() => {
   const panel = $("ask-panel");
   const tool = $("ask-tool"), model = $("ask-model"), effort = $("ask-effort");
   const indicator = $("ask-tool-icon");
-  const question = $("ask-question"), mode = $("ask-mode"), pr = $("ask-pr");
-  const select = $("ask-select"), log = $("ask-log"), error = $("ask-error");
-  let light = false, initialized = false, pending = "", scope = "";
-  let runs = [], history = [], openedRun;
+  const question = $("ask-question"), error = $("ask-error"), folder = $("ask-folder");
+  const terminal = $("ask-terminal"), select = $("ask-select");
+  let initialized = false, running = false, launchPage, version = 0;
+  let selected, lastPage = "", draftPage = "", removed = new Set();
+  let updates = Promise.resolve(), exitTimer, launching = false;
+  const drafts = new Map();
 
   const grip = $("ask-resize"), expand = $("ask-expand");
   let previousWidth, dragStart;
@@ -79,9 +81,13 @@ window.askMagoo = (() => {
     return svg;
   }
 
+  let preferredEffort = "";
+  effort.onchange = () => { preferredEffort = effort.value; };
   function efforts() {
-    const levels = effortsFor(tool.value, model.value);
+    const selected = preferredEffort;
+    const levels = effortsFor(tool.value, model.value.trim());
     effort.replaceChildren(new Option("Default", ""), ...levels.map(v => new Option(v, v)));
+    if (levels.includes(selected)) effort.value = selected;
     effort.disabled = !levels.length;
   }
 
@@ -94,185 +100,200 @@ window.askMagoo = (() => {
       indicator.replaceChildren(toolIcon(selected.id));
     }
     const choices = selected?.models || [];
-    model.replaceChildren(new Option("Default", ""), ...choices.map(m => new Option(m.id, m.id)));
-    model.disabled = !choices.length;
+    model.value = "";
+    preferredEffort = "";
+    $("ask-models").replaceChildren(...choices.map(m => new Option(m.id, m.id)));
+    model.disabled = !selected?.takes_model;
     efforts();
   }
 
-  function controls() {
-    const busy = Boolean(pending);
-    $("ask-settings").disabled = busy;
-    $("ask-settings").hidden = Boolean(scope);
-    $("ask-context").hidden = !scope;
-    $("ask-new").disabled = busy;
-    $("ask-send").hidden = busy;
-    $("ask-send").disabled = !tool.value || (!light && !runs.length);
-    $("ask-send").textContent = light && !scope ? "Review diff" : "Send";
-    $("ask-stop").hidden = !busy;
-    question.disabled = busy;
-    question.placeholder = scope ? "Ask a follow-up…" : light
-      ? "Optional focus, e.g. check retry behavior…" : "Ask about findings, evidence or progress…";
+  function current(context = {}) {
+    const navPage = document.querySelector("nav [aria-current]")?.dataset.page;
+    const page = ["home", "review"].includes(navPage) ? shownSurface : navPage || shownSurface;
+    const reading = page === "report" || page === "comments";
+    const run = context.run || (context.pr ? null : reading ? viewedRun() :
+      page === "running" ? tabStates.get(activeTab)?.job.run : null);
+    const kind = ["form", "preview"].includes(page) ? launch.elements.kind.value : "";
+    const target = launch.elements.target.value;
+    return {
+      page, tab: page === "report" ? reportTab : String(activeTab || ""),
+      runs: run ? [String(run)] : [], pr: context.pr || (kind === "pr" ? target : ""),
+      changes: ["staged", "local"].includes(kind) ? kind : "",
+      branch: kind === "branch" ? target : "",
+      selected: reading && selected?.run === run ? selected.id : "",
+      omit: [...removed],
+    };
   }
 
-  function refresh() {
-    if (!panel.open || scope || pending) return;
-    const available = latestRuns.filter(r => !runs.includes(r.id));
-    select.replaceChildren(new Option(latestRuns.length ? "Choose a run…" : "No saved runs yet", ""),
-      ...available.map(r => new Option(`Run ${r.id} · ${r.target} · ${r.status}`, r.id)));
-    select.disabled = !available.length || runs.length >= 3;
-    $("ask-chips").replaceChildren(...runs.map(id => {
-      const run = latestRuns.find(r => r.id === id);
-      const chip = part("button", "", `Run ${id} · ${run?.target || run?.status || "Selected"} ×`);
-      chip.type = "button";
-      chip.setAttribute("aria-label", "Remove run " + id);
-      chip.onclick = () => { runs = runs.filter(n => n !== id); refresh(); };
-      return chip;
-    }));
-    $("ask-run-context").hidden = light;
-    $("ask-diff-context").hidden = !light;
-    $("ask-discuss").setAttribute("aria-pressed", String(!light));
-    $("ask-light").setAttribute("aria-pressed", String(light));
-    pr.hidden = mode.value !== "pr";
-    $("ask-github-option").hidden = light ? mode.value !== "pr" :
-      !runs.some(id => {
-        const run = latestRuns.find(r => r.id === id);
-        return !run || run.target?.startsWith("pr:");
-      });
-    const github = !$("ask-github-option").hidden && $("ask-github").checked;
-    $("ask-privacy").textContent = light
-      ? "One agent uses the Magoo skill on the diff only. No managed run or GitHub post. " +
-        (mode.value === "local" ? "Includes untracked files. " : "") +
-        "The selected tool receives the diff and recent chat." +
-        (github ? " Follow-ups also include GitHub comments, reviews and threads." : "")
-      : "The selected tool receives recent chat and the attached runs’ status, reviewer details and recorded findings." +
-        (github ? " Each reply checks GitHub comments, reviews and inline threads." : "");
-    const suggestions = light ? ["Look for regressions and suggest tests.", "Which changes could block merging?"]
-      : runs.length > 1 ? ["What changed between these runs?", "Which findings are still open?"]
-      : ["Summarize the blockers and next steps.", "What evidence supports the top finding?"];
-    if (github && !light) suggestions.push("Do any GitHub comments already cover these findings? Link the matching threads.");
-    $("ask-suggestions").replaceChildren(...suggestions.map(text => {
-      const button = part("button", "", text);
-      button.type = "button";
-      button.onclick = () => { question.value = text; question.focus(); };
-      return button;
-    }));
-    controls();
+  function display(data) {
+    running = Boolean(data.cwd);
+    if (running && !exitTimer) exitTimer = setTimeout(checkExit, 1800);
+    $("ask-scroll").hidden = running;
+    $("ask-stop").hidden = !running;
+    terminal.hidden = !running;
+    $("ask-settings").hidden = !data.supported;
+    $("ask-cli").hidden = data.supported;
+    $("ask-start").hidden = !data.supported || running;
+    if (running) {
+      if (data.url && terminal.getAttribute("src") !== data.url) terminal.src = data.url;
+      if (!data.url) error.textContent = "Terminal disconnected. Reopen Ask or end the session.";
+      return;
+    }
+    terminal.removeAttribute("src");
+    folder.replaceChildren(...data.folders.map(path => new Option(path, path)));
+    folder.value = data.folder;
+    select.replaceChildren(new Option("Select a run…", ""),
+      ...latestRuns.filter(r => !launchPage.runs.includes(String(r.id)))
+        .map(r => new Option("#" + r.id + " · " + r.target, r.id)));
+    $("ask-chips").replaceChildren(...Object.entries(data.fields).map(([key, value]) =>
+      makeButton(key + " · " + value + " ×", () => {
+        const run = key.match(/^run (\d+)$/);
+        if (run) launchPage.runs = launchPage.runs.filter(id => id !== run[1]);
+        else removed.add(key);
+        launchPage.omit = [...removed];
+        return preview();
+      })));
+    $("ask-send").disabled = !tool.value;
+    if (!tool.value) error.textContent = "Install Claude Code or Codex to start Ask.";
   }
 
-  function currentRun() {
-    if ($("review-workspace").hidden) return null;
-    return ["report", "comments"].includes(shownSurface) ? viewedRun() : tabStates.get(activeTab)?.job.run;
+  async function preview() {
+    const index = ++version;
+    $("ask-send").disabled = true;
+    try {
+      const data = await api("ask-context", launchPage);
+      if (index === version) display(data);
+    } catch (err) {
+      if (index !== version) return;
+      error.textContent = err.message;
+      if (launchPage.folder && err.message.includes("checkout is no longer available")) {
+        delete launchPage.folder;
+        await preview();
+      }
+    }
   }
 
-  function reset(context = {}) {
-    if (pending) return;
-    history = [];
-    scope = "";
-    log.replaceChildren();
-    question.value = error.textContent = "";
-    openedRun = currentRun();
-    const run = context.run || openedRun || latestRuns[0]?.id;
-    runs = run ? [run] : [];
-    const kind = context.pr ? "pr" : launch.elements.kind.value;
-    pr.value = context.pr || (kind === "pr" ? launch.elements.target.value.trim() : "");
-    light = Boolean(context.pr) || !run || Boolean(!context.run && !openedRun &&
-      !$("review-workspace").hidden && (pr.value || ["local", "staged"].includes(kind)));
-    mode.value = ["local", "staged"].includes(kind) ? kind : "pr";
-    refresh();
-    if (!tool.value) error.textContent = "No installed AI tools found. Check magoo tools and restart the workspace.";
-  }
-
-  function open(context = {}) {
+  async function open(context = {}) {
     if (!config) return;
-    const specific = context.run || context.pr;
-    if (specific && !pending && (scope || question.value) &&
-        !confirm("Start a new chat for this selection? This clears the current chat and draft.")) return;
-    if (!panel.open) panel.show();
+    if (launching) { if (!panel.open) panel.show(); return; }
     if (!initialized) {
-      tool.replaceChildren(...config.tools.map(t => new Option(t.name, t.id)));
+      const tools = config.tools.filter(t => ["claude", "codex"].includes(t.id));
+      tool.replaceChildren(...tools.map(t => new Option(t.name, t.id)));
       models();
       initialized = true;
-      reset(context);
-    } else if (!pending && (specific || (!scope && !question.value && currentRun() &&
-        currentRun() !== openedRun))) reset(context);
-    else refresh();
-    if (!pending) question.focus();
-  }
-
-  function message(who, text, css = "", id = "") {
-    const by = part("strong", "", who);
-    if (id) by.prepend(toolIcon(id));
-    const item = part("article", css, by, text);
-    log.append(item);
-    item.scrollIntoView({block: css === "ask-user" ? "nearest" : "start"});
-    return item;
+    }
+    const scope = JSON.stringify({...current(context), omit: []});
+    if (running) {
+      launchPage = current(context);
+    } else if (draftPage !== scope) {
+      if (draftPage) drafts.set(draftPage, {page: launchPage, text: question.value});
+      const draft = drafts.get(scope);
+      drafts.delete(scope);
+      removed = new Set(draft?.page.omit);
+      launchPage = draft?.page || current(context);
+      question.value = draft?.text || "";
+      draftPage = scope;
+    }
+    error.textContent = "";
+    if (!panel.open) panel.show();
+    await preview();
+    if (running) {
+      if (context.run || context.pr) {
+        lastPage = JSON.stringify(current());
+        await updatePage(launchPage);
+      } else {
+        lastPage = "";
+        await refresh();
+      }
+      terminal.focus();
+    } else question.focus();
   }
 
   async function send(event) {
     event.preventDefault();
-    if (pending || $("ask-send").disabled) return;
+    if (running || launching || $("ask-send").disabled) return;
+    launching = true;
+    const startingPage = JSON.stringify(current());
+    question.readOnly = true;
+    $("ask-send").disabled = true;
     error.textContent = "";
-    if (light && mode.value === "pr" && !pr.value.trim()) {
-      error.textContent = "Enter a PR number or URL.";
-      pr.focus();
-      return;
-    }
-    const text = question.value.trim() || (light && !scope ? "Review this diff and prioritize the findings." : "");
-    if (!text) { question.focus(); return; }
-    const turn = {
-      tool: tool.value, model: model.value, effort: effort.value,
-      mode: light ? mode.value : "runs", runs: light ? [] : runs,
-      target: light && mode.value === "pr" ? pr.value.trim() : "",
-      github: !$("ask-github-option").hidden && $("ask-github").checked,
-      question: text, history, scope,
-    };
-    pending = crypto.randomUUID();
-    const item = message("You", text, "ask-user");
-    question.value = "";
-    $("ask-progress").textContent = light && !scope ? "Reviewing the diff…" : "Reading the evidence…";
-    controls();
     try {
-      const reply = await api("ask", {request_id: pending, turn});
-      scope = reply.scope;
-      history = [...history, {question: text, answer: reply.answer}].slice(-6);
-      $("ask-context").textContent = (light ? "Skill review · " : "") + reply.label;
-      controls();
-      const body = part("div", "ask-reply");
-      // Only the server's sanitized review Markdown renderer supplies HTML.
-      body.innerHTML = reply.html;
-      for (const source of reply.sources) body.append(part("p", "ask-source", "GitHub · " + source));
-      message((toolById(turn.tool)?.name || turn.tool) + " · " + reply.model, body, "", turn.tool);
+      await updates.catch(() => {});
+      const data = await api("ask", {page: {...launchPage, folder: folder.value}, tool: tool.value,
+        model: model.value.trim(), effort: effort.value, question: question.value.trim()});
+      display(data);
+      if (!running) throw new Error("The tool exited. Check the installation or start magoo ask in a terminal.");
+      question.value = "";
+      lastPage = startingPage;
+      await refresh();
+      terminal.focus();
     } catch (err) {
-      item.remove();
-      question.value = text;
       error.textContent = err.message;
+      $("ask-send").disabled = false;
+      if (err.message.includes("checkout is no longer available")) await preview();
     } finally {
-      pending = "";
-      $("ask-progress").textContent = "";
-      controls();
-      if (panel.open) question.focus();
+      launching = false;
+      question.readOnly = false;
     }
   }
 
+  async function checkExit() {
+    if (!running) { exitTimer = null; return; }
+    try {
+      const data = await api("ask-status", {});
+      if (!running) { exitTimer = null; return; }
+      if (!data.running) {
+        exitTimer = null;
+        running = false;
+        draftPage = "";
+        if (panel.open) await open();
+        return;
+      }
+    } catch (err) { error.textContent = err.message; }
+    exitTimer = running ? setTimeout(checkExit, 1800) : null;
+  }
+
+  function updatePage(page) {
+    updates = updates.catch(() => {}).then(() => api("ask-page", page));
+    return updates;
+  }
+
+  async function refresh() {
+    if (!running) return;
+    const page = current(), key = JSON.stringify(page);
+    if (key === lastPage) return;
+    lastPage = key;
+    try {
+      const data = await updatePage(page);
+      if (lastPage === key && running) display(data);
+    } catch (err) {
+      if (lastPage === key) lastPage = "";
+      error.textContent = err.message;
+    }
+  }
+
+  $("report-host").addEventListener("click", event => {
+    const finding = event.composedPath().find(el => el.classList?.contains("finding"));
+    if (finding) selected = {run: viewedRun(), id: finding.id.replace(/^finding-/, "")};
+  });
+  document.addEventListener("click", event => {
+    if (!panel.contains(event.target)) queueMicrotask(refresh);
+  });
+  folder.onchange = () => { launchPage.folder = folder.value; preview(); };
+  select.onchange = () => { if (select.value) launchPage.runs.push(select.value); preview(); };
+  command($("ask-stop"), async () => {
+    running = false;
+    await updates.catch(() => {});
+    await api("ask-stop", {});
+    draftPage = "";
+    await open();
+  });
+  tool.onchange = models;
+  model.oninput = efforts;
+  $("ask-form").onsubmit = send;
   if (!navigator.platform.includes("Mac")) $("ask-open").querySelector("kbd").textContent = "Ctrl K";
   $("ask-open").onclick = () => open();
   $("ask-close").onclick = () => panel.close();
-  $("ask-new").onclick = () => { reset(); question.focus(); };
-  $("ask-discuss").onclick = () => { light = false; refresh(); };
-  $("ask-light").onclick = () => { light = true; refresh(); };
-  select.onchange = () => { if (select.value) runs.push(Number(select.value)); refresh(); };
-  tool.onchange = models;
-  model.onchange = efforts;
-  mode.onchange = refresh;
-  $("ask-github").onchange = refresh;
-  $("ask-form").onsubmit = send;
-  $("ask-stop").onclick = async () => {
-    const id = pending;
-    try {
-      await api("ask-stop", {request_id: id});
-      if (pending === id) $("ask-progress").textContent = "Stopping…";
-    } catch (err) { if (pending === id) error.textContent = err.message; }
-  };
   question.onkeydown = event => {
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
       event.preventDefault();
@@ -287,12 +308,6 @@ window.askMagoo = (() => {
       if (panel.open) panel.close();
       else open();
     }
-  });
-  window.addEventListener("pagehide", () => {
-    if (pending) fetch("/api/ask-stop", {
-      method: "POST", keepalive: true, headers: {"Content-Type": "application/json", "X-Magoo-Token": token},
-      body: JSON.stringify({request_id: pending}),
-    }).catch(() => {});
   });
   return {open, refresh};
 })();

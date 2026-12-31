@@ -29,6 +29,7 @@ from magoo.recipes.loader import resolve_run_config
 from magoo.targets import branch as branch_target
 from magoo.targets import local as local_target
 from magoo.targets import pr as pr_target
+from magoo.targets.base import TrustedSource
 
 
 def fake_preflight(request: api.AskRequest, **_kwargs: object) -> PreflightReport:
@@ -187,17 +188,14 @@ def test_plan_keeps_cursor_and_grok_seats_on_distinct_routes(
     ("tool", "hook_file"),
     [(AIToolID.CURSOR, ".cursor/hooks.json"), (AIToolID.GROK, ".grok/hooks/project.json")],
 )
-def test_review_requires_hook_block_for_projects_with_hooks(
+def test_project_hooks_use_owned_launch_folders(
     tool: AIToolID, hook_file: str, tmp_path: Path
 ) -> None:
     hooks = tmp_path / hook_file
     hooks.parent.mkdir(parents=True)
-    assert (
-        plan_mod.review_restrictions(tool, baseline=False, project=tmp_path) == plan_mod.READ_ONLY
-    )
+    assert plan_mod._project_baseline(tool, tmp_path, False)
     hooks.write_text('{"hooks":{"preToolUse":[{"command":"true"}]}}', encoding="utf-8")
-    required = plan_mod.review_restrictions(tool, baseline=False, project=tmp_path)
-    assert required == plan_mod.READ_ONLY | {RestrictionChannel.HOOKS}
+    assert not plan_mod._project_baseline(tool, tmp_path, False)
 
 
 @pytest.mark.parametrize("model", ["composer-2.5", "composer-2.5-fast"])
@@ -242,12 +240,14 @@ def test_cursor_composer_plan_uses_cursor_and_model_default_effort(
         env={},
         home=tmp_path,
     )
-    assert any("would send code to Cursor" in reason for reason in refused.refusals)
+    assert not refused.refusals
+    assert refused.companies == ["cursor"]
 
 
 @pytest.mark.parametrize(
     ("tool", "model", "expected_effort"),
     [
+        ("cursor", "private/unknown", None),
         ("cursor", "auto", None),
         ("cursor", "gemini-3.1-pro", None),
         ("cursor", "gpt-5.3-codex", "medium"),
@@ -280,11 +280,10 @@ def test_quick_plan_resolves_inherited_effort(
         home=tmp_path,
     )
     assert all(seat.effort == expected_effort for seat in plan.seats)
+    assert not plan.refusals
     if model == "auto":
-        assert len(plan.refusals) == len(plan.seats)
-        assert all("route cannot be determined" in reason for reason in plan.refusals)
-    else:
-        assert not plan.refusals
+        assert all(seat.family is None and not seat.companies for seat in plan.seats)
+        assert "Companies on route: unknown" in plan_mod.render_plan(plan)
 
 
 @pytest.mark.parametrize(
@@ -319,6 +318,60 @@ def test_plan_explains_unsupported_explicit_effort(
     assert all(model in reason and "Omit the effort override" in reason for reason in plan.refusals)
     if available_levels:
         assert all(available_levels in reason for reason in plan.refusals)
+
+
+@pytest.mark.parametrize(("tool", "model"), [("claude", "opus"), ("opencode", "company/alias")])
+def test_unlisted_alias_reaches_preflight_and_launch(
+    repo_with_branch: Path, tmp_path: Path, tool: str, model: str
+) -> None:
+    from threading import Event
+
+    from tests.test_pipeline_and_receipts import _ok_result, _reviewer_payload
+
+    from magoo.engine.runner import TurnRunner
+    from magoo.method.lenses import LENSES
+    from magoo.method.schemas import ReviewerOutput
+
+    target = branch_target.resolve(repo_with_branch, "feature")
+    config = resolve_run_config(
+        repo_root=repo_with_branch,
+        trusted_source=target.trusted_source,
+        recipe_ref="quick",
+        overrides={"tool": tool, "model": model, "effort": "high"},
+    )
+
+    def check(request: api.AskRequest) -> PreflightReport:
+        assert request.backend.model == model
+        assert request.backend.effort == api.EffortLevel.HIGH
+        return fake_preflight(request)
+
+    plan, _ = plan_mod.build_plan(
+        repo_root=repo_with_branch,
+        target=target,
+        config=config,
+        preflight=check,
+        env={},
+        home=tmp_path,
+    )
+    assert not plan.refusals
+    if tool == "opencode":
+        assert not plan.companies and all(s.family is None for s in plan.seats)
+
+    def ask(request: api.AskRequest, **_kwargs: object) -> api.AskResult:
+        check(request)
+        return _ok_result(request, _reviewer_payload(list(LENSES)))
+
+    runner = TurnRunner(
+        log=store.EventLog(tmp_path / "events", "1"), ask_fn=ask, cancel=Event(), turn_timeout=30
+    )
+    result = runner.run_turn(
+        seat=plan.seat("reviewer"),
+        phase="reviewer",
+        prompt="Review",
+        workspace=api.ProjectWorkspace(path=tmp_path),
+        model_cls=ReviewerOutput,
+    )
+    assert result.parsed is not None
 
 
 def test_cursor_catalog_lists_only_exact_model_efforts() -> None:
@@ -365,18 +418,17 @@ def test_quick_plan_and_explain_show_pinned_models(
     incompatible = runner.invoke(
         app, ["check", "branch", "feature", *root, "--model", "claude-sonnet-5.6", "--json"]
     )
-    assert incompatible.exit_code == 2, incompatible.output
-    assert any(
-        "Codex serves OpenAI models" in refusal
-        for refusal in json.loads(incompatible.stdout)["refusals"]
-    )
+    assert incompatible.exit_code == 0, incompatible.output
+    for seat in json.loads(incompatible.stdout)["seats"]:
+        assert seat["model"] == "claude-sonnet-5.6"
+        assert not seat["companies"] and "unknown" in seat["route_notice"]
 
     missing = runner.invoke(app, ["explain", *root[:-1], "opencode"])
     assert missing.exit_code != 0
     assert "Choose an explicit model for this seat or another tool" in missing.output
 
 
-def test_build_plan_computes_deterministic_id_and_enforces_providers(
+def test_build_plan_computes_deterministic_id_and_ignores_legacy_providers(
     repo_with_branch: Path, tmp_path: Path
 ) -> None:
     target = branch_target.resolve(repo_with_branch, "feature")
@@ -411,7 +463,7 @@ def test_build_plan_computes_deterministic_id_and_enforces_providers(
     assert final_seat.model == p1.seat("challenger").model
     assert set(p1.companies) == {"anthropic", "google", "openai"}
 
-    # Restrict providers to anthropic only → codex and antigravity seats refused.
+    # Old company lists do not change the selected seats.
     restricted_cfg = cfg.model_copy(
         update={"recipe": cfg.recipe.model_copy(update={"providers": ("anthropic",)})}
     )
@@ -423,7 +475,14 @@ def test_build_plan_computes_deterministic_id_and_enforces_providers(
         env={},
         home=tmp_path,
     )
-    assert any("does not allow" in r for r in p3.refusals)
+    assert not p3.refusals
+    assert p3.provider_overrides == {}
+    assert p3.companies == p1.companies
+
+    legacy = {**p1.dump(), "providers": ["google"], "provider_overrides": {"baseline": []}}
+    restored = plan_mod.Plan.model_validate(legacy)
+    assert restored.dump() == legacy
+    assert plan_mod._hash_plan(restored) != p1.plan_id
 
 
 def test_plan_binds_prompt_inputs_and_mcp_without_persisting_credentials(
@@ -542,9 +601,9 @@ def test_plan_approval_includes_untracked_binary_contents_and_mode(
         plan_mod.verify_target_material(original, changed_material, changed_diff)
 
 
-@pytest.mark.parametrize("trusted", [False, True])
+@pytest.mark.parametrize("source", ["file", "local", "pinned"])
 def test_skill_resources_preserve_bytes_and_execute_bits_in_the_provisioned_workspace(
-    repo: Path, tmp_path: Path, trusted: bool
+    repo: Path, tmp_path: Path, source: str
 ) -> None:
     folder = repo / "focus"
     (folder / "assets").mkdir(parents=True)
@@ -560,7 +619,7 @@ def test_skill_resources_preserve_bytes_and_execute_bits_in_the_provisioned_work
     recipe.write_text(
         "baseline: null\nchallenger: {tool: claude, skills: [focus]}\n", encoding="utf-8"
     )
-    if trusted:
+    if source != "file":
         git("add", "--", ".magoo", "focus", cwd=repo)
         git("update-index", "--chmod=+x", "focus/check.sh", cwd=repo)
         git("commit", "-qm", "Pin review skill", cwd=repo)
@@ -568,10 +627,12 @@ def test_skill_resources_preserve_bytes_and_execute_bits_in_the_provisioned_work
         script.chmod(0o644)
 
     target = local_target.resolve(repo)
+    if source == "pinned":
+        target.trusted_source = TrustedSource(target.trusted_source.revision, "PR base")
     config = resolve_run_config(
         repo_root=repo,
         trusted_source=target.trusted_source,
-        recipe_ref="team" if trusted else str(recipe),
+        recipe_ref=str(recipe) if source == "file" else "team",
         default_tool_fn=lambda: "claude",
     )
     plan, inputs = plan_mod.build_plan(
@@ -588,8 +649,11 @@ def test_skill_resources_preserve_bytes_and_execute_bits_in_the_provisioned_work
         seat_id="challenger", checkout=repo, tool=AIToolID.CLAUDE, inputs=saved
     ) as workspace:
         installed = workspace.path / workspace.layout.skills / "focus"
-        assert (installed / "assets/diagram.png").read_bytes() == original
-        assert (installed / "check.sh").stat().st_mode & 0o111 == 0o111
+        expected = b"different working copy" if source == "local" else original
+        assert (installed / "assets/diagram.png").read_bytes() == expected
+        assert (installed / "check.sh").stat().st_mode & 0o111 == (
+            0 if source == "local" else 0o111
+        )
         assert (installed / "assets/diagram.png").stat().st_mode & 0o111 == 0
     assert not workspace.path.exists()
 
@@ -618,8 +682,9 @@ def test_owned_workspace_plan_reports_project_route_change(
     )
     assert not plan.refusals
     assert plan.companies == ["anthropic"]
-    assert "Local project settings would route through Amazon, Anthropic" in plan_mod.render_plan(
-        plan
+    assert (
+        "Local project settings would route through Amazon, Anthropic"
+        not in plan_mod.render_plan(plan)
     )
 
 
@@ -646,7 +711,7 @@ def test_cli_check_records_shown_plan_and_outputs_json(
     assert res.exit_code == 0, res.output
     data = json.loads(res.stdout)
     assert data["recipe"] == "standard"
-    assert store.was_shown(repo_with_branch, data["plan_id"])
+    assert store.previous_preview(repo_with_branch, data["plan_id"])["target"] == data["target"]
     assert "--plan" in data["run_command"]
     assert "--tool claude" in data["run_command"]
 
@@ -713,6 +778,9 @@ def test_cli_check_run_command_preserves_all_flags_and_matches_plan_id(
     final = next(seat for seat in data["seats"] if seat["id"] == "final-challenge")
     assert (final["tool"], final["model"], final["effort"]) == ("codex", "gpt-6.2-sol", "high")
     assert final["companies"] == ["openai"]
+    assert data["provider_overrides"] == {}
+    assert res.stderr.count("Legacy providers setting ignored") == 1
+    assert "--providers" not in data["run_command"]
     run_cmd = data["run_command"]
     tokens = shlex.split(run_cmd)
     assert tokens[0] == "magoo"
@@ -787,7 +855,7 @@ def test_check_and_review_share_the_canonical_pr_link(
     assert seen == [canonical_url, canonical_url]
 
 
-def test_check_pr_and_pr_plan_ignore_ci_fetched_at_but_reject_ci_changes(
+def test_check_pr_ignores_ci_fetched_at_and_refreshes_changed_ci(
     repo_with_branch: Path, magoo_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from magoo.targets.ci import CICheckRecord, CISnapshot
@@ -871,6 +939,9 @@ def test_check_pr_and_pr_plan_ignore_ci_fetched_at_but_reject_ci_changes(
     command = shlex.split(planned["run_command"])[1:]
 
     def stop_before_model(*, plan: plan_mod.Plan, target: object, **_kwargs: object) -> None:
+        if plan.target.ci_status == "failing":
+            assert plan.plan_id != planned["plan_id"]
+            raise plan_mod.PlanError("refreshed CI reached execution")
         assert plan.plan_id == planned["plan_id"]
         material = plan_mod.capture_target_material(target)  # type: ignore[arg-type]
         assert material["ci_snapshot"]["fetched_at"] == "2026-12-02T10:05:30Z"
@@ -881,9 +952,13 @@ def test_check_pr_and_pr_plan_ignore_ci_fetched_at_but_reject_ci_changes(
     assert run_same_ci.exit_code == 3, run_same_ci.output
     assert "Approved PR reached execution despite newer fetched_at." in run_same_ci.output
 
-    run_changed_ci = runner.invoke(app, command)
-    assert run_changed_ci.exit_code == 2, run_changed_ci.output
-    assert "Plan changed since `magoo check`" in run_changed_ci.output
+    run_changed_ci = runner.invoke(app, [*command, "--json"])
+    assert run_changed_ci.exit_code == 3, run_changed_ci.output
+    assert "Refreshed plan" in run_changed_ci.output and "target" in run_changed_ci.output
+    error = json.loads(run_changed_ci.stdout)
+    assert "refreshed CI reached execution" in error["error"]
+    assert error["previous_plan_id"] == planned["plan_id"]
+    assert error["effective_preview"]["plan_id"] == error["plan_id"]
 
 
 @pytest.mark.parametrize("target", ["branch", "local", "pr", "stash"])
@@ -897,7 +972,7 @@ def test_check_and_review_accept_the_same_options(target: str) -> None:
     assert review_options - {"--plan"} == check_options
 
 
-def test_approved_plan_allows_json_and_rejects_delivery_or_retention_changes(
+def test_launch_uses_current_delivery_and_retention_choices(
     repo_with_branch: Path, magoo_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(api, "preflight", fake_preflight)
@@ -916,9 +991,13 @@ def test_approved_plan_allows_json_and_rejects_delivery_or_retention_changes(
     monkeypatch.setattr(pipeline, "prepare_run", stop_before_model)
     for extra in (["--post", "auto"], ["--keep-worktree"], ["--max-comments", "2"]):
         altered = runner.invoke(app, [*command, *extra, "--json"])
-        assert altered.exit_code == 2, altered.output
-        assert "Plan changed since" in altered.output
-    assert not calls
+        assert altered.exit_code == 3, altered.output
+        assert "Refreshed plan" in altered.output
+    assert len(calls) == 3
+    assert calls[0].post == "auto"
+    assert calls[1].keep_worktree
+    assert calls[2].reporting["max_comments"] == 2
+    calls.clear()
 
     approved = runner.invoke(app, [*command, "--json"])
     assert approved.exit_code == 3
@@ -927,102 +1006,35 @@ def test_approved_plan_allows_json_and_rejects_delivery_or_retention_changes(
     assert calls[0].plan_id == plan["plan_id"]
 
 
-def test_require_baseline_isolation_preflight_allows_enforced_and_refuses_unverified(
-    repo_with_branch: Path, magoo_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_project_review_preflight_ignores_legacy_isolation(
+    repo_with_branch: Path, magoo_home: Path, tmp_path: Path
 ) -> None:
     target = branch_target.resolve(repo_with_branch, "feature")
-
-    def preflight_with_capability(
-        request: api.AskRequest, *, enforces_outside_reads: bool
-    ) -> api.PreflightReport:
-        restrictions = [
-            Restriction(channel=RestrictionChannel.FILE_EDITS, state=RestrictionState.ENFORCED),
-            Restriction(channel=RestrictionChannel.SHELL_WRITES, state=RestrictionState.ENFORCED),
-        ]
-        unmet: list[Restriction] = []
-        if RestrictionChannel.READS_OUTSIDE_WORKSPACE in request.require_blocked:
-            if enforces_outside_reads:
-                restrictions.append(
-                    Restriction(
-                        channel=RestrictionChannel.READS_OUTSIDE_WORKSPACE,
-                        state=RestrictionState.ENFORCED,
-                    )
-                )
-            else:
-                unmet.append(
-                    Restriction(
-                        channel=RestrictionChannel.READS_OUTSIDE_WORKSPACE,
-                        state=RestrictionState.NOT_ENFORCED,
-                        mechanism="sandbox does not restrict reads",
-                    )
-                )
-        return api.PreflightReport(
-            provenance=CliProvenance(tool=request.backend.tool, installed_version="1.0.0"),
-            restrictions=tuple(restrictions),
-            unmet=tuple(unmet),
-        )
-
-    # Default policy allows unverified Codex baseline and renders its effective restriction.
-    default_cfg = resolve_run_config(
-        repo_root=repo_with_branch,
-        trusted_source=target.trusted_source,
-        recipe_ref="standard",
-        overrides={"tool": "codex"},
-    )
-    default_plan, _ = plan_mod.build_plan(
-        repo_root=repo_with_branch,
-        target=target,
-        config=default_cfg,
-        preflight=lambda req: preflight_with_capability(req, enforces_outside_reads=False),
-        env={},
-        home=tmp_path,
-    )
-    assert default_plan.refusals == []
-    assert default_plan.require_baseline_isolation is False
-    rendered_default = plan_mod.render_plan(default_plan)
-    assert "reads_outside_workspace: unverified" in rendered_default
-
-    # Strict baseline isolation policy refuses an unverified backend at preflight.
-    strict_cfg = resolve_run_config(
+    config = resolve_run_config(
         repo_root=repo_with_branch,
         trusted_source=target.trusted_source,
         recipe_ref="standard",
         overrides={"tool": "codex", "require_baseline_isolation": True},
     )
-    refused_plan, _ = plan_mod.build_plan(
+    baseline = []
+
+    def preflight(request: api.AskRequest) -> PreflightReport:
+        if not request.allow_skills:
+            baseline.append(request)
+            assert request.inspection_root == request.workspace.path
+            assert request.inspection_root != repo_with_branch
+            assert (request.workspace.path / "app.py").is_file()
+            assert request.require_blocked == plan_mod.READ_ONLY
+        return fake_preflight(request)
+
+    plan, _ = plan_mod.build_plan(
         repo_root=repo_with_branch,
         target=target,
-        config=strict_cfg,
-        preflight=lambda req: preflight_with_capability(req, enforces_outside_reads=False),
+        config=config,
+        preflight=preflight,
         env={},
         home=tmp_path,
     )
-    assert refused_plan.require_baseline_isolation is True
-    assert any("cannot verify outside-workspace read isolation" in r for r in refused_plan.refusals)
-
-    # Enforced backend passes preflight and `magoo check` reproduces `--require-baseline-isolation`.
-    monkeypatch.setattr(
-        api,
-        "preflight",
-        lambda req: preflight_with_capability(req, enforces_outside_reads=True),
-    )
-    cli = CliRunner().invoke(
-        app,
-        [
-            "check",
-            "branch",
-            "feature",
-            "-C",
-            str(repo_with_branch),
-            "--tool",
-            "codex",
-            "--require-baseline-isolation",
-            "--json",
-        ],
-    )
-    assert cli.exit_code == 0, cli.output
-    planned = json.loads(cli.stdout)
-    assert planned["require_baseline_isolation"] is True
-    assert "--require-baseline-isolation" in planned["run_command"]
-    baseline_seat = next(s for s in planned["seats"] if s["stage"] == "baseline")
-    assert baseline_seat["restrictions"]["reads_outside_workspace"] == "enforced"
+    assert not plan.require_baseline_isolation and len(baseline) == 1
+    assert not plan.refusals
+    assert not baseline[0].workspace.path.exists()

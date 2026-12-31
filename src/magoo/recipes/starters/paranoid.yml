@@ -2,7 +2,6 @@
 # Multi-tool specialist lenses at high/xhigh/max effort, strict refutation, P3s included.
 name: paranoid
 description: Maximum-depth multi-tool review with strict refutation and P3s included
-providers: [openai, anthropic, google]
 baseline:
   tool: codex
   model: gpt-6.3-astra

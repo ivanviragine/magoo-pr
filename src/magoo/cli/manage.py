@@ -37,7 +37,7 @@ _GLOBAL_SKILL_ROOTS: dict[str, Path] = {
 
 _BUNDLED_SKILLS: tuple[tuple[str, str], ...] = (
     ("magoo", "SKILL.md"),
-    ("magoo-light", "magoo-light/SKILL.md"),
+    ("magoo-ask", "magoo-ask/SKILL.md"),
     ("magoo-recipe", "magoo-recipe/SKILL.md"),
 )
 
@@ -209,25 +209,47 @@ def cmd_report(
         if open_browser and not as_json and folder.read_state().get("status") != "done":
             raise FindingError(f"Run {folder.id} did not complete.")
     except (store.StoreError, FindingError, ValueError) as exc:
-        if open_browser and not as_json and plan is not None:
-            state: dict[str, object] = {}
-            with contextlib.suppress(store.StoreError):
-                state = store.listed_run_state(folder)
+        state: dict[str, object] = {}
+        with contextlib.suppress(store.StoreError):
+            state = store.listed_run_state(folder)
+        if (open_browser or as_json) and plan is not None:
             # Keep diagnostics separate from the artifacts written by a running review.
             diagnostic = folder.path / "report-incomplete.html"
-            diagnostic.write_text(
-                render_html(
-                    folder,
-                    plan,
-                    receipts,
-                    None,
-                    run_state=state,
-                    incomplete_reason=str(exc),
-                ),
-                encoding="utf-8",
+            with contextlib.suppress(OSError):
+                diagnostic.write_text(
+                    render_html(
+                        folder,
+                        plan,
+                        receipts,
+                        None,
+                        run_state=state,
+                        incomplete_reason=str(exc),
+                    ),
+                    encoding="utf-8",
+                )
+                if open_browser and not as_json:
+                    webbrowser.open(diagnostic.as_uri())
+                    console.info(f"Opened {diagnostic}")
+        if plan and receipts and state.get("status") in {"failed", "partial", "stopped"}:
+            from magoo.cli.review import _as_json
+            from magoo.engine.pipeline import SessionResult
+            from magoo.findings.policy import EXIT_GATE_FAILED, EXIT_HARNESS_ERROR
+            from magoo.report.render import render_result
+
+            receipts.overall_passed = False
+            if not receipts.reasons:
+                receipts.reasons = [str(state.get("reason") or exc)]
+            code = (
+                EXIT_HARNESS_ERROR
+                if state.get("exit_code") == EXIT_HARNESS_ERROR
+                else EXIT_GATE_FAILED
             )
-            webbrowser.open(diagnostic.as_uri())
-            console.info(f"Opened {diagnostic}")
+            result = SessionResult(folder.id, code, folder.path, plan, receipts)
+            if as_json:
+                console.raw(_as_json(result))
+            elif not open_browser:
+                render_result(result)
+            raise typer.Exit(code) from exc
         console.error(str(exc))
         raise typer.Exit(1) from exc
 
@@ -326,28 +348,34 @@ def cmd_note(
     console.success(f"Recorded note on {updated.id} (run #{folder.id}).")
 
 
-def cmd_dismiss(
+def cmd_close(
+    ctx: typer.Context,
     finding_id: Annotated[str, typer.Argument(help="Finding ID, e.g. F3.")],
-    note: Annotated[str, typer.Option("--note", "-n", help="Reason for dismissing the finding.")],
+    note: Annotated[str, typer.Option("--note", "-n", help="Optional reason.")] = "",
     run_ref: Annotated[str, typer.Option("--run", help="Run number or `last`.")] = "last",
     repo: opt.RepoOpt = Path("."),
     as_json: opt.Json = False,
 ) -> None:
-    """Dismiss an open finding with an explicit author reason."""
+    """Record an author decision on an open finding."""
     from magoo import store
-    from magoo.findings.evidence import FindingError, dismiss_finding
+    from magoo.findings.evidence import FindingError, close_finding
 
     root = _repo_root(repo)
     try:
         folder = store.find_run(root, run_ref)
-        updated = dismiss_finding(folder, finding_id, note)
+        updated = close_finding(
+            folder, finding_id, "resolve" if ctx.info_name == "resolve" else "dismiss", note
+        )
     except (store.StoreError, FindingError) as exc:
         console.error(str(exc))
         raise typer.Exit(1) from exc
     if as_json:
         console.raw(json.dumps(updated.model_dump(mode="json"), indent=2))
         return
-    console.success(f"Dismissed {updated.id} (run #{folder.id}): {note}")
+    console.success(
+        f"{updated.status.capitalize()} {updated.id} (run #{folder.id})"
+        + (f": {note}" if note else "")
+    )
 
 
 def cmd_discuss(
@@ -493,6 +521,13 @@ def cmd_post(
             "(default: on for approve, off otherwise).",
         ),
     ] = None,
+    summary_only: Annotated[
+        bool,
+        typer.Option(
+            "--summary-only",
+            help="Comment on the reviewed commit without inline findings or a verdict.",
+        ),
+    ] = False,
     reply: Annotated[
         list[str] | None,
         typer.Option(
@@ -539,6 +574,8 @@ def cmd_post(
                     raise post_mod.PostServiceError(
                         f"Invalid `--reply` value `{spec}`. Expected FINDING_ID=THREAD_ID."
                     )
+                if fid.strip() in reply_targets and reply_targets[fid.strip()] != tid.strip():
+                    raise post_mod.PostServiceError(f"Choose one thread for {fid.strip()}.")
                 reply_targets[fid.strip()] = tid.strip()
             folder = store.find_run(root, run_ref)
             res = post_mod.execute_post(
@@ -549,6 +586,7 @@ def cmd_post(
                 event=event,
                 review_body=body,
                 summary=summary,
+                summary_only=summary_only,
                 reply_targets=reply_targets or None,
                 semantic_overlap=semantic_overlap,
                 walk_interactive=walk,
@@ -608,11 +646,11 @@ def recipe_list(
         bool, typer.Option("--details", help="Show named recipe settings with --json.")
     ] = False,
 ) -> None:
-    """List committed project recipes, local drafts, personal recipes, and starters."""
-    from magoo.recipes.loader import list_recipes, named_recipe_catalog, trusted_tree_for_head
+    """List checkout recipes, local drafts, personal recipes, and starters."""
+    from magoo.recipes.loader import checkout_tree, list_recipes, named_recipe_catalog
 
     root = _repo_root(repo)
-    tree = trusted_tree_for_head(root)
+    tree = checkout_tree(root)
     grouped = list_recipes(root, trusted_tree=tree)
     if details:
         if not as_json:
@@ -625,7 +663,7 @@ def recipe_list(
     console.rule("Recipes")
     console.kv("starters", ", ".join(grouped["starters"]) or "(none)")
     console.kv("user (~/.magoo)", ", ".join(grouped["user"]) or "(none)")
-    console.kv("project recipes (committed)", ", ".join(grouped["project"]) or "(none)")
+    console.kv("project recipes (checkout)", ", ".join(grouped["project"]) or "(none)")
     if grouped["drafts"]:
         console.kv("project recipe drafts (use path with -r)", ", ".join(grouped["drafts"]))
 
@@ -636,11 +674,11 @@ def recipe_show(
     repo: opt.RepoOpt = Path("."),
 ) -> None:
     """Print the raw YAML for a recipe."""
-    from magoo.recipes.loader import RecipeError, load_recipe, trusted_tree_for_head
+    from magoo.recipes.loader import RecipeError, checkout_tree, load_recipe
 
     root = _repo_root(repo)
     try:
-        loaded = load_recipe(root, name, trusted_tree=trusted_tree_for_head(root))
+        loaded = load_recipe(root, name, trusted_tree=checkout_tree(root))
     except RecipeError as exc:
         console.error(str(exc))
         raise typer.Exit(1) from exc

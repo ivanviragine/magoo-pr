@@ -27,10 +27,8 @@ verified `defaults` object from that preview with
 Choices live in `~/.magoo/starter-defaults.json` or the directory set by
 `MAGOO_HOME`. The saved choices apply to bundled recipes and keep their lens
 assignments and reporting policies. Personal and project recipe files use
-their own settings. Saved setup records the providers approved for those
-assignments. An explicit per-run change to a seat's tool or model may change
-its route, subject to the configured personal and project provider limits.
-Unchanged seats still use the saved provider list. The CLI and browser plan
+their own settings. Replacing a tool or model can change where code goes.
+Legacy `providers` lists and `--providers` are ignored. The CLI and browser plan
 preview show which providers the run would use. Use `magoo check` to verify
 the routes and read-only requirements for a specific target.
 
@@ -39,7 +37,8 @@ takes precedence over a compatible saved or recipe model, then an applicable
 user model. A seat still missing a model uses Magoo's default for its tool and
 review profile. An older setup choice with an empty model uses that same
 default. OpenCode requires an explicit provider/model choice. Plan previews
-and `magoo explain` show each model's source.
+and `magoo explain` show each model's source. You can pass a native alias like
+`--tool claude --model opus --effort high` even when `magoo tools` does not list it.
 The event journal records the model the tool observed when available.
 Resume uses the model settings saved in the original plan.
 
@@ -60,7 +59,9 @@ Every new review plan runs Phases 0–9, including model turns with empty
 candidate lists. Phase 9 runs in a fresh session and inherits the draft
 challenger's configuration unless you customize it. Older recipe files with
 `baseline: null` inherit the challenger's tool, model, and effort for the
-diff-only baseline. Saved runs retain their original plan on resume.
+first review. It runs alongside the lens reviewers with read access to the
+pinned project and native instructions. Magoo ignores older baseline extras
+and `require_baseline_isolation`. Saved runs retain their original plans.
 
 If you copied an earlier `deep` or `paranoid` starter with `model: gpt-6.2`,
 update the baseline and correctness reviewer to `gpt-6.2-sol` or
@@ -84,8 +85,8 @@ Use `--tool grok --model grok-4.7` for Grok Build with a model available to
 your account. `magoo tools` shows the account's model list. A Grok Build seat
 with no configured model uses Grok 4.7 when available, then the first model
 in that list. With no account list, specify a model ID. An explicit effort
-applies to the resolved model. Include `xai` in a provider allowlist for
-Grok Build. If the unified CLI replaced legacy Cursor on your machine, update
+applies to the resolved model. If the unified CLI replaced legacy Cursor on
+your machine, update
 the affected choices with `magoo setup --review-defaults` or edit the recipe
 to use `tool: grok` and a Grok Build model.
 
@@ -93,6 +94,12 @@ When the backend cannot use an inherited effort from the recipe or user defaults
 Magoo uses model-default effort and shows it in the plan. For an unsupported
 effort set explicitly for a model, `magoo check` explains how to use native
 effort and lists the available levels the adapter can verify.
+
+When using `--capacity-candidate`, Magoo ranks candidates with known headroom
+first. If none qualify, an unmeasured candidate takes precedence over one
+with insufficient quota. Ties follow the configured order.
+Quota and route changes at launch appear in progress messages. The event
+journal records the current route for each attempt.
 
 ### Review timeouts
 
@@ -107,11 +114,35 @@ A personal, project, or explicitly selected recipe file uses its fixed
 `turn_timeout` (15 minutes if omitted). `--timeout SECONDS` sets a fixed
 budget for any recipe and accepts up to 21,600 seconds.
 
+## Inspection and reviewer tests
+
+Magoo requests read-only Git and search on the checkout used for preview
+and review. Crossby reports live access, a read-only helper, saved Git
+output or a file inventory according to backend support. Older recipes
+with `search_commands: true` use the same inspection tools.
+
+To run specific tests, add shell commands to a reviewer's recipe entry.
+
+```yaml
+reviewers:
+  - id: correctness
+    lenses: all
+    tests:
+      - python -m pytest tests/test_parser.py
+```
+
+Each requesting reviewer gets a separate disposable checkout with the
+reviewed changes. Commands run as your user with the selected timeout per
+command. Only that reviewer gets the results and log paths. Logs remain
+under `test-results/<reviewer>/` in the run directory. Other seats see the
+original tree. The first pass runs without recipe tests. For external PRs,
+project recipes come from the pinned base.
+
 ## Per-run CLI options
 
 The same review options work on `pr`, `branch`, `local`, and `stash` and on their
-`magoo check` subcommands. `magoo explain` resolves the configuration against
-`HEAD` and can show the prompt for a specific stage. Use `check` for target
+`magoo check` subcommands. `magoo explain` resolves the configuration in
+your checkout and can show the prompt for a specific stage. Use `check` for target
 material, provider preflight, and the reproducible review command.
 
 | Area | Options |
@@ -122,7 +153,7 @@ material, provider preflight, and the reproducible review command.
 | Reviewers and seat resources | `--seat` (alias `--reviewer`), `--seat-options` |
 | Scope and context | `--lens`, `-w` / `--weight`, `-i` / `--instruction`, `--context`, `--no-auto-context`, `--repo`, `--release-context` |
 | Reporting and PR delivery | `--min-priority`, `--confidence`, `--max-findings`, `--verbosity`, `--post`, `--max-comments`, `--json` |
-| Execution and follow-up | `--providers`, `--require-baseline-isolation`, `--timeout` (seconds, up to 21600), `--keep-worktree`, `--prior`, `--plan` (review only) |
+| Execution and follow-up | `--timeout` (seconds, up to 21600), `--keep-worktree`, `--prior`, `--plan` (review only) |
 
 - Repeat `--seat LENSES:TOOL[:MODEL[:EFFORT]]` to replace the recipe's reviewer
   seats. `--seat security:claude::high` uses the configured Claude model or the profile default with high
@@ -130,10 +161,8 @@ material, provider preflight, and the reproducible review command.
 - Repeat `--lens` to restrict coverage. Repeat `--weight` to emphasize lenses
   while keeping the configured coverage. The nine lenses are `correctness`,
   `error-handling`, `concurrency`, `security`, `data-contracts`, `interfaces`,
-  `performance`, `tests`, and `config-rollout`. A committed project lens (see
+  `performance`, `tests`, and `config-rollout`. A project lens (see
   [Project lenses](#project-lenses)) works with both options too.
-- `--providers openai,anthropic` or repeated `--providers` flags restrict the
-  provider companies. `--providers any` removes a recipe's restriction.
 - `--context` accepts literal text or a file path. `--no-auto-context` skips
   automatic discovery of `REVIEW.md`, `.review.md`, and `.magoo/REVIEW.md`.
   Explicit context and context listed in trusted project configuration still
@@ -166,11 +195,10 @@ A later `--seat-options` value replaces earlier values for the keys it names.
 Use `null` to clear instructions, `[]` to clear a skill or server list, and
 `false` to turn search commands off. `instructions` can also name a prompt file.
 Skill paths point to folders containing `SKILL.md`. `mcp` names servers in the
-invoking checkout's `.mcp.json`. For trusted repository recipes, relative
-instruction and skill files resolve from the pinned trusted tree. A trusted
-repository recipe cannot enable MCP on its own. Use an explicit seat option,
-personal recipe, or explicit YAML path to authorize servers. Preflight still
-requires the backend to enforce read-only turns with the requested resources.
+invoking checkout's `.mcp.json`. Local work and your own PRs use your
+checkout's settings, named recipes, instructions, skills, context and lenses.
+For another author's PR, project recipes use the pinned base and cannot enable
+MCP servers automatically. You can supply an explicit path or seat override.
 [Trust and isolation](trust-and-isolation.md)
 
 ## Save a custom recipe
@@ -206,8 +234,8 @@ and models resolved for the selected PR.
 
 If the draft changes on disk during editing, Magoo keeps your edits in
 the browser and refuses to overwrite the file. Copy your YAML before
-reopening the draft to reconcile the changes. Commit the recipe on the
-target's base branch to use it by name.
+reopening the draft to reconcile the changes. You can use it locally by name
+as soon as you save it.
 
 ### Preview estimates
 
@@ -227,28 +255,20 @@ or change review approval.
 ### In the terminal
 
 Clone a starter into `~/.magoo/recipes/` with
-`magoo recipe new my-team --from deep --user`, commit a recipe under
-`.magoo/recipes/` in your base branch, or pass a local YAML file via `-r`.
-`magoo recipe new my-team --interactive --user` opens a terminal recipe builder.
+`magoo recipe new my-team --from deep --user`, save a project recipe under
+`.magoo/recipes/`, or supply a YAML file with `-r`.
+`magoo recipe new my-team --interactive --user` opens the terminal recipe builder.
 
-Run `magoo recipe list` to see committed project recipes by name and new or
-edited working-tree recipes under **project recipe drafts**. Use an explicit
-path to try a draft immediately.
-
-For a recipe picker such as WADE's, `magoo recipe list --details --json`
-returns a versioned catalog of valid named recipes. Committed files at
-`HEAD` take precedence over personal recipes and bundled starters. The
-catalog includes seat settings, coverage and reporting thresholds. It omits
-working-tree drafts and reviewer instructions. Delivery still checks the
-selected recipe against the trusted base for the actual review.
+`magoo recipe list` shows named recipes and paths to local edits. Use
+`magoo recipe list --details --json` for a picker such as WADE's. It lists
+checkout recipes before personal recipes and bundled starters, with seat
+settings, coverage and reporting thresholds. Reviewer instructions stay private.
 
 ```bash
 magoo recipe new my-team --from standard
-magoo local -r .magoo/recipes/my-team.yml
+magoo local -r my-team
 ```
 
-`magoo start` also lets you choose draft recipes by path. Use a bare recipe
-name to load the version in the target's trusted Git revision.
 `magoo start` prompts for your tool, model, and effort after you select a recipe.
 Choose the recipe settings to keep its mix of tools and models. You can also
 seed those options with `magoo start --tool codex --model gpt-6.2-sol --effort high`
@@ -261,7 +281,6 @@ pull request links.
 ```yaml
 name: multi-model
 description: Blind Codex baseline with a separate final challenge
-providers: [openai, anthropic]
 baseline:
   tool: codex
   model: gpt-6.2-sol
@@ -303,10 +322,8 @@ reporting:
   inherit from the draft challenger. Without that block, Phase 9 inherits the
   resolved challenger before applying its own overrides.
 - **Reporting** uses explicit flags over project reporting settings over the
-  recipe. Raising the comment cap in trusted config requires explicit CLI
-  authority. **Providers** use the CLI allowlist, then the recipe, then trusted
-  project or user settings.
-- **Context** combines auto-discovered trusted files, trusted project context,
+  recipe. Use `--post auto` to send comments automatically.
+- **Context** combines conventional project files, project context,
   and explicit CLI context. Set `MAGOO_HOME` to use another user config,
   recipe, and run-storage directory.
 
@@ -349,19 +366,15 @@ Every assigned lens, including a project lens, needs its own note in the
 reviewer's output. The plan saves the checklists it used, so a run stays
 reproducible after a lens changes.
 
-Project lenses follow the same trust rule as named project recipes. `magoo`
-commands read lenses from the pinned trusted revision, the base branch for a pull
-request, so a branch under review cannot rewrite its own checklist. Commit a lens
-to the base branch to use it from the command line. `magoo ui` also reads lens
-files you saved in your checkout, marked **draft** on the Lenses page, so you can
-try a lens before you commit it. A built-in lens id such as `security` is not
-allowed as a filename.
+Use new and edited lenses immediately by name. The Lenses page marks local
+changes as **draft**. Built-in lens IDs such as `security` are reserved.
 
-## Trusted project configuration
+## Project configuration
 
-`.magoo.yml` or `.magoo.yaml` can set project focus, reporting defaults, and
-context. Repository configuration and named repository recipes are read from
-the pinned trusted Git revision.
+`.magoo.yml` or `.magoo.yaml` sets focus, reporting defaults and context.
+Local, branch and stash reviews use your checkout. For PRs, Magoo compares
+the authenticated GitHub account with the author. An unknown or different
+author uses the pinned base. Explicit YAML paths remain available.
 
 ```yaml
 recipe: standard
@@ -373,6 +386,14 @@ context:
   - file: docs/review-rules.md
 ```
 
-Use `{file: path}` to load a regular UTF-8 file from the same revision. Context
-strings are literal. Project config cannot authorize automatic posting, global
-tool or model overrides, MCP access, or additional repository snapshots.
+Use `{file: path}` to load a UTF-8 file from the same source. Strings are literal.
+
+## Optional previews
+
+Start a review directly, including when using `--capacity-candidate`.
+`magoo check` previews the target, reviewers and destinations without calling
+the models. Its `--plan` command compares those choices with current inputs
+and starts one review. If they change, the result includes `previous_plan_id`,
+`plan_id` and `effective_preview`, including on incomplete runs.
+`--post never` still means no posting. JSON delivery requires an explicit
+posting choice. Resuming an existing run still verifies its saved evidence.

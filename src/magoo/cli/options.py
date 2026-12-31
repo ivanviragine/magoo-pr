@@ -150,20 +150,7 @@ ReviewerSeatOpt = Annotated[
 ]
 ProvidersOpt = Annotated[
     list[str] | None,
-    typer.Option(
-        "--providers",
-        help=(
-            "Restrict allowed provider companies (comma-separated or repeatable), "
-            "e.g. openai,anthropic (or `any`)."
-        ),
-    ),
-]
-RequireBaselineIsolation = Annotated[
-    bool | None,
-    typer.Option(
-        "--require-baseline-isolation/--no-require-baseline-isolation",
-        help="Require the Phase 0 baseline backend to block reads outside its workspace.",
-    ),
+    typer.Option("--providers", hidden=True),
 ]
 Rigor = Annotated[
     str | None,
@@ -184,7 +171,7 @@ Lens = Annotated[
         "--lens",
         help=(
             "Scope review to specific lens(es). Repeatable. One of: "
-            f"{', '.join(LENSES)}, or a committed project lens."
+            f"{', '.join(LENSES)}, or a project lens."
         ),
     ),
 ]
@@ -195,7 +182,7 @@ Weight = Annotated[
         "-w",
         help=(
             "Weight lenses more heavily (additive). Repeatable. One of: "
-            f"{', '.join(LENSES)}, or a committed project lens."
+            f"{', '.join(LENSES)}, or a project lens."
         ),
     ),
 ]
@@ -271,7 +258,7 @@ Prior = Annotated[
 ]
 PlanId = Annotated[
     str | None,
-    typer.Option("--plan", help="Verify plan ID matches `magoo check` before running."),
+    typer.Option("--plan", help="Compare with a previous check and run the current plan."),
 ]
 Timeout = Annotated[
     int | None,
@@ -283,7 +270,9 @@ KeepWorktree = Annotated[
 ]
 Json = Annotated[
     bool,
-    typer.Option("--json", help="Emit one JSON document on stdout. Implies --post never."),
+    typer.Option(
+        "--json", help="Emit one JSON document. Only an explicit --post option enables delivery."
+    ),
 ]
 
 
@@ -326,7 +315,6 @@ def _review_overrides(
     ] = None,
     seat_options: SeatOptions = None,
     providers: ProvidersOpt = None,
-    require_baseline_isolation: RequireBaselineIsolation = None,
     rigor: Rigor = None,
     lens: Lens = None,
     weight: Weight = None,
@@ -392,13 +380,13 @@ def replay_review_options(overrides: dict[str, Any]) -> list[str]:
     switches: list[str] = []
     repeated: list[str] = []
     for name in _REVIEW_OPTIONS:
+        if name == "providers":
+            continue
         value = overrides.get(name)
         flag = "--repo" if name == "extra_repos" else f"--{name.replace('_', '-')}"
         if isinstance(value, bool):
             if value:
                 switches.append(flag)
-            elif name == "require_baseline_isolation":
-                switches.append(f"--no-{flag[2:]}")
         elif isinstance(value, list):
             for item in value:
                 repeated.extend((flag, str(item)))

@@ -125,7 +125,8 @@
                 </div>
               </details>
               <div class="actions panel-actions">
-                <button id="preview" class="primary">Preview plan</button>
+                <button id="preview">Preview plan</button>
+                <button id="start-direct" class="primary">Start review</button>
               </div>
             </form>
           </div>
@@ -161,6 +162,7 @@
           <p id="delivery-status" class="delivery-status" role="status" hidden></p>
           <div id="pr-moved" class="delivery-status moved-banner" data-state="warning" role="status" hidden>
             <p id="pr-moved-text"></p>
+            <button id="pr-moved-summary" type="button">Preview earlier commit summary</button>
             <button id="pr-moved-follow-up" class="primary" type="button">Follow-up review</button>
           </div>
           <p id="comment-error" class="inline-error" role="alert" hidden></p>
@@ -310,10 +312,9 @@
               <h2 id="inspector-heading"></h2>
             </div>
             <section data-editor="baseline">
-              <p class="hint">A diff-only pass stays sealed until reconciliation. Claude can run it alongside reviewers. Other tools finish it first.</p>
+              <p class="hint">A first pass reviews the checkout alongside the other reviewers. Its answer stays sealed until reconciliation.</p>
               <label class="check"><input id="baseline-same" type="checkbox"> Use the challenger's tool, model and effort</label>
               <div id="baseline-seat"></div>
-              <label class="check"><input id="baseline-isolation" type="checkbox"> Require baseline isolation</label>
             </section>
             <div id="reviewer-seats"></div>
             <section data-editor="challenger">
@@ -373,11 +374,6 @@
                   </select>
                 </label>
               </div>
-              <div class="recipe-choice">
-                <label class="check"><input id="provider-any" type="radio" name="provider-mode" value="any" checked> Any company</label>
-                <label class="check"><input id="provider-only" type="radio" name="provider-mode" value="only"> Only these companies</label>
-              </div>
-              <div id="provider-list" class="lens-grid" hidden></div>
               <label>Review comments to post, at most
                 <input id="recipe-comments" type="number" min="1" step="1" value="10">
               </label>
@@ -491,7 +487,7 @@
         <h2 id="ask-title">Ask Magoo</h2>
         <span id="ask-tool-icon" role="img" hidden></span>
       </div>
-      <button id="ask-new" type="button">New chat</button>
+      <button id="ask-stop" type="button" hidden>End session</button>
       <button id="ask-expand" type="button" aria-label="Expand chat" title="Expand chat">⤢</button>
       <button id="ask-close" type="button" aria-label="Close Ask Magoo">×</button>
     </header>
@@ -500,43 +496,30 @@
       <fieldset id="ask-settings">
         <div id="ask-options">
           <label>AI tool<select id="ask-tool"></select></label>
-          <label>Model<select id="ask-model"></select></label>
+          <label>Model
+            <input id="ask-model" list="ask-models" placeholder="Default">
+            <datalist id="ask-models"></datalist>
+          </label>
           <label>Effort<select id="ask-effort"></select></label>
         </div>
-        <div class="ask-modes">
-          <button id="ask-discuss" type="button" aria-pressed="true">Discuss runs</button>
-          <button id="ask-light" type="button" aria-pressed="false">Skill review</button>
-        </div>
-        <div id="ask-run-context">
-          <label for="ask-select">Attach up to three runs</label>
-          <select id="ask-select"></select>
+        <label>Checkout<select id="ask-folder"></select></label>
+        <label>Attach another run<select id="ask-select"></select></label>
+        <div>
+          <p class="hint">Starting context · remove any item</p>
           <div class="actions" id="ask-chips"></div>
         </div>
-        <div id="ask-diff-context" hidden>
-          <label>Review target
-            <select id="ask-mode">
-              <option value="pr">Pull request</option>
-              <option value="staged">Staged changes</option>
-              <option value="local">All local changes, including untracked files</option>
-            </select>
-          </label>
-          <input id="ask-pr" aria-label="PR number or URL" placeholder="PR number or URL" maxlength="512">
-        </div>
-        <label class="check" id="ask-github-option"><input id="ask-github" type="checkbox" checked> Include live GitHub discussion</label>
-        <p class="hint" id="ask-privacy"></p>
-        <div id="ask-suggestions"></div>
       </fieldset>
-      <p id="ask-context" class="hint" hidden></p>
-      <div id="ask-log" role="log" aria-label="Conversation"></div>
+      <p id="ask-cli" hidden>Start from this checkout in your terminal with <code>magoo ask</code>.</p>
     </div>
+    <iframe id="ask-terminal" title="Ask Magoo terminal" hidden></iframe>
     <form id="ask-form">
-      <p role="status" id="ask-progress"></p>
       <p role="alert" id="ask-error"></p>
-      <textarea id="ask-question" aria-label="Message Ask Magoo" rows="3" maxlength="4000"></textarea>
-      <div class="section-heading">
-        <span class="hint">Enter to send · Shift+Enter for a new line</span>
-        <button id="ask-stop" type="button" hidden>Stop</button>
-        <button id="ask-send" class="primary" type="submit">Send</button>
+      <div id="ask-start">
+        <textarea id="ask-question" aria-label="Message Ask Magoo" rows="3" placeholder="Optional first question"></textarea>
+        <div class="section-heading">
+          <span class="hint">Your tool opens with its usual settings in the selected checkout.</span>
+          <button id="ask-send" class="primary" type="submit">Open session</button>
+        </div>
       </div>
     </form>
   </dialog>

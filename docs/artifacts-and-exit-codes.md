@@ -23,6 +23,7 @@ start a new review instead.
 | `receipts.json` | Machine-verifiable stage receipts: context hash, baseline seal, lens coverage, reconciliation, and final challenge decisions |
 | `rejected-outputs/` | Raw output of each attempt Magoo rejected (unparseable JSON, schema errors, or failed receipt checks), with the errors, for diagnosing failed stages |
 | `baseline-review.md` | Blind first-impressions pass, present when the baseline completes |
+| `checkpoint.json` | Latest verified work for an incomplete run, replaced as each stage completes and removed on success |
 | `findings-draft.md` | All candidate findings from every reviewer seat |
 | `findings-final.md` | Candidates that passed the draft challenge, with its verdicts and refutation notes |
 | `reconciliation.md` | Baseline vs. method witness-by-witness reconciliation |
@@ -42,6 +43,10 @@ final-challenge verdict, and copy buttons for findings, suggestions and drafts.
 The Review evidence section contains phase receipts, exclusions and release
 checks. If the saved run failed or stopped before completion, `--open` can
 open `report-incomplete.html` alongside the saved artifacts for diagnosis.
+When a stage fails, `magoo report last --json` returns exit code 4 and
+`trustworthy: false` with the failed phase, reasons and any verified findings.
+The `unclassified` list holds confirmed evidence awaiting a priority. Only a
+completed review with passing receipts can be posted or used for a follow-up.
 
 ## Validation and deterministic filtering
 
@@ -70,19 +75,24 @@ automatic repair retry). New plans require the full sequence.
   stays open if either snapshot is unavailable or predates snapshot verification.
 - `magoo note <finding-id> --text <text> [--run <N|last>]` attaches a durable
   annotation.
-- `magoo dismiss <finding-id> --note <reason> [--run <N|last>]` marks an open
+- `magoo dismiss <finding-id> [--note <reason>] [--run <N|last>]` marks an open
   finding dismissed in subsequent reports while keeping full audit history.
 
 ## Exit codes
 
 | Code | Meaning |
 | --- | --- |
-| `0` | Empty target, or completed review with no reported open P0/P1 findings |
-| `1` | One or more reported open P1 findings and no P0 |
-| `2` | One or more reported open P0 findings, or a refused plan or plan ID |
+| `0` | Empty target, or completed review with no open P0/P1 findings |
+| `1` | One or more open P1 findings and no P0 |
+| `2` | One or more open P0 findings, or a refused plan or plan ID |
 | `3` | Configuration, target, or execution harness error |
 | `4` | Method gate failed, including missing or invalid stage output after retry |
 | `5` | Unattended GitHub delivery failed or could not be confirmed |
+
+An open P0 or P1 counts toward the verdict even if a reporting filter held
+it back. `held_blockers` counts these entries. They remain in `held_back` only.
+Upgrade WADE before Magoo if you use them together. WADE 2.5.0 only checks
+visible findings and can miss a held blocker.
 
 A completed, trustworthy review with open findings records its `--post auto`
 or `--post walk` attempt in `state.json` under `delivery`. Read the original
@@ -97,3 +107,9 @@ Use `outcome`, `trustworthy`, and `gate_passed` alongside the exit code to
 distinguish reported findings, plan refusals, and failed gates. CLI argument
 errors can occur before JSON output is set up. Standalone commands such as
 `magoo check` and `magoo post` have their own exit conventions.
+
+## Author decisions
+
+Run `magoo resolve F1 --run last` or choose **Mark resolved** in the report.
+An optional `--note` records your reason. The author journal keeps this decision
+through follow-ups, separately from a reviewer proving the fix in code.

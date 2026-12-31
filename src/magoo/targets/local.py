@@ -80,6 +80,7 @@ def resolve(repo_root: Path, *, staged_only: bool = False) -> ReviewTarget:
         diff=_describe(patch.decode("utf-8", errors="replace"), untracked, omissions),
         checkout_ref=head,
         patch=patch or None,
+        metadata={"staged": "true"} if staged_only else {},
         untracked=untracked,
         omissions=omissions,
         base=f"{branch}@{head[:8]}",
@@ -90,7 +91,9 @@ def resolve(repo_root: Path, *, staged_only: bool = False) -> ReviewTarget:
             "a finding worth raising."
         ),
         files=files,
-        trusted_source=TrustedSource(revision=head, description=f"local HEAD on {branch}"),
+        trusted_source=TrustedSource(
+            local=True, revision=head, description=f"local HEAD on {branch}"
+        ),
     )
 
 

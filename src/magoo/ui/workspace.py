@@ -14,14 +14,12 @@ from threading import Event, Lock, Thread
 from time import monotonic
 from typing import Any
 
-from crossby import api
-
-from magoo import ask, project_lenses, store
-from magoo.engine import catalog, pipeline, routes
-from magoo.engine.plan import Plan, PlanInputs, build_plan, render_plan
+from magoo import project_lenses, session, store
+from magoo.engine import catalog, pipeline
+from magoo.engine.plan import Plan, PlanInputs, build_plan, describe_refresh, render_plan
 from magoo.engine.receipts import RunReceipts
 from magoo.engine.runner import SeatUpdate
-from magoo.findings.evidence import FindingError, load_completed_outcome
+from magoo.findings.evidence import FindingError, close_finding, load_completed_outcome
 from magoo.recipes import form as recipe_form
 from magoo.recipes import loader
 from magoo.recipes.models import LoadedRecipe, ResolvedRunConfig
@@ -145,15 +143,9 @@ def _plan_brief(plan: Plan) -> dict[str, Any]:
         }
         for seat in plan_seats(plan)
     ]
-    companies = ", ".join(routes.display(company) for company in plan.companies) or "none"
+    companies = ", ".join(plan.company_labels) or "unknown"
     access = [f"Companies on route: {companies}"]
-    isolation = "required" if plan.require_baseline_isolation else "best effort"
-    access.append(f"Baseline isolation: {isolation}")
-    if plan.repo_workspace == "owned":
-        access.append(
-            "Read access to the pinned checkout. Hooks and project settings stay outside "
-            "the launch folder."
-        )
+    access.append("First pass and reviewers can read the pinned checkout in parallel.")
     access.extend(
         f"Read-only context: {repo['name']}@{repo['revision'][:12]}"
         for repo in plan.related_repositories
@@ -214,21 +206,22 @@ class Workspace:
         self._pr_status_lock = Lock()
         self._pr_status_snapshot: _PullRequestStatusSnapshot | None = None
         self.closed = False
-        self.answers: dict[str, Event] = {}
+        self.terminal = session.Terminal()
         self.tabs = {1: ReviewTab(1)}
+        self._workers: set[Thread] = set()
         self.next_tab = 2
         self.pending: dict[int, PostPreview] = {}
         self._facts_cache: dict[int, tuple[tuple[int, ...], dict[str, Any]]] = {}
 
     def recipes(self) -> dict[str, list[str]]:
-        return loader.list_recipes(self.root, trusted_tree=loader.trusted_tree_for_head(self.root))
+        return loader.list_recipes(self.root, trusted_tree=loader.checkout_tree(self.root))
 
     def _recipes_include(self, reference: str) -> bool:
         return any(reference in group for group in self.recipes().values())
 
     def recipe_catalog(self) -> dict[str, Any]:
         """List effective choices in launcher order, keeping broken drafts discoverable."""
-        tree = loader.trusted_tree_for_head(self.root)
+        tree = loader.checkout_tree(self.root)
         groups = loader.list_recipes(self.root, trusted_tree=tree)
         summaries: dict[str, dict[str, Any]] = {}
         for group in ("project", "user", "starters", "drafts"):
@@ -276,9 +269,7 @@ class Workspace:
             except loader.RecipeError as exc:
                 draft["error"] = str(exc)
             return draft
-        loaded = loader.load_recipe(
-            self.root, ref, trusted_tree=loader.trusted_tree_for_head(self.root)
-        )
+        loaded = loader.load_recipe(self.root, ref, trusted_tree=loader.checkout_tree(self.root))
         return {
             "name": loaded.name,
             "source": loaded.source,
@@ -344,7 +335,7 @@ class Workspace:
             "status": "refused" if plan.refusals else "ready",
             "label": plan.target.label,
             "refusals": plan.refusals,
-            "plan": render_plan(plan),
+            "plan": "\n".join(filter(None, (config.provider_notice, render_plan(plan)))),
         }
 
     def _draft_path(self, filename: str) -> Path:
@@ -490,6 +481,7 @@ class Workspace:
             stamp(run.findings_json),
             stamp(run.receipts),
             stamp(run.posts),
+            stamp(run.author),
             stamp(run.plan),
             stamp(run.target_meta),
         )
@@ -523,7 +515,7 @@ class Workspace:
             return
         try:
             run = self._run(run_id)
-        except (store.StoreError, ValueError):
+        except (store.StoreError, OSError, ValueError):
             return
         payload.update(self._run_facts(run))
         if status in _TERMINAL:
@@ -549,7 +541,7 @@ class Workspace:
     def resumable(self, run_id: int) -> bool:
         try:
             return self._resume_plan(self._run(run_id)) is not None
-        except (store.StoreError, ValueError):
+        except (store.StoreError, OSError, ValueError):
             return False
 
     def review_tabs(self) -> list[dict[str, Any]]:
@@ -608,7 +600,10 @@ class Workspace:
             if tab.execution and status in _TERMINAL:
                 tab.execution.finish(str(status), changes.get("message", ""), receipts)
 
-    def preview(
+    def preview(self, **options: Any) -> dict[str, Any]:
+        return self.prepare(**options)
+
+    def prepare(
         self,
         *,
         tab: int,
@@ -621,6 +616,8 @@ class Workspace:
         effort: str,
         prior: int | None = None,
         expected_recipe_revision: str | None = None,
+        run: bool = False,
+        preview: str | None = None,
     ) -> dict[str, Any]:
         if kind not in {"pr", "local", "staged", "branch", "stash"}:
             raise ValueError("Unknown review target.")
@@ -662,10 +659,17 @@ class Workspace:
             review = self._tab(tab)
             if review.job["status"] in _BUSY:
                 raise ValueError("This tab already has a review or preflight running.")
+            previous = None
+            if preview is not None:
+                if review.prepared is None or review.job.get("preview") != preview:
+                    raise ValueError("The selected preview belongs to another tab or was replaced.")
+                previous = review.prepared.plan
             review.prepared = None
             review.execution = None
+            cancel = review.cancel = Event()
             review.job = {
                 "status": "checking",
+                "launching": run,
                 "preview": secrets.token_urlsafe(16),
                 "options": options,
             }
@@ -673,6 +677,7 @@ class Workspace:
                 review,
                 lambda: self._preflight(
                     review,
+                    cancel,
                     reference,
                     recipe,
                     overrides,
@@ -681,14 +686,18 @@ class Workspace:
                     expected_recipe_revision,
                     kind,
                     base,
+                    run,
+                    previous,
                 ),
             )
             return review.snapshot()
 
-    @staticmethod
-    def _spawn(tab: ReviewTab, task: Callable[[], None]) -> None:
+    def _spawn(self, tab: ReviewTab, task: Callable[[], None]) -> None:
+        # A stopped lookup can still be unwinding when the tab is reused or closed.
+        self._workers = {worker for worker in self._workers if worker.is_alive()}
         tab.worker = Thread(target=task, daemon=False)
         tab.worker.start()
+        self._workers.add(tab.worker)
 
     def _pr_config(
         self,
@@ -714,6 +723,7 @@ class Workspace:
     def _preflight(
         self,
         tab: ReviewTab,
+        cancel: Event,
         reference: str,
         recipe: str,
         overrides: dict[str, str],
@@ -722,7 +732,11 @@ class Workspace:
         expected_recipe_revision: str | None = None,
         kind: str = "pr",
         base: str = "",
+        run: bool = False,
+        previous: Plan | None = None,
     ) -> None:
+        if cancel.is_set():
+            return
         try:
             if kind in ("local", "staged"):
                 target = local.resolve(self.root, staged_only=kind == "staged")
@@ -732,6 +746,8 @@ class Workspace:
                 target = stash.resolve(self.root, reference)
             else:
                 target = pr.resolve(self.root, reference)
+            if cancel.is_set():
+                return
             message = ""
             if prior_identity is not None:
                 message = _follow_up_message(prior, prior_identity, target.pull_request)
@@ -743,7 +759,9 @@ class Workspace:
             )
             # Like the CLI, a follow-up can still check earlier findings when the diff is empty.
             if target.is_empty() and prior is None:
-                self._update(tab, status="empty", message="No changes to review.")
+                with self.lock:
+                    if not cancel.is_set():
+                        tab.job.update(status="empty", message="No changes to review.")
                 return
             plan, inputs = build_plan(
                 repo_root=self.root,
@@ -752,19 +770,34 @@ class Workspace:
                 prior=None if prior is None else str(prior),
             )
             brief = _plan_brief(plan)
-            if not plan.refusals:
+            if config.provider_notice:
+                brief["access"].append(config.provider_notice)
+            if not plan.refusals and not run:
                 brief["estimate"] = estimate(self.root, plan)
+            refresh = describe_refresh(previous.plan_id, previous.dump(), plan) if previous else ""
             with self.lock:
+                if cancel.is_set():
+                    return
                 tab.execution = Execution(plan)
+                tab.job.update(
+                    plan=render_plan(plan), brief=brief, message=message, refresh=refresh
+                )
                 if plan.refusals:
-                    tab.job.update(status="refused", plan=render_plan(plan), brief=brief)
-                else:
-                    tab.prepared = PreparedReview(target, config, plan, inputs)
-                    tab.job.update(
-                        status="ready", plan=render_plan(plan), message=message, brief=brief
-                    )
+                    tab.job.update(status="refused")
+                    return
+                prepared = PreparedReview(target, config, plan, inputs)
+                if not run:
+                    tab.prepared = prepared
+                    tab.job.update(status="ready")
+                    return
+                tab.job.update(status="starting", progress="Preparing the reviewed snapshot")
+                tab.execution.start()
         except (RuntimeError, OSError, ValueError) as exc:
-            self._update(tab, status="failed", message=str(exc))
+            with self.lock:
+                if not cancel.is_set():
+                    tab.job.update(status="failed", message=str(exc))
+            return
+        self._review(tab, prepared)
 
     @staticmethod
     def _run_pr_identity(
@@ -840,18 +873,13 @@ class Workspace:
         }
 
     def start(self, tab_id: int, preview: str) -> dict[str, Any]:
+        """Recheck the selected options once, just like a direct start."""
         with self.lock:
             tab = self._tab(tab_id)
-            prepared = tab.prepared
-            execution = tab.execution
-            if prepared is None or execution is None or tab.job.get("preview") != preview:
-                raise ValueError("Preview the review plan in this tab before starting.")
-            tab.prepared = None
-            tab.cancel = Event()
-            tab.job.update(status="starting", progress="Preparing the reviewed snapshot")
-            execution.start()
-            self._spawn(tab, lambda: self._review(tab, prepared))
-            return tab.snapshot()
+            if tab.prepared is None or tab.job.get("preview") != preview:
+                raise ValueError("The selected preview belongs to another tab or was replaced.")
+            options = tab.job["options"]
+        return self.prepare(tab=tab_id, run=True, preview=preview, **options)
 
     def _review(self, tab: ReviewTab, prepared: PreparedReview) -> None:
         try:
@@ -951,53 +979,37 @@ class Workspace:
     def stop(self, tab_id: int) -> dict[str, Any]:
         with self.lock:
             tab = self._tab(tab_id)
-            if tab.job["status"] not in {"starting", "running"}:
+            if tab.job["status"] not in {"starting", "running"} and not (
+                tab.job["status"] == "checking" and tab.job.get("launching")
+            ):
                 raise ValueError("No review is running in this tab.")
             tab.cancel.set()
-            tab.job.update(status="stopping", progress="Waiting for the review to stop")
+            if tab.job["status"] == "checking":
+                tab.job.update(status="stopped", message="Review stopped before launch.")
+            else:
+                tab.job.update(status="stopping", progress="Waiting for the review to stop")
             return tab.snapshot()
 
-    def ask(self, request_id: str, turn: ask.Turn) -> ask.Reply:
-        cancel = Event()
-        with self.lock:
-            if self.closed or request_id in self.answers or len(self.answers) >= 4:
-                raise ValueError("Cannot start another answer. Try again shortly.")
-            phases = {
-                tab.job["run"]: [
-                    step["phase"]
-                    for step in tab.execution.view()["steps"]
-                    if step["state"] in {"running", "retrying"}
-                ]
-                for tab in self.tabs.values()
-                if tab.execution and tab.job.get("run") in turn.runs
-            }
-            self.answers[request_id] = cancel
-        try:
-            return ask.answer(self.root, turn, cancel, phases=phases)
-        except api.WorkspaceError as exc:
-            raise ValueError(str(exc)) from exc
-        finally:
-            with self.lock:
-                self.answers.pop(request_id, None)
-
-    def stop_answer(self, request_id: str) -> None:
-        with self.lock:
-            if cancel := self.answers.get(request_id):
-                cancel.set()
+    def ask_context(self, page: session.Page) -> dict[str, Any]:
+        # Use already-fetched PR metadata. Opening Ask never waits on GitHub.
+        snapshot = self._pr_status_snapshot
+        live = snapshot.statuses["pull_requests"] if snapshot else {}
+        return session.page_context(self.root, page, live)
 
     def close(self) -> None:
         with self.lock:
             self.closed = True
-            for cancel in self.answers.values():
-                cancel.set()
-            tabs = list(self.tabs.values())
-            for tab in tabs:
+            self.terminal.close()
+            for tab in self.tabs.values():
                 tab.cancel.set()
-        for tab in tabs:
-            if tab.worker is not None:
-                tab.worker.join()
+        for worker in self._workers:
+            worker.join()
         with self.delivery_lock:
             self.pending.clear()
+
+    def resolve_finding(self, run_id: int, finding_id: str) -> None:
+        with self.delivery_lock:
+            close_finding(self._run(run_id), finding_id, "resolve")
 
     def report(self, run_id: int, *, embedded: bool = False) -> str:
         run = self._run(run_id)
@@ -1046,10 +1058,12 @@ class Workspace:
         cap, items = post.load_draft_review(run)
         identity = post.pr_identity_from_run(run)
         assert identity is not None
+        outcome = load_completed_outcome(run)
+        held = {item.finding.id: item.reason for item in outcome.held_back}
         approval_summary = summary.render_review_summary(
             run,
             Plan.model_validate(store.read_json(run.plan)),
-            load_completed_outcome(run),
+            outcome,
             event="APPROVE",
             reviewed_commit=identity.reviewed_head_sha,
         )
@@ -1073,7 +1087,9 @@ class Workspace:
         serialized_comments: list[dict[str, Any]] = []
         for finding, item in items:
             default_selected = (
-                finding.priority in post.DEFAULT_DRAFT_PRIORITIES and preselected_count < cap
+                finding.id not in held
+                and finding.priority in post.DEFAULT_DRAFT_PRIORITIES
+                and preselected_count < cap
             )
             if default_selected:
                 preselected_count += 1
@@ -1083,6 +1099,7 @@ class Workspace:
                     "title": finding.title,
                     "priority": finding.priority,
                     "preselected": default_selected,
+                    "held_reason": held.get(finding.id),
                     "placement": f"{item.path}:{item.line}"
                     if isinstance(item, walk.DraftComment)
                     else "Review body note",
@@ -1234,6 +1251,7 @@ class Workspace:
                 preview_only=preview_only,
                 confirm_digest=confirm_digest,
                 summary=summary,
+                summary_only=summary and event == "COMMENT" and not bodies and not replies,
             )
             if result.get("posted"):
                 posted_at = store.now()

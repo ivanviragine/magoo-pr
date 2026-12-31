@@ -94,7 +94,7 @@ def test_cli_overrides_replace_tools_clear_mismatched_models_and_scope_lenses(re
     assert cfg.recipe.reviewers[0].resolved_lenses() == ("security",)
     assert cfg.recipe.challenger.tool == "claude"
     assert cfg.recipe.challenger.effort == "medium"
-    assert cfg.recipe.providers == ("openai", "anthropic", "google")
+    assert cfg.recipe.providers is None
 
 
 @pytest.mark.parametrize(
@@ -126,7 +126,7 @@ def test_lens_scope_keeps_only_assigned_checklist_overrides(
     assert reviewer.instructions == "Check the change."
 
 
-def test_tool_override_keeps_provider_policy_and_drops_other_tools_user_model(
+def test_tool_override_ignores_provider_policy_and_drops_other_tools_user_model(
     repo: Path, magoo_home: Path
 ) -> None:
     magoo_home.mkdir()
@@ -144,7 +144,7 @@ def test_tool_override_keeps_provider_policy_and_drops_other_tools_user_model(
     )
     assert cfg.recipe.effective_synthesizer().model == "gpt-6.2-sol"
     assert set(cfg.audit.model_sources.values()) == {"Magoo profile default"}
-    assert cfg.recipe.providers == ("anthropic",)
+    assert cfg.recipe.providers is None
 
 
 def test_composer_seat_overrides_preserve_explicit_effort_only(
@@ -236,11 +236,20 @@ def test_project_recipe_path_uses_pinned_copy_and_rejects_automatic_mcp(repo: Pa
     recipe_path.write_text(
         "description: Working copy\nfinal_challenge: {mcp: [docs]}\n", encoding="utf-8"
     )
-    pinned = resolve_run_config(repo_root=repo, default_tool_fn=lambda: "claude")
+    local = resolve_run_config(repo_root=repo, default_tool_fn=lambda: "claude")
+    assert local.recipe.description == "Working copy"
+    assert local.recipe.effective_final_challenge().mcp == ("docs",)
+    source = TrustedSource(
+        revision=git("rev-parse", "HEAD", cwd=repo).strip(), description="PR base"
+    )
+    pinned = resolve_run_config(
+        repo_root=repo, trusted_source=source, default_tool_fn=lambda: "claude"
+    )
     assert pinned.recipe.description == "Pinned recipe"
     assert not pinned.recipe.effective_final_challenge().mcp
     authorized = resolve_run_config(
         repo_root=repo,
+        trusted_source=source,
         overrides={"seat_options": ['final-challenge={"mcp":["docs"]}']},
         default_tool_fn=lambda: "claude",
     )
@@ -254,8 +263,19 @@ def test_project_recipe_path_uses_pinned_copy_and_rejects_automatic_mcp(repo: Pa
 
     git("add", "-A", cwd=repo)
     git("commit", "-qm", "commit updated recipe", cwd=repo)
+    source = TrustedSource(
+        revision=git("rev-parse", "HEAD", cwd=repo).strip(), description="PR base"
+    )
     with pytest.raises(ConfigError, match="cannot enable MCP servers automatically"):
-        resolve_run_config(repo_root=repo, default_tool_fn=lambda: "claude")
+        resolve_run_config(repo_root=repo, trusted_source=source, default_tool_fn=lambda: "claude")
+
+
+def test_invalid_home_in_local_repo_setting_reports_config_error(repo: Path) -> None:
+    (repo / ".magoo.yml").write_text(
+        "tool: claude\nextra_repos: ['~magoo-nonexistent-user/repo']\n"
+    )
+    with pytest.raises(ConfigError, match="extra_repos"):
+        resolve_run_config(repo_root=repo)
 
 
 def test_custom_recipes_from_user_home_and_uncommitted_repo_warning(
@@ -269,6 +289,15 @@ def test_custom_recipes_from_user_home_and_uncommitted_repo_warning(
     # Uncommitted project recipe warns clearly when trusted_tree is pinned.
     uncommitted = new_recipe(repo / ".magoo/recipes", "local-only", starter="quick")
     assert uncommitted.is_file()
+    assert load_recipe(repo, "local-only").name == "local-only"
+    assert list_recipes(repo)["project"] == ["local-only"]
+    (repo / ".magoo.yml").write_text("recipe: local-only\ntool: claude\nmax_comments: 32\n")
+    (repo / "REVIEW.md").write_text("Local instructions.")
+    current = resolve_run_config(repo_root=repo)
+    assert current.recipe_name == "local-only" and current.recipe.reporting.max_comments == 32
+    assert any("Local instructions." in line for line in current.context)
+    assert current.audit.trusted_source == "local checkout"
+
     pinned = git("rev-parse", "HEAD", cwd=repo).strip()
     tree = TrustedTree(repo_root=repo, source=TrustedSource(revision=pinned, description="HEAD"))
     with pytest.raises(RecipeError, match="not in the trusted base commit"):
@@ -359,9 +388,9 @@ def test_parse_seat_spec_and_cli_seat_synthesizer_and_provider_overrides(repo: P
     assert cfg.recipe.synthesizer.tool == "codex"
     assert cfg.recipe.synthesizer.model == "gpt-6.2-sol"
     assert cfg.recipe.synthesizer.effort == "medium"
-    assert cfg.recipe.providers == ("openai", "anthropic")
+    assert cfg.recipe.providers is None
 
-    # `--providers any` explicitly clears recipe provider restrictions.
+    # The old CLI spelling remains accepted.
     unrestricted = resolve_run_config(
         repo_root=repo,
         recipe_ref="deep",
@@ -490,9 +519,7 @@ def test_recipe_form_round_trips_starters_and_edits() -> None:
     assert [item.id for item in edited.reviewers] == ["security", "tests"]
     assert edited.reviewers[1].lenses == ("tests",)
 
-    form["providers"] = []
-    with pytest.raises(RecipeError, match="company"):
-        dump_recipe_form(form, name="quick")
+    assert "providers" not in form
 
 
 def test_recipe_form_preserves_explicit_final_challenge_overrides() -> None:

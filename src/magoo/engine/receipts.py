@@ -161,14 +161,29 @@ class RunReceipts(_Model):
     def write(self, run: store.RunFolder) -> None:
         store.write_json(run.receipts, self.model_dump(mode="json"))
 
+    @property
+    def failed_phase(self) -> str | None:
+        if self.overall_passed:
+            return None
+        if self.baseline.status not in {"confirmed", "skipped"}:
+            return "baseline"
+        if not self.reviewers or any(
+            seat.status != "confirmed" or seat.lenses_missing for seat in self.reviewers
+        ):
+            return "reviewer"
+        if self.challenger.status not in {"confirmed", "skipped"} or self.challenger.missing_ids:
+            return "challenger"
+        if self.reconciler.status not in {"confirmed", "skipped"} or self.reconciler.missing_ids:
+            return "synthesizer"
+        if not self.final_challenge or self.final_challenge.status != "confirmed":
+            return "final-challenge"
+        return "verification"
+
     def evaluate(self, *, plan: Plan | None = None) -> None:
         """Compute ``overall_passed``, ``firewall_status``, ``reasons``, and ``warnings``."""
         reasons: list[str] = []
         warnings: list[str] = []
 
-        require_isolation = self.require_baseline_isolation or (
-            plan is not None and plan.require_baseline_isolation
-        )
         if self.baseline.status == "confirmed":
             if not self.reconciler.baseline_seal_intact:
                 self.firewall_status = "failed"
@@ -176,20 +191,9 @@ class RunReceipts(_Model):
                     "baseline-review.md SHA-256 seal changed after Phase 0 "
                     "— baseline integrity broken"
                 )
-            elif self.baseline.isolated:
-                self.firewall_status = "confirmed"
-            elif require_isolation:
-                self.firewall_status = "failed"
-                reasons.append(
-                    "Baseline seal matched, but outside-workspace read isolation was not "
-                    "verified (required by policy)."
-                )
             else:
-                self.firewall_status = "unverified"
-                warnings.append(
-                    "The baseline seal matched, but the backend did not verify "
-                    "outside-workspace read isolation."
-                )
+                # Compatibility status now describes the saved answer's seal.
+                self.firewall_status = "confirmed"
         elif self.baseline.status == "skipped":
             self.firewall_status = "skipped"
         else:

@@ -149,9 +149,7 @@ def test_plan_outcome_keeps_refusals_and_errors_next_to_start(
         checking.set()
         assert release.wait(20)
         plan, inputs = build(**kwargs)
-        return plan.model_copy(
-            update={"refusals": ["Reviewer provider is outside the allowlist."]}
-        ), inputs
+        return plan.model_copy(update={"refusals": ["Reviewer is unavailable."]}), inputs
 
     monkeypatch.setattr(workspace, "build_plan", refuse)
     preview.click()
@@ -161,7 +159,7 @@ def test_plan_outcome_keeps_refusals_and_errors_next_to_start(
     finally:
         release.set()
     expect(outcome).to_contain_text("Plan refused")
-    expect(outcome).to_contain_text("Reviewer provider is outside the allowlist.")
+    expect(outcome).to_contain_text("Reviewer is unavailable.")
     expect(page.locator("#start")).to_be_hidden()
     monkeypatch.setattr(workspace, "build_plan", build)
     preview.click()
@@ -204,6 +202,17 @@ def test_project_lens_updates_open_matrix_and_stale_save_keeps_edits(
     page.locator("#cancel-recipe").click()
     expect(page.locator("#recipe-description")).to_have_value("Keep my pending edits")
     assert draft.read_text().startswith("# edited elsewhere")
+
+
+def test_start_review_directly(page: Page, server: ReviewServer) -> None:
+    page.locator(".review-tab").get_by_role("tab").click()
+    page.locator("#target-kind").select_option("branch")
+    page.locator("#launch [name=target]").fill("feature")
+    page.locator("#launch [name=base]").fill("main")
+    page.locator("#review-recipe").select_option("quick")
+    page.locator("#start-direct").click()
+    expect(page.locator("#report")).to_be_visible(timeout=15000)
+    assert server.workspace.tabs[1].snapshot()["run"] == 1
 
 
 def test_branch_review_and_missing_run_link(page: Page, server: ReviewServer) -> None:
@@ -386,6 +395,10 @@ def test_follow_retry_to_finding(page: Page, monkeypatch: pytest.MonkeyPatch) ->
     trace.get_by_text("Source turns").click()
     expect(trace.locator("details[data-turn]").first).to_be_visible()
     assert attempts == 2
+    page.locator("#rail-findings").evaluate("() => selectReportTab('findings')")
+    page.locator("#report-host").get_by_text("Mark resolved").first.click()
+    page.locator("#report-host #view-history").click()
+    expect(page.locator("#report-host")).to_contain_text("Resolved by author")
     # All six provider attempts (including the first, rejected answer) cost $0.05 each.
     page.set_viewport_size({"width": 1440, "height": 960})
     page.locator("#new-tab").click()
@@ -424,7 +437,8 @@ def test_stop_parallel_review(page: Page, monkeypatch: pytest.MonkeyPatch) -> No
         group = page.locator(".step-group")
         expect(group.locator("[data-state=running]")).to_have_count(3, timeout=12000)
         expect(page.locator(".review-tab-phase")).to_have_text("Parallel review")
-        expect(group.locator("[data-state=passed]")).to_contain_text("Security")
+        expect(group.locator("[data-state=passed]")).to_have_count(2)
+        expect(group.locator('[data-step="reviewer/security"]')).to_contain_text("Security")
         group.locator('[data-step="reviewer/operations"]').click()
         expect(page.locator("#execution-detail")).to_contain_text("Tests")
         page.locator("#stop").click()
@@ -437,26 +451,22 @@ def test_stop_parallel_review(page: Page, monkeypatch: pytest.MonkeyPatch) -> No
 
 @pytest.mark.parametrize("width", [390, 1440])
 def test_ask_magoo(
-    page: Page, server: ReviewServer, monkeypatch: pytest.MonkeyPatch, width: int
+    page: Page, server: ReviewServer, monkeypatch: pytest.MonkeyPatch, width: int, tmp_path: Path
 ) -> None:
+    import sys
+    import time
+
     from crossby import api
-    from tests.test_ask import review
 
     calls = []
+    original = api.open_terminal
 
-    def reply(request: AskRequest, **kwargs: Any) -> AskResult:
-        calls.append(request.prompt)
-        return _ok_result(request, {}).model_copy(
-            update={
-                "output": api.TextOutput(
-                    text="**Consider F1.** "
-                    "[Thread](https://github.com/acme/demo/pull/123#discussion_r42)"
-                    "\n\n- `app.py` <script>unexpected()</script>"
-                )
-            }
-        )
+    def record(argv, **kwargs):
+        calls.append(argv)
+        code = "import sys; open(sys.argv[1], 'w').write(input('Ready> ')); input()"
+        return original([sys.executable, "-c", code, str(tmp_path / "follow-up")], **kwargs)
 
-    monkeypatch.setattr(api, "ask", reply)
+    monkeypatch.setattr(api, "open_terminal", record)
     server.workspace.tools["codex"] = {"id": "codex", "name": "Codex", "models": []}
     page.reload()
     page.set_viewport_size({"width": width, "height": 800})
@@ -472,7 +482,7 @@ def test_ask_magoo(
         "data-tool", "codex"
     )
     tool.select_option("claude")
-    expect(panel.locator("#ask-light")).to_have_attribute("aria-pressed", "true")
+    expect(panel.locator("#ask-folder")).to_have_value(str(server.workspace.root))
     if width > 680:
         grip = panel.locator("#ask-resize")
         grip.press("Home")
@@ -483,31 +493,43 @@ def test_ask_magoo(
         expect(grip).to_have_attribute("aria-valuenow", str(width))
         panel.locator("#ask-expand").click()
         expect(grip).to_have_attribute("aria-valuenow", "442")
-    page.locator("#ask-pr").fill("123")
+    panel.locator("#ask-chips button").filter(has_text="branch ·").click()
+    expect(panel.locator("#ask-chips")).not_to_contain_text("branch ·")
     page.locator("#ask-effort").select_option("high")
     assert not calls
     assert panel.evaluate("e => e.scrollWidth <= e.clientWidth")
     page.locator("#ask-send").click()
-    expect(page.locator("#ask-log")).to_contain_text("Consider F1.")
-    expect(page.locator("#ask-log script")).to_have_count(0)
-    expect(panel.locator(".markdown strong")).to_have_text("Consider F1.")
-    expect(panel.locator(".markdown li code")).to_have_text("app.py")
-    expect(panel.locator(".markdown a")).to_have_attribute("rel", "noopener noreferrer")
-    assert "Live GitHub discussion" not in calls[0]
-    expect(page.locator("#ask-settings")).to_be_hidden()
-    expect(indicator).to_be_visible()
-    expect(panel.locator("#ask-log .ai-tool-icon")).to_have_attribute("data-tool", "claude")
-    page.locator("#ask-question").fill("Why?")
-    page.keyboard.press("Escape")
-    expect(panel).to_be_hidden()
-    page.locator("#ask-open").click()
-    expect(page.locator("#ask-question")).to_have_value("Why?")
-    page.locator("#ask-question").press("Enter")
-    expect(page.locator("#ask-log article")).to_have_count(4)
-    assert "Live GitHub discussion" in calls[-1]
-    assert "Consider F1." in calls[-1] and "magoo-light" in calls[0]
-    page.locator("#ask-new").click()
+    terminal = panel.locator("#ask-terminal")
+    expect(terminal).to_be_visible()
+    assert len(calls) == 1 and '"branch"' not in str(calls[0])
+    child = server.workspace.terminal.child
+    assert child and child.poll() is None
     page.locator("#ask-close").click()
+    page.locator("#ask-open").click()
+    expect(terminal).to_be_visible()
+    assert server.workspace.terminal.child is child
+    prompt = page.frame_locator("#ask-terminal").locator(".xterm-helper-textarea")
+    prompt.press_sequentially("next")
+    prompt.press("Enter")
+    for _ in range(50):
+        if (tmp_path / "follow-up").is_file() and (tmp_path / "follow-up").read_text():
+            break
+        time.sleep(0.05)
+    assert (tmp_path / "follow-up").read_text() == "next"
+    page.locator("#ask-stop").click()
+    expect(panel.locator("#ask-start")).to_be_visible()
+    assert child.poll() is not None
+    page.locator("#ask-close").click()
+
+    def review(server):
+        web = server.workspace
+        tab = web.new_tab()["tab"]
+        web.preview(tab=tab, target="123", tool="claude", model="", effort="", recipe="")
+        test_browser_workspace._wait_for_worker(server, tab)
+        web.start(tab, web.tabs[tab].job["preview"])
+        test_browser_workspace._wait_for_worker(server, tab)
+        return int(web.tabs[tab].job["run"])
+
     first, second = review(server), review(server)
     page.locator('[data-page="runs"]').click()
     tools = page.locator("#run-tools")
@@ -527,32 +549,25 @@ def test_ask_magoo(
     page.locator(".run-row").filter(has_text=f"Run {first} ·").get_by_text("Ask Magoo").click(
         timeout=10000
     )
-    expect(page.locator("#ask-chips")).to_contain_text(f"Run {first}")
+    expect(page.locator("#ask-chips")).to_contain_text(f"run {first}")
     page.locator("#ask-select").select_option(str(second))
-    page.locator("#ask-suggestions button").first.click()
+    expect(page.locator("#ask-chips")).to_contain_text(f"run {second}")
+    page.locator("#ask-question").fill("Which findings remain?")
     page.locator("#ask-send").click()
-    expect(page.locator("#ask-log")).to_contain_text("Consider F1.")
-    expect(panel.locator(".ask-source")).to_contain_text("acme/demo#123")
-    assert "magoo-light" not in calls[-1] and calls[-1].count('"id": "F1"') == 2
+    expect(terminal).to_be_visible()
+    assert len(calls) == 2 and calls[-1].count("Which findings remain?") == 1
+    assert all(f"run {i} reviewed SHA" in str(calls[-1]) for i in [first, second])
 
 
 def test_ask_inbox_to_live_review(page: Page, monkeypatch: pytest.MonkeyPatch) -> None:
-    from crossby import api
-
     release = Event()
-    prompts: list[str] = []
 
     def slow(request: AskRequest, **kwargs: Any) -> AskResult:
         if "Phases 2-4" in request.prompt:
             assert release.wait(25)
         return test_browser_workspace._ask(request, **kwargs)
 
-    def reply(request: AskRequest, **kwargs: Any) -> AskResult:
-        prompts.append(request.prompt)
-        return _ok_result(request, {}).model_copy(update={"output": api.TextOutput(text="Running")})
-
     monkeypatch.setattr(pipeline, "execute_run", partial(pipeline.execute_run, ask=slow))
-    monkeypatch.setattr(api, "ask", reply)
     page.locator(".review-tab").get_by_role("tab").click()
     url = "https://github.com/acme/demo/pull/123"
     pull = {
@@ -568,9 +583,8 @@ def test_ask_inbox_to_live_review(page: Page, monkeypatch: pytest.MonkeyPatch) -
         lambda route: route.fulfill(json={"login": "reviewer", "requests": [pull], "warnings": []}),
     )
     page.locator("#refresh-review-requests").click()
-    page.locator(".request-group").get_by_text("Skill review").click()
-    expect(page.locator("#ask-pr")).to_have_value(url)
-    assert not prompts
+    page.locator(".request-group").get_by_text("Ask Magoo").click()
+    expect(page.locator("#ask-chips")).to_contain_text(url)
     page.locator("#ask-close").click()
     page.locator(".request-group").get_by_text("Use PR").click()
     page.locator("#preview").click()
@@ -581,12 +595,7 @@ def test_ask_inbox_to_live_review(page: Page, monkeypatch: pytest.MonkeyPatch) -
             timeout=12000
         )
         page.locator("#ask-open").click()
-        expect(page.locator("#ask-chips")).to_contain_text("Run 1")
-        page.locator("#ask-question").fill("What is running?")
-        page.locator("#ask-send").click()
-        expect(page.locator("#ask-log")).to_contain_text("Running")
-        assert '"active_phases": ["reviewer"]' in prompts[-1]
-        assert "Live GitHub discussion" in prompts[-1]
+        expect(page.locator("#ask-chips")).to_contain_text("run 1")
     finally:
         release.set()
 

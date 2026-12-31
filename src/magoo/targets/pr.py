@@ -60,6 +60,7 @@ class PullRequest:
     labels: list[str] | None = None
     ci_snapshot: CISnapshot | None = None
     head_nwo: str | None = None
+    viewer_is_author: bool = False
 
 
 def require_gh() -> str:
@@ -125,6 +126,7 @@ def fetch_metadata(repo_root: Path, number: int | str) -> PullRequest:
     fields = ",".join(
         (
             "number",
+            "author",
             "title",
             "body",
             "baseRefName",
@@ -142,6 +144,14 @@ def fetch_metadata(repo_root: Path, number: int | str) -> PullRequest:
 
     pr_number = int(data["number"])
     hostname, base_nwo = _base_identity_from_url(data.get("url", ""), pr_number)
+    author = (data.get("author") or {}).get("login")
+    viewer_is_author = False
+    if author:
+        try:
+            viewer = _gh_json(binary, ["api", "--hostname", hostname, "user"], repo_root)
+            viewer_is_author = author.casefold() == str(viewer.get("login") or "").casefold()
+        except GhError:
+            log.info("pr.viewer_unknown", configuration="PR base")
     head_sha = str(data.get("headRefOid") or "")
     head_owner = (data.get("headRepositoryOwner") or {}).get("login")
     head_name = (data.get("headRepository") or {}).get("name")
@@ -162,6 +172,7 @@ def fetch_metadata(repo_root: Path, number: int | str) -> PullRequest:
             )
     return PullRequest(
         number=pr_number,
+        viewer_is_author=viewer_is_author,
         title=data.get("title", ""),
         body=data.get("body") or "",
         base_ref=data.get("baseRefName", ""),
@@ -271,9 +282,11 @@ def resolve(repo_root: Path, number: int | str, base: str | None = None) -> Revi
             "base_ref": meta.base_ref,
             "base_sha": meta.base_sha,
             "comparison_base_sha": resolved_ref,
+            "fork_point": fork_point,
             "is_draft": str(meta.is_draft),
         },
         trusted_source=TrustedSource(
+            local=meta.viewer_is_author,
             revision=resolved_ref,
             description=(
                 f"explicit comparison base {resolved_base}" if base else f"PR base {resolved_base}"

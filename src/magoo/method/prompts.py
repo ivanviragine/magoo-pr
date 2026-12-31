@@ -33,11 +33,6 @@ _READ_ONLY_TOOLS = (
     "over shell commands (shell commands may be refused and end your turn)."
 )
 
-_SEARCH_COMMANDS_TOOLS = (
-    "You are running read-only for analysis: read, search, think, and answer with one JSON "
-    "object. You may run read-only search commands (`rg`, `grep`, `ls`, `find`, `cat`, `head`, "
-    "`git grep`); never run commands that modify files."
-)
 MAX_INLINE_DIFF_BYTES = 120_000
 
 
@@ -79,10 +74,6 @@ class PriorReview:
         ]
 
 
-def _tools_guidance(search_commands: bool) -> str:
-    return _SEARCH_COMMANDS_TOOLS if search_commands else _READ_ONLY_TOOLS
-
-
 def _related_snapshot_block(snapshots: Sequence[tuple[str, str]]) -> str:
     if not snapshots:
         return ""
@@ -90,20 +81,6 @@ def _related_snapshot_block(snapshots: Sequence[tuple[str, str]]) -> str:
     return (
         f"\n## Related repositories (read-only)\n{rows}\n"
         "Cite these sources as `snapshot:<id>/<path>` with a path relative to that snapshot.\n"
-    )
-
-
-def _file_list_block(files: tuple[Sequence[str], int] | None) -> str:
-    if files is None:
-        return ""
-    paths, total = files
-    listed = "\n".join(f"- {path}" for path in paths)
-    more = f"\n- ... and {total - len(paths)} more" if total > len(paths) else ""
-    return (
-        "\n## Repository files\n"
-        "You cannot list folders or search here, so open files only by these existing paths "
-        "rather than guessing names:\n"
-        f"{listed}{more}\n"
     )
 
 
@@ -131,51 +108,26 @@ def _json_contract(example: dict[str, Any]) -> str:
     )
 
 
-def baseline_prompt(
-    *,
-    diff_text: str,
-    target_label: str,
-    base_ref: str,
-    diff_file_name: str | None = None,
-) -> str:
-    """Phase 0 — blind, unguided first-impression review from raw diff only."""
-    if diff_file_name is not None:
-        diff_section = (
-            f"The full raw diff is in `{diff_file_name}` in your current folder. "
-            "Read ONLY that file — do not look for any other files or methodology."
-        )
-    else:
-        diff_section = f"<untrusted-diff>\n{diff_text}\n</untrusted-diff>"
-
+def baseline_prompt(*, target_label: str, patch: str, intent: str = "") -> str:
+    """Keep the first review independent of the Magoo methodology."""
     example = {
         "concerns": [
             {
                 "id": "B1",
-                "summary": "Short concern, question, or smell",
+                "summary": "Concern",
                 "location": "path/to/file.py:42",
-                "details": "What stood out and why on first reading.",
+                "details": "Explanation",
             }
         ],
         "no_concerns_reason": None,
     }
-    return f"""\
-You are performing a **blind baseline code review** (Phase 0).
-
-{_UNTRUSTED_NOTICE}
-{_READ_ONLY_TOOLS}
-
-Review these changes from your own instinct and judgment alone — no lenses, no checklist,
-no external repo exploration. List every genuine concern, question, or smell that stands
-out, numbered `B1`, `B2`, `B3`, ...
-If you have no concerns at all, return `"concerns": []` and set `"no_concerns_reason"` to
-a concise explanation of why.
-
-- **Target:** {target_label}
-- **Base:** {base_ref or "(unspecified)"}
-
-{diff_section}
-
-{_json_contract(example)}"""
+    request = "Review this PR." if intent else "Review this change."
+    return (
+        f"{request} Do not invoke skills.\n\n{target_label}\n{intent}\n\n"
+        f"The complete patch is at `{patch}`.\n"
+        "Number concerns B1, B2 and so on. If there are none, return an empty list and "
+        "explain why in no_concerns_reason.\n\n" + _json_contract(example)
+    )
 
 
 def reviewer_prompt(
@@ -194,10 +146,8 @@ def reviewer_prompt(
     related_snapshots: Sequence[tuple[str, str]],
     omissions: Sequence[tuple[str, str]],
     release_context: str | None,
-    search_commands: bool = False,
     lens_instructions: Mapping[str, str] | None = None,
     lens_catalog: Mapping[str, tuple[str, str]] | None = None,
-    files: tuple[Sequence[str], int] | None = None,
     ci_block: str = "",
 ) -> str:
     """Phases 2-4 — comprehension pass, deep review through assigned lenses, draft candidates."""
@@ -280,12 +230,12 @@ def reviewer_prompt(
 You are reviewer `{seat_id}` executing **Phases 2-4 (Comprehension, Deep Review & Draft Findings)**.
 
 {_UNTRUSTED_NOTICE}
-{_tools_guidance(search_commands)}
+{_READ_ONLY_TOOLS}
 
 {location_note}
 - **Target:** {target_summary}
 - {release_note}
-{_file_list_block(files)}
+
 ## Author's stated intent (use to understand intended behavior; verify actual behavior in the code)
 <untrusted-author-intent>
 {intent.strip() or "(none stated)"}
@@ -335,8 +285,6 @@ def challenger_prompt(
     related_snapshots: Sequence[tuple[str, str]],
     instructions: Sequence[str],
     reviewed_diff: str = "",
-    search_commands: bool = False,
-    files: tuple[Sequence[str], int] | None = None,
     ci_block: str = "",
 ) -> str:
     """Phases 5-6 — fresh adversarial challenge of every drafted finding."""
@@ -383,12 +331,12 @@ You are the **fresh Adversarial Challenger** executing **Phase 5 (Adversarial Ch
 Treat each candidate finding as a claim to test against the reviewed code.
 
 {_UNTRUSTED_NOTICE}
-{_tools_guidance(search_commands)}
+{_READ_ONLY_TOOLS}
 
 - **Target:** {target_summary}
 - **Checkout:** `{worktree_path}` (open real files and verify every candidate against actual code)
 {reviewed_diff}
-{_related_snapshot_block(related_snapshots)}{instr_note}{_file_list_block(files)}
+{_related_snapshot_block(related_snapshots)}{instr_note}
 {ci_block}
 {CHALLENGE_RUBRIC}
 {strict_block}
@@ -429,7 +377,8 @@ def _format_prior_block(
     dismissed_lines = []
     for item in dismissed_findings:
         note = (item.get("dismissal") or {}).get("note", "")
-        dismissed_lines.append(f"- {item['id']}: {item['title']} (dismissed by author: {note})")
+        reason = f": {note}" if note else ""
+        dismissed_lines.append(f"- {item['id']}: {item['title']} (dismissed by author{reason})")
     context = f"""\
 ## Earlier review to check against (Run {prior_run})
 
@@ -460,9 +409,10 @@ For each open earlier finding, return one item with these fields:
 - `id`: the earlier finding ID.
 - `verdict`: `"resolved"` or `"still_open"` only.
 - `evidence_kind`, `evidence_text`: For `"resolved"`, use `"quote"` with exact new code
-  text absent from the earlier snapshot, or `"deletion"` with exact earlier code text
-  absent from the current snapshot. If you cannot verify that evidence, use `"still_open"`
-  and set both evidence fields to null.
+  from an addition or edit, or "deletion" with exact earlier code removed by the change.
+  Even a one-character fix or a change in another file can resolve the issue.
+- `evidence_path`: the relative path containing the change, when known. Use the earlier path
+  for deletion. If the finding is still open, leave evidence fields null.
 - `comment`: an explanation. Use this key for the explanation; `reason` belongs to
   current-run accounting entries and is invalid inside `prior_verdicts`.
 - `same_as_new`: for `"still_open"` only, list IDs from this run's `findings` that
@@ -490,8 +440,6 @@ def reconcile_classify_prompt(
     prior_block: PriorReview | None = None,
     reviewed_diff: str = "",
     related_snapshots: Sequence[tuple[str, str]] = (),
-    search_commands: bool = False,
-    files: tuple[Sequence[str], int] | None = None,
     evidence_pending_ids: Collection[str] = (),
 ) -> str:
     """Phases 7-8 — reconcile sealed baseline vs confirmed findings, classify P0-P3, draft fixes."""
@@ -609,7 +557,7 @@ def reconcile_classify_prompt(
 You are the **Reconciler & Classifier** executing **Phases 7-8 (Reconciliation & Classification)**.
 
 {_UNTRUSTED_NOTICE}
-{_tools_guidance(search_commands)}
+{_READ_ONLY_TOOLS}
 
 - **Target:** {target_summary}
 - **Checkout:** `{worktree_path}`
@@ -617,7 +565,7 @@ You are the **Reconciler & Classifier** executing **Phases 7-8 (Reconciliation &
 - **Release context:** {release_context or "inferred"}
 - {policy_note}
 {reviewed_diff}{_related_snapshot_block(related_snapshots)}
-{instr_note}{_file_list_block(files)}
+{instr_note}
 {RECONCILE_RUBRIC}
 
 {CLASSIFICATION_RUBRIC}
@@ -671,8 +619,6 @@ def quick_challenge_classify_prompt(
     prior_block: PriorReview | None = None,
     reviewed_diff: str = "",
     related_snapshots: Sequence[tuple[str, str]] = (),
-    search_commands: bool = False,
-    files: tuple[Sequence[str], int] | None = None,
     ci_block: str = "",
 ) -> str:
     """Combined Stage 2 for the fast ``quick`` recipe (Adversarial Challenge + Classification)."""
@@ -729,7 +675,7 @@ Treat each candidate finding as a claim, look for evidence in the reviewed code 
 supports or refutes it, then classify ONLY the `confirmed` survivors.
 
 {_UNTRUSTED_NOTICE}
-{_tools_guidance(search_commands)}
+{_READ_ONLY_TOOLS}
 
 - **Target:** {target_summary}
 - **Checkout:** `{worktree_path}`
@@ -737,7 +683,7 @@ supports or refutes it, then classify ONLY the `confirmed` survivors.
 - Reporting policy (applied in Python after validation — include all confirmed findings honestly):
   min_priority={min_priority}, confidence>={confidence_floor},
   max_findings={max_findings or "uncapped"}, verbosity={verbosity}.
-{instr_note}{_file_list_block(files)}
+{instr_note}
 {ci_block}
 {CHALLENGE_RUBRIC}
 {strict_block}
@@ -768,8 +714,6 @@ def final_challenge_prompt(
     witnesses: str,
     related_snapshots: Sequence[tuple[str, str]],
     instructions: Sequence[str],
-    search_commands: bool,
-    files: tuple[Sequence[str], int] | None,
     ci_block: str = "",
     has_unclassified: bool = False,
 ) -> str:
@@ -832,13 +776,13 @@ def final_challenge_prompt(
 You are the independent **Final Challenge (Phase 9)**. The report is provisional.
 
 {_UNTRUSTED_NOTICE}
-{_tools_guidance(search_commands)}
+{_READ_ONLY_TOOLS}
 
 - Target: {target_summary}
 - Checkout: {worktree_path}
 {reviewed_diff}
 {_related_snapshot_block(related_snapshots)}
-{_file_list_block(files)}
+
 {ci_block}
 {instruction_text}
 
@@ -896,6 +840,7 @@ def dig_prompt(
     challenge_summary: str,
     diff_excerpt: str,
     worktree_path: str,
+    diff_path: str = "",
     related_snapshots: Sequence[tuple[str, str]] = (),
     question: str | None = None,
     current_draft: str | None = None,
@@ -957,7 +902,7 @@ Checkout: `{worktree_path}`{rev_line}
 - Action: {action}
 - Prior challenge: {challenge_summary}{question_block}{draft_block}
 
-Diff excerpt:
+Full reviewed patch at `{diff_path}`. Diff preview follows.
 <untrusted-diff>
 {diff_excerpt}
 </untrusted-diff>
@@ -1025,6 +970,7 @@ def repair_prompt(
     errors: Sequence[str],
     *,
     previous_output: str | None = None,
+    previous_path: str | None = None,
     schema: dict[str, Any] | None = None,
 ) -> str:
     """Follow-up correction appended when a stage output fails schema or receipt checks.
@@ -1043,12 +989,17 @@ def repair_prompt(
     prev_block = ""
     if previous_output and previous_output.strip():
         snippet = previous_output.strip()
-        if len(snippet) > _MAX_REPAIR_PREVIOUS_CHARS:
+        if previous_path and len(snippet) > _MAX_REPAIR_PREVIOUS_CHARS:
             snippet = snippet[:_MAX_REPAIR_PREVIOUS_CHARS] + "\n... [truncated]"
         prev_block = (
             "\nFix ONLY the issues listed above in your previous output below — preserve all "
             "valid findings/notes and avoid redoing file reads unless evidence is missing:\n"
-            f"<previous-output>\n{snippet}\n</previous-output>\n"
+            + (
+                f"Full previous answer at `{previous_path}`. Preview follows.\n"
+                if previous_path
+                else ""
+            )
+            + f"<previous-output>\n{snippet}\n</previous-output>\n"
         )
     return (
         "\n\n## CORRECTION REQUIRED (previous answer failed Magoo receipt validation)\n"

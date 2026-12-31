@@ -79,6 +79,8 @@ def test_nested_and_non_git_paths_are_rejected(repo: Path, tmp_path: Path) -> No
         resolve_related_repositories([nested], primary_repo=repo)
     with pytest.raises(RelatedRepositoryError, match="exact Git repository root"):
         resolve_related_repositories([plain], primary_repo=repo)
+    with pytest.raises(RelatedRepositoryError, match="~magoo-nonexistent-user"):
+        resolve_related_repositories(["~magoo-nonexistent-user/repo"], primary_repo=repo)
 
 
 @pytest.mark.parametrize("kind", ["primary", "ancestor", "descendant"])
@@ -195,10 +197,10 @@ def test_pipeline_passes_related_snapshot_via_read_only_readable_dirs(
     captured: list[Path] = []
 
     def fake_ask(request: AskRequest, **_kwargs: object) -> AskResult:
-        if "blind baseline code review" in request.prompt:
-            assert not request.readable_dirs
+        if "Do not invoke skills" in request.prompt:
+            assert all(not (d / "contract.txt").is_file() for d in request.readable_dirs)
             return _reply(request, {"concerns": [], "no_concerns_reason": "Unchanged contract."})
-        checkout, snap = request.readable_dirs
+        checkout, snap, *_ = request.readable_dirs
         assert (checkout / "app.py").is_file()
         captured.append(snap)
         assert snap != sibling.resolve()
@@ -281,7 +283,8 @@ def test_pipeline_passes_related_snapshot_via_read_only_readable_dirs(
     git("commit", "-qm", "advance the live related repository", cwd=sibling)
 
     def fake_dig(request: AskRequest, **_kwargs: object) -> AskResult:
-        checkout, snap = request.readable_dirs
+        checkout, snap, discussion = request.readable_dirs
+        assert (discussion / "target.diff").read_text() == target.diff
         assert (checkout / "app.py").is_file()
         assert snap != captured[0] and snap != sibling.resolve()
         assert str(snap) in request.prompt

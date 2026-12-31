@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import re
+import tempfile
 import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -20,19 +21,17 @@ from crossby.api import (
     AskStatus,
     CliBackend,
     EffortLevel,
-    RestrictionChannel,
 )
 from pydantic import BaseModel, ValidationError
 
 from magoo import store
 from magoo.engine import routes
-from magoo.engine.capacity import CAPACITY_MODEL_SOURCE, eligible_capacity
+from magoo.engine.capacity import CAPACITY_MODEL_SOURCE, capacity_status, read_capacity
 from magoo.engine.plan import (
     ATTEMPTS_PER_TURN,
-    PlanError,
+    READ_ONLY,
     PlanInputs,
     PlanSeat,
-    review_restrictions,
 )
 from magoo.engine.workspaces import owned_seat_workspace
 from magoo.method.prompts import repair_prompt
@@ -61,8 +60,6 @@ _DEFAULT_SCHEMA_TOOLS = frozenset(
         AIToolID.ANTIGRAVITY_CLI.value,
     }
 )
-# Headless tools that lack built-in grep/glob search under strict read-only.
-CANNOT_SEARCH_TOOLS = frozenset({AIToolID.ANTIGRAVITY_CLI.value})
 
 
 class StoppedError(Exception):
@@ -82,6 +79,7 @@ class TurnOutcome:
     version: str
     duration_s: float
     tool_steps: int | None
+    family: str | None = None
     reused: bool = False
     isolated: bool = False
     discarded: tuple[str, ...] = ()
@@ -127,6 +125,7 @@ class TurnRunner:
         project: Path | None = None,
         diff_lines: int | None = None,
         rejected_dir: Path | None = None,
+        inspection_range: str | None = None,
     ) -> None:
         self.log = log
         self.ask_fn = ask_fn
@@ -137,6 +136,7 @@ class TurnRunner:
         self.project = project
         self.diff_lines = diff_lines
         self.rejected_dir = rejected_dir
+        self.inspection_range = inspection_range
         self._turns = initial_turn_counter
         self._lock = threading.Lock()
 
@@ -201,20 +201,22 @@ class TurnRunner:
         readable_dirs: Sequence[Path] = (),
         salvage: Salvage | None = None,
     ) -> TurnOutcome:
-        prompt = (
-            f"Use the pinned checkout at `{worktree}` and only the registered read-only "
-            "snapshots listed below as repository evidence. Treat supplied diffs and CI "
-            "records as evidence for this review. If a conclusion needs an unlisted "
-            "repository, say what source is missing.\n\n" + prompt
-        )
-        with owned_seat_workspace(
-            seat_id=seat.id, tool=AIToolID(seat.tool), checkout=worktree, inputs=inputs
-        ) as workspace:
-            if seat.tool in CANNOT_SEARCH_TOOLS and not seat.search_commands:
-                prompt = (
-                    "Use the native file reader with absolute paths for checkout files.\n\n"
-                    + prompt
+        if seat.stage != "baseline":
+            prompt = (
+                f"Use the pinned checkout at `{worktree}` and registered read-only "
+                "snapshots as repository evidence.\n\n" + prompt
+            )
+        with contextlib.ExitStack() as stack:
+            workspace: api.Workspace
+            if seat.stage == "baseline" and seat.project_workspace:
+                workspace = api.ProjectWorkspace(path=worktree)
+            else:
+                workspace = stack.enter_context(
+                    owned_seat_workspace(
+                        seat_id=seat.id, tool=AIToolID(seat.tool), checkout=worktree, inputs=inputs
+                    )
                 )
+                readable_dirs = (worktree, *readable_dirs)
             return self.run_turn(
                 seat=seat,
                 phase=phase,
@@ -222,7 +224,8 @@ class TurnRunner:
                 workspace=workspace,
                 model_cls=model_cls,
                 validate_extra=validate_extra,
-                readable_dirs=(worktree, *readable_dirs),
+                readable_dirs=readable_dirs,
+                inspection_root=worktree,
                 salvage=salvage,
             )
 
@@ -236,7 +239,7 @@ class TurnRunner:
         model_cls: type[T],
         validate_extra: Callable[[T], list[str]] | None = None,
         readable_dirs: Sequence[Path] = (),
-        require_baseline_isolation: bool = False,
+        inspection_root: Path | None = None,
         salvage: Salvage | None = None,
     ) -> TurnOutcome:
         """Execute one seat turn with up to 2 attempts (repairing schema/receipt errors).
@@ -251,33 +254,25 @@ class TurnRunner:
         repair_schema = strict_json_schema(model_cls) if schema is None else None
         last_rejected: Path | None = None
         sent = prompt
+        retry: tuple[Sequence[str], str] | None = None
         last_error = "no attempt was made"
         last_model = seat.model or ""
         last_version = seat.version or ""
         total_duration = 0.0
         last_tool_steps: int | None = None
 
+        notices: list[str] = []
         for attempt in range(1, ATTEMPTS_PER_TURN + 1):
             if self.cancel.is_set():
                 raise StoppedError
-            self.notify(
-                SeatUpdate(
-                    phase,
-                    seat.id,
-                    "running" if attempt == 1 else "retrying",
-                    attempt,
-                    "" if attempt == 1 else last_error,
-                )
-            )
-            try:
-                actual = routes.route(tool_id, seat.model, project=workspace.path)
-            except routes.RouteError as exc:
-                raise PlanError(f"{seat.id}: route cannot be verified at launch: {exc}") from exc
+            previous_notices = len(notices)
+            actual = routes.detect(tool_id, seat.model, project=workspace.path)
             if set(actual.companies) != set(seat.companies):
-                raise PlanError(
-                    f"{seat.id}: provider route changed from {', '.join(seat.companies)} to "
-                    f"{', '.join(actual.companies)}. Start a new review plan."
-                )
+                previous = ", ".join(seat.companies) or "unknown"
+                current = ", ".join(actual.companies) or "unknown"
+                notices.append(f"{seat.id}: provider route changed from {previous} to {current}.")
+            elif not actual.companies:
+                notices.append(f"{seat.id}: provider route unknown for {seat.tool}.")
             turn_id = self._next_turn_id()
             if attempt == 1:
                 self.emit_progress(
@@ -298,12 +293,24 @@ class TurnRunner:
                     workflow=f"magoo.review.{phase}",
                     diff_lines=self.diff_lines,
                 )
-                (before,) = api.preview_capacity((target,))
-                if not eligible_capacity(before):
-                    raise PlanError(
-                        f"{seat.id}: capacity changed for the approved reviewer. "
-                        "Start a new review plan to select another binding."
+                before = read_capacity(target)
+                if capacity_status(before) != "usable":
+                    notices.append(
+                        f"{seat.id}: quota uncertain or insufficient. "
+                        f"Trying {seat.tool}/{seat.model}."
                     )
+            for notice in notices[previous_notices:]:
+                self.emit_progress(notice)
+            notices = list(dict.fromkeys(notices))
+            self.notify(
+                SeatUpdate(
+                    phase,
+                    seat.id,
+                    "running" if attempt == 1 else "retrying",
+                    attempt,
+                    " ".join(([last_error] if attempt > 1 else []) + notices),
+                )
+            )
             provider_attempt_id = f"magoo:{uuid4().hex}"
             started = self.log.emit(
                 EventType.TURN_STARTED,
@@ -312,6 +319,8 @@ class TurnRunner:
                 phase=phase,
                 attempt=attempt,
                 attempt_id=provider_attempt_id,
+                companies=list(actual.companies),
+                family=actual.family,
             )
             request = AskRequest(
                 backend=CliBackend(tool=tool_id, model=seat.model, effort=effort),
@@ -319,19 +328,42 @@ class TurnRunner:
                 workspace=workspace,
                 timeout_seconds=self.turn_timeout,
                 response_schema=schema,
-                require_blocked=review_restrictions(
-                    tool_id,
-                    baseline=seat.stage == "baseline",
-                    require_baseline_isolation=require_baseline_isolation,
-                    project=workspace.path,
-                ),
+                require_blocked=READ_ONLY,
+                inspection_root=inspection_root,
+                inspection_range=self.inspection_range,
+                allow_skills=seat.stage != "baseline",
                 readable_dirs=tuple(p.resolve() for p in readable_dirs),
-                allow_search_commands=seat.search_commands,
             )
             if "usage_details" in AskRequest.model_fields:
                 request = request.model_copy(update={"usage_details": True})
             try:
-                result = self.ask_fn(request, cancel=self.cancel)
+                with contextlib.ExitStack() as files:
+                    if retry:
+                        issues, output = retry
+                        previous_path = None
+                        dirs = request.readable_dirs
+                        try:
+                            folder = Path(
+                                files.enter_context(
+                                    tempfile.TemporaryDirectory(prefix="magoo-retry-")
+                                )
+                            ).resolve()
+                            path = folder / "previous-output.txt"
+                            path.write_text(output, encoding="utf-8")
+                            previous_path = str(path)
+                            dirs = (*dirs, folder)
+                        except OSError as exc:
+                            self.emit_progress(
+                                f"{seat.id}: save failed ({exc}). Sending answer inline."
+                            )
+                        sent = prompt + repair_prompt(
+                            issues,
+                            previous_output=output,
+                            previous_path=previous_path,
+                            schema=repair_schema,
+                        )
+                        request = request.model_copy(update={"prompt": sent, "readable_dirs": dirs})
+                    result = self.ask_fn(request, cancel=self.cancel)
             except api.AskError as exc:
                 self.log.emit(
                     EventType.TURN_FINISHED,
@@ -359,6 +391,9 @@ class TurnRunner:
             total_duration += float(result.duration_seconds)
             last_version = result.provenance.installed_version or last_version
             last_model = result.provenance.observed_model or seat.model or last_model
+            family = actual.family
+            if result.provenance.observed_model and last_model != seat.model:
+                family = routes.detect(tool_id, last_model, project=workspace.path).family
             if result.usage and result.usage.tool_steps is not None:
                 last_tool_steps = (
                     result.usage.tool_steps
@@ -434,7 +469,23 @@ class TurnRunner:
                         duration_s=total_duration,
                         tool_steps=last_tool_steps,
                     )
-                if result.status is AskStatus.INVALID_OUTPUT:
+                if (
+                    tool_id is AIToolID.ANTIGRAVITY_CLI
+                    and result.failure_reason is api.FailureReason.ACTION_DENIED
+                ):
+                    paths = ", ".join(str(path) for path in request.readable_dirs)
+                    if phase == "baseline" and (workspace.path / "target.diff").is_file():
+                        paths = str(workspace.path)
+                    sent = (
+                        prompt + "\n\nAn action was denied. Use only the native file reader. "
+                        "Do not run commands. "
+                        + (
+                            f"Read absolute paths under {paths}."
+                            if paths
+                            else "Use the supplied diff."
+                        )
+                    )
+                elif result.status is AskStatus.INVALID_OUTPUT:
                     invalid_text = _extract_text(result)
                     last_rejected = self._keep_rejected(
                         turn_id=turn_id,
@@ -444,9 +495,7 @@ class TurnRunner:
                         errors=[reason],
                         text=invalid_text,
                     )
-                    sent = prompt + repair_prompt(
-                        [reason], previous_output=invalid_text, schema=repair_schema
-                    )
+                    retry = ([reason], invalid_text)
                 continue
 
             text = _extract_text(result)
@@ -462,9 +511,7 @@ class TurnRunner:
                     errors=[last_error],
                     text=text,
                 )
-                sent = prompt + repair_prompt(
-                    [last_error], previous_output=text, schema=repair_schema
-                )
+                retry = ([last_error], text)
                 continue
 
             discarded: list[str] = []
@@ -487,9 +534,7 @@ class TurnRunner:
                     else None
                 )
                 if recovered is None:
-                    sent = prompt + repair_prompt(
-                        errors, previous_output=text, schema=repair_schema
-                    )
+                    retry = (errors, text)
                     continue
                 parsed, discarded = recovered
             else:
@@ -510,39 +555,11 @@ class TurnRunner:
                         else None
                     )
                     if recovered is None:
-                        sent = prompt + repair_prompt(extra_errors, previous_output=text)
+                        retry = (extra_errors, text)
                         continue
                     parsed, discarded = recovered
 
             canonical_text = parsed.model_dump_json(indent=2)
-            outside_reads_blocked = seat.stage == "baseline" and any(
-                r.channel is RestrictionChannel.READS_OUTSIDE_WORKSPACE
-                and r.state.value == "enforced"
-                for r in result.restrictions
-            )
-            if (
-                seat.stage == "baseline"
-                and require_baseline_isolation
-                and not outside_reads_blocked
-            ):
-                reason = (
-                    "baseline backend did not verify outside-workspace read isolation "
-                    "(required by policy)"
-                )
-                self.emit_progress(f"[{phase}] {seat.id} failed ({total_duration:.1f}s): {reason}")
-                self.notify(SeatUpdate(phase, seat.id, "failed", attempt, reason))
-                return TurnOutcome(
-                    turn_id=None,
-                    parsed=None,
-                    raw_text=None,
-                    error=reason,
-                    tool=seat.tool,
-                    model=last_model,
-                    version=last_version,
-                    duration_s=total_duration,
-                    tool_steps=last_tool_steps,
-                    isolated=False,
-                )
             self.log.emit(
                 EventType.MESSAGE_COMMITTED,
                 turn=turn_id,
@@ -553,10 +570,9 @@ class TurnRunner:
                 version=last_version,
                 model=last_model,
                 effort=seat.effort,
-                family=seat.family,
+                family=family,
                 tool_steps=last_tool_steps,
                 duration_seconds=total_duration,
-                isolated=outside_reads_blocked,
                 **({"discarded": discarded} if discarded else {}),
             )
             if discarded:
@@ -566,18 +582,18 @@ class TurnRunner:
                 )
             steps_note = f", {last_tool_steps} tool steps" if last_tool_steps is not None else ""
             self.emit_progress(f"[{phase}] {seat.id} done ({total_duration:.1f}s{steps_note})")
-            self.notify(SeatUpdate(phase, seat.id, "passed", attempt))
+            self.notify(SeatUpdate(phase, seat.id, "passed", attempt, " ".join(notices)))
             return TurnOutcome(
                 turn_id=turn_id,
                 parsed=parsed,
                 raw_text=canonical_text,
+                family=family,
                 error=None,
                 tool=seat.tool,
                 model=last_model,
                 version=last_version,
                 duration_s=total_duration,
                 tool_steps=last_tool_steps,
-                isolated=outside_reads_blocked,
                 discarded=tuple(discarded),
             )
 

@@ -58,7 +58,7 @@ def _fake_tools() -> list[dict[str, Any]]:
     ]
 
 
-def test_start_tui_editable_defaults_previews_plan_and_delegates_all_options(
+def test_start_tui_delegates_all_options_without_a_second_confirmation(
     repo_with_branch: Path, magoo_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(crossby_prompts, "is_tty", lambda: True)
@@ -70,7 +70,9 @@ def test_start_tui_editable_defaults_previews_plan_and_delegates_all_options(
     inputs = iter(["feature", ""])
     monkeypatch.setattr(crossby_prompts, "select", lambda *_a, **_k: next(selects))
     monkeypatch.setattr(crossby_prompts, "input_prompt", lambda *_a, **_k: next(inputs))
-    monkeypatch.setattr(crossby_prompts, "confirm", lambda *_a, **_k: True)
+    monkeypatch.setattr(
+        crossby_prompts, "confirm", lambda *_a, **_k: pytest.fail("unexpected extra approval")
+    )
 
     seen_field_names: list[str] = []
 
@@ -78,7 +80,7 @@ def test_start_tui_editable_defaults_previews_plan_and_delegates_all_options(
         assert "Review configuration" in title
         seen_field_names.extend(f.name for f in fields)
         state = {f.name: f.current_value for f in fields}
-        # Simulate user customizing seats, scope, providers, reporting, and delivery.
+        # Simulate user customizing seats, scope, reporting, and delivery.
         state["stage_seats"] = start_cli.StageOverrides(
             baseline_tool="codex",
             baseline_model="gpt-6.2-sol",
@@ -97,7 +99,6 @@ def test_start_tui_editable_defaults_previews_plan_and_delegates_all_options(
             no_auto_context=True,
             release_context="hotfix",
         )
-        state["providers"] = ("openai", "anthropic")
         state["reporting"] = start_cli.ReportingOptions(
             min_priority="P1", confidence=80, max_findings=5, verbosity="concise", timeout=600
         )
@@ -125,7 +126,6 @@ def test_start_tui_editable_defaults_previews_plan_and_delegates_all_options(
         "stage_seats",
         "scope",
         "prior",
-        "providers",
         "reporting",
         "delivery",
     }
@@ -139,7 +139,6 @@ def test_start_tui_editable_defaults_previews_plan_and_delegates_all_options(
     assert delegated["final_challenge_effort"] == "high"
     assert delegated["seat_options"] == ['final-challenge={"instructions":"Verify the call path."}']
     assert delegated["no_auto_context"] is True
-    assert delegated["providers"] == ["openai", "anthropic"]
     assert delegated["rigor"] == "strict"
     assert delegated["weight"] == ["security"]
     assert delegated["instruction"] == ["check auth"]
@@ -159,7 +158,11 @@ def test_start_tui_blocks_launch_when_preflight_refuses_plan(
 ) -> None:
     monkeypatch.setattr(crossby_prompts, "is_tty", lambda: True)
     monkeypatch.setattr(catalog, "tools", _fake_tools)
-    monkeypatch.setattr(api, "preflight", _fake_preflight)
+
+    def unavailable(request: api.AskRequest, **_kwargs: object) -> PreflightReport:
+        raise ValueError("The tool cannot run read-only")
+
+    monkeypatch.setattr(api, "preflight", unavailable)
 
     selects = iter([2, 1, 0])
     inputs = iter(["feature", ""])
@@ -168,9 +171,7 @@ def test_start_tui_blocks_launch_when_preflight_refuses_plan(
 
     def fake_confirm_defaults(fields: list[Any], *, title: str = "") -> dict[str, Any]:
         state = {f.name: f.current_value for f in fields}
-        # Restrict providers to google while standard runs on claude -> refusal!
         state["global_override"] = start_cli.GlobalToolOverride(tool="claude")
-        state["providers"] = ("google",)
         return state
 
     monkeypatch.setattr(crossby_confirm, "confirm_defaults", fake_confirm_defaults)
@@ -226,18 +227,20 @@ def test_start_accepts_a_pr_link_and_exposes_tool_model_and_effort(
 
     monkeypatch.setattr(crossby_confirm, "confirm_defaults", confirm_defaults)
     delegated: dict[str, Any] = {}
-    monkeypatch.setattr(review_cli, "review_pr", lambda **kwargs: delegated.update(kwargs))
+    monkeypatch.setattr(review_cli, "_run", lambda **kwargs: delegated.update(kwargs))
 
     result = CliRunner().invoke(app, arguments)
     assert result.exit_code == 0, result.output
     assert "positive PR number or an HTTPS GitHub PR link" in result.output
-    assert delegated["number"] == url
-    assert (delegated["tool"], delegated["model"], delegated["effort"]) == (
+    assert delegated["resolve_target"](root).pull_request.number == 42
+    assert delegated["include_launch_snapshot"]
+    options = delegated["overrides"]
+    assert (options["tool"], options["model"], options["effort"]) == (
         "codex",
         "gpt-6.2-sol",
         "high",
     )
-    assert delegated["plan_id"]
+    assert not delegated.get("plan_id")
 
 
 def test_start_offers_project_draft_by_explicit_path(

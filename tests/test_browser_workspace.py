@@ -8,9 +8,8 @@ from datetime import UTC, datetime, timedelta
 from functools import partial
 from http.client import HTTPConnection
 from pathlib import Path
-from queue import Queue
 from subprocess import CompletedProcess, TimeoutExpired
-from threading import Event, Thread
+from threading import Condition, Event, Thread
 from types import SimpleNamespace
 from typing import Any
 
@@ -36,7 +35,7 @@ from magoo.method.lenses import LENSES
 from magoo.recipes import loader, starter_defaults
 from magoo.report import walk
 from magoo.review_events import ConversationEvent, EventType
-from magoo.targets import branch, discussion, pr
+from magoo.targets import branch, pr
 from magoo.targets.base import PullRequestIdentity
 from magoo.ui import pull_requests, review_requests, workspace
 from magoo.ui.execution import estimate
@@ -45,7 +44,7 @@ from magoo.ui.server import ReviewServer
 
 def _ask(request: AskRequest, **kwargs: Any) -> AskResult:
     prompt = request.prompt
-    if "blind baseline code review" in prompt:
+    if "Do not invoke skills" in prompt:
         payload = _baseline_payload()
     elif "Final Challenge (Phase 9)" in prompt:
         payload = _final_challenge_payload(prompt)
@@ -63,17 +62,6 @@ def _ask(request: AskRequest, **kwargs: Any) -> AskResult:
 def services(
     repo_with_branch: Path, magoo_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[dict[str, str], list[dict[str, object]]]:
-    monkeypatch.setattr(
-        discussion,
-        "_read",
-        lambda url: {
-            "state": "OPEN",
-            "headRefOid": "abc",
-            "reviewThreads": {"nodes": [], "totalCount": 0},
-            "reviews": {"nodes": [], "totalCount": 0},
-            "comments": {"nodes": [], "totalCount": 0},
-        },
-    )
     target = branch.resolve(repo_with_branch, "feature")
     target.kind = "pr"
     target.label = "#123 Add div"
@@ -118,7 +106,7 @@ def services(
 @pytest.fixture
 def server(repo_with_branch: Path, services: object) -> Iterator[ReviewServer]:
     with ReviewServer(repo_with_branch) as web:
-        thread = Thread(target=web.serve_forever)
+        thread = Thread(target=web.serve_forever, kwargs={"poll_interval": 0.01})
         thread.start()
         try:
             yield web
@@ -498,9 +486,8 @@ def test_browser_preview_can_change_a_saved_backend(server: ReviewServer, magoo_
     job = server.workspace.tabs[1].snapshot()
     assert job["status"] == "ready", job
     assert "Companies on route: Anthropic" in job["plan"]
-    assert "per-run backend choice; configured provider limits apply" in job["plan"]
     saved = starter_defaults.read(magoo_home)["quick"]
-    assert saved["providers"] == ["cursor"]
+    assert "providers" not in saved
     assert saved["seats"]["baseline"]["tool"] == "cursor"
 
 
@@ -534,7 +521,7 @@ def test_browser_recipe_review_and_exact_post_workflow(
     assert status == 200
     assert editor["lenses"][0]["id"] == "correctness"
     assert editor["project_lenses"] == []
-    assert any(item["id"] == "anthropic" for item in editor["companies"])
+    assert "companies" not in editor
     status, saved_lens = _request(
         server,
         "/api/lens",
@@ -714,7 +701,61 @@ def test_browser_recipe_review_and_exact_post_workflow(
     assert len(posted) == 1
 
 
-def test_cross_repository_preview_pins_launch_snapshot_before_start(
+@pytest.mark.parametrize("fail", [False, True])
+def test_stop_during_direct_start_skips_the_review(
+    server: ReviewServer, monkeypatch: pytest.MonkeyPatch, fail: bool
+) -> None:
+    entered = Event()
+    release = Event()
+    original = workspace.pr.resolve
+
+    def paused(*args):
+        entered.set()
+        assert release.wait(5)
+        if fail:
+            raise RuntimeError("PR lookup failed")
+        return original(*args)
+
+    monkeypatch.setattr(workspace.pr, "resolve", paused)
+    try:
+        assert (
+            _request(server, "/api/start", {"tab": 1, "target": "123", "tool": "claude"})[0] == 202
+        )
+        assert entered.wait(5)
+        assert _request(server, "/api/stop", {"tab": 1})[0] == 200
+        tab = server.workspace.tabs[1]
+        assert tab.job["status"] == "stopped"
+        worker = tab.worker
+        assert worker is not None
+        if fail:
+            options = {"tab": 1, "kind": "branch", "target": "feature", "tool": "claude"}
+            assert _request(server, "/api/preview", options)[0] == 202
+            assert worker in server.workspace._workers
+    finally:
+        release.set()
+    worker.join(timeout=5)
+    assert not worker.is_alive()
+    _wait_for_worker(server)
+    assert tab.job["status"] == ("ready" if fail else "stopped")
+    assert store.run_ids(server.workspace.root) == []
+
+
+def test_direct_start_runs_once_without_a_preview(
+    server: ReviewServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unavailable(run_id: int) -> None:
+        raise OSError("Run list unavailable")
+
+    monkeypatch.setattr(server.workspace, "_run", unavailable)
+    options = {"tab": 1, "target": "123", "tool": "claude"}
+    assert _request(server, "/api/start", options)[0] == 202
+    _wait_for_worker(server)
+    job = server.workspace.review_tabs()[0]
+    assert job["status"] == "done", job
+    assert store.run_ids(server.workspace.root) == [job["run"]]
+
+
+def test_cross_repository_preview_refreshes_launch_snapshot_before_start(
     server: ReviewServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = server.workspace.root
@@ -740,19 +781,18 @@ def test_cross_repository_preview_pins_launch_snapshot_before_start(
     git("commit", "-qm", "Advance launch context after preview", cwd=root)
 
     def ask(request: AskRequest, **kwargs: Any) -> AskResult:
-        if "blind baseline code review" not in request.prompt:
+        if "Do not invoke skills" not in request.prompt:
             (source,) = (
-                path for path in request.readable_dirs if path.name == snapshot.snapshot_id
+                path for path in request.readable_dirs if (path / launch_file.name).is_file()
             )
-            assert (source / launch_file.name).read_text(
-                encoding="utf-8"
-            ) == "reviewed launch context\n"
+            assert (source / launch_file.name).read_text(encoding="utf-8") == "new launch context\n"
         return _ask(request, **kwargs)
 
     monkeypatch.setattr(pipeline, "execute_run", partial(pipeline.execute_run, ask=ask))
     assert _request(server, "/api/start", {"tab": 1, "preview": tab.job["preview"]})[0] == 202
     _wait_for_worker(server)
     assert tab.job["status"] == "done", tab.job
+    assert "related repositories" in tab.job["refresh"]
 
 
 def test_browser_report_distinguishes_incomplete_and_unverified_runs(server: ReviewServer) -> None:
@@ -1007,7 +1047,7 @@ def test_browser_resumes_an_incomplete_run_from_its_completed_stages(
                     failure_reason=api.FailureReason.RATE_LIMITED,
                     delivery="prompt",
                 )
-        elif "blind baseline code review" in prompt or "Phases 2-4" in prompt:
+        elif "Do not invoke skills" in prompt or "Phases 2-4" in prompt:
             stages.append("stage 1")
         return _ask(request, **kwargs)
 
@@ -1125,6 +1165,13 @@ def test_browser_follow_up_rechecks_findings_after_the_pr_moves(
     status, stale = _request(server, "/api/preview-post", {"run": first, "bodies": {"F1": "Fix"}})
     assert status == 400 and "follow-up review of the new commits" in stale["error"]
 
+    status, summary = _request(
+        server, "/api/preview-post", {"run": first, "event": "COMMENT", "summary": True}
+    )
+    assert status == 200, summary
+    assert moved_status["reviewed_head"] in summary["markdown"]
+    assert moved_status["current_head"] in summary["markdown"]
+    assert summary["items"] == 0 and summary["event"] == "COMMENT"
     # A follow-up must point at a completed review of the same pull request.
     assert _request(server, "/api/follow-up", {"tab": 1, "run": 999})[0] == 400
     options = {"tab": 1, "target": "123", "tool": "claude", "prior": 999}
@@ -1151,7 +1198,7 @@ def test_browser_follow_up_rechecks_findings_after_the_pr_moves(
         prompt = request.prompt
         if "Final Challenge (Phase 9)" in prompt:
             payload = _final_challenge_payload(prompt)
-        elif "blind baseline code review" in prompt:
+        elif "Do not invoke skills" in prompt:
             payload = {"concerns": [], "no_concerns_reason": "The guard handles zero."}
         elif "Phases 2-4" in prompt:
             payload = _reviewer_payload(list(LENSES), with_finding=False)
@@ -1283,13 +1330,17 @@ def test_review_tabs_run_concurrently_with_separate_cancellation_and_previews(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     execute = pipeline.execute_run
-    entered: Queue[store.RunFolder] = Queue()
+    entered = Condition()
+    reviews: dict[int, store.RunFolder] = {}
     release = Event()
 
     def gated_review(run: store.RunFolder, **kwargs: Any) -> pipeline.SessionResult:
+        # Several seats can reach the provider together for a single review.
         def ask(request: AskRequest, **options: Any) -> AskResult:
-            if "blind baseline code review" in request.prompt:
-                entered.put(run)
+            if "Do not invoke skills" in request.prompt:
+                with entered:
+                    reviews[run.id] = run
+                    entered.notify()
                 assert release.wait(15)
             return _ask(request, **options)
 
@@ -1318,8 +1369,15 @@ def test_review_tabs_run_concurrently_with_separate_cancellation_and_previews(
                 == 202
             )
 
-        runs = [entered.get(timeout=10), entered.get(timeout=10)]
-        assert len({run.id for run in runs}) == 2
+        with entered:
+            ready = entered.wait_for(lambda: len(reviews) == 2, timeout=10)
+            runs = list(reviews.values())
+        if not ready:
+            states = [
+                (tab["tab"], tab["status"], tab.get("message"))
+                for tab in server.workspace.review_tabs()
+            ]
+            pytest.fail(f"Both reviews must reach the provider together, got {states}")
         assert all(run.worktree.is_dir() for run in runs)
         assert _request(server, "/api/close-tab", {"tab": 1})[0] == 400
         assert _request(server, "/api/stop", {"tab": 1})[0] == 200
@@ -1547,14 +1605,11 @@ def test_browser_explicit_approve_clean_run_and_request_changes_confirmation(
     status, drafts = _request(server, f"/api/drafts?run={run_id}")
     assert status == 200, drafts
     held_summary = drafts["approval_summary"]["markdown"]
-    assert (
-        "**Bottom line:** No open findings met the reporting policy. P0: 0 · P1: 0 · P2: 0"
-        in held_summary
-    )
-    assert (
-        "and found no open findings that met the reporting policy. "
-        "The reporting policy held back 1 finding."
-    ) in held_summary
+    assert "**Bottom line:** 1 finding to fix before merge. P0: 0 · P1: 1" in held_summary
+    assert "The reporting policy held back 1 finding." in held_summary
+    (draft,) = drafts["comments"]
+    assert draft["id"] == held["id"] and not draft["preselected"]
+    assert draft["held_reason"] == "confidence 0.5 is below 0.8"
     assert "Nothing to change to merge." not in held_summary
 
 

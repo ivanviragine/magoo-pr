@@ -6,7 +6,7 @@ A target answers four questions, and nothing else:
 2. **Where do I stand to look at it?** — a git ref the sandbox checks out.
 3. **What does the author claim it does?** — title/body/commits, the intent to
    test the diff against.
-4. **Which repository tree may configure it?** — an immutable trusted revision.
+4. **Which repository tree may configure it?** — the checkout or a pinned base.
 
 Keeping targets this thin is what lets ``pr``, ``local``, ``branch`` and
 ``stash`` share one review pipeline: each resolves differently, but downstream
@@ -25,15 +25,11 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True, slots=True)
 class TrustedSource:
-    """Immutable repository tree allowed to configure a review.
-
-    The candidate checkout is deliberately absent from this contract.  A
-    target resolves moving refs once, then names the exact commit whose
-    repository-owned configuration and review context may be trusted.
-    """
+    """Select the local checkout or pin configuration to the comparison revision."""
 
     revision: str
     description: str
+    local: bool = False
 
 
 @dataclass(slots=True)
@@ -98,7 +94,7 @@ class ReviewTarget:
     :attr:`patch` is set (local/stash), and already present otherwise."""
 
     trusted_source: TrustedSource
-    """Pinned tree from which project configuration and context may be read."""
+    """Checkout or pinned revision used for project configuration and context."""
 
     patch: bytes | None = None
     """Raw patch to apply inside the sandbox, for targets whose changes are not yet

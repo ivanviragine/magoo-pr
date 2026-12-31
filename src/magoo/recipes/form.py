@@ -11,17 +11,6 @@ from magoo.method.lenses import LENS_DEFINITIONS, LENSES
 from magoo.recipes.loader import RecipeError, parse_recipe
 from magoo.recipes.models import Recipe, Seat
 
-COMPANIES: tuple[tuple[str, str], ...] = (
-    ("anthropic", "Anthropic"),
-    ("openai", "OpenAI"),
-    ("google", "Google"),
-    ("amazon", "Amazon"),
-    ("microsoft", "Microsoft"),
-    ("github", "GitHub"),
-    ("cursor", "Cursor"),
-    ("xai", "xAI"),
-)
-
 LENS_LABELS: dict[str, str] = {
     "correctness": "Correctness",
     "error-handling": "Error handling",
@@ -47,11 +36,6 @@ def lens_choices() -> list[dict[str, str]]:
     ]
 
 
-def company_choices() -> list[dict[str, str]]:
-    """Provider companies the recipe form can allow."""
-    return [{"id": slug, "label": label} for slug, label in COMPANIES]
-
-
 class _FormModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -69,6 +53,7 @@ class SeatForm(_FormModel):
 
 
 class ReviewerForm(SeatForm):
+    tests: list[str] = Field(default_factory=list)
     id: str = "reviewer"
     lenses: Literal["all"] | list[str] = "all"
     lens_instructions: dict[str, str] = Field(default_factory=dict)
@@ -88,14 +73,12 @@ class ReportingForm(_FormModel):
 
 class RecipeForm(_FormModel):
     description: str = ""
-    providers: list[str] | None = None
     baseline: SeatForm | None = None
     reviewers: list[ReviewerForm] = Field(min_length=1)
     challenger: ChallengerForm = Field(default_factory=ChallengerForm)
     synthesizer: SeatForm | None = None
     final_challenge: SeatForm | None = None
     combine_challenge_and_classify: bool = False
-    require_baseline_isolation: bool = False
     turn_timeout: str = "15m"
     reporting: ReportingForm = Field(default_factory=ReportingForm)
 
@@ -116,7 +99,6 @@ def recipe_form(recipe: Recipe) -> dict[str, Any]:
     """JSON the recipe form fills in from a validated recipe."""
     return {
         "description": recipe.description,
-        "providers": None if recipe.providers is None else list(recipe.providers),
         "baseline": None if recipe.baseline is None else _seat_form(recipe.baseline),
         "reviewers": [_reviewer_form(reviewer) for reviewer in recipe.reviewers],
         "challenger": {**_seat_form(recipe.challenger), "rigor": recipe.challenger.rigor},
@@ -127,7 +109,6 @@ def recipe_form(recipe: Recipe) -> dict[str, Any]:
             else _seat_form(recipe.final_challenge, inherit=True)
         ),
         "combine_challenge_and_classify": recipe.combine_challenge_and_classify,
-        "require_baseline_isolation": recipe.require_baseline_isolation,
         "turn_timeout": format_timeout(recipe.turn_timeout),
         "reporting": {
             "min_priority": recipe.reporting.min_priority,
@@ -172,16 +153,12 @@ def _reviewer_form(seat: Any) -> dict[str, Any]:
         "id": seat.id,
         "lenses": lenses,
         "lens_instructions": dict(seat.lens_instructions),
+        "tests": list(seat.tests),
     }
 
 
 def _document(form: RecipeForm, *, name: str) -> dict[str, Any]:
     document: dict[str, Any] = {"name": name, "description": form.description.strip()}
-    if form.providers is not None:
-        providers = [item.strip().lower() for item in form.providers if item.strip()]
-        if not providers:
-            raise RecipeError("Choose at least one company, or allow any company.")
-        document["providers"] = providers
     document["baseline"] = None if form.baseline is None else _seat_document(form.baseline)
     document["reviewers"] = [_reviewer_document(reviewer) for reviewer in form.reviewers]
     challenger = _seat_document(form.challenger)
@@ -193,8 +170,6 @@ def _document(form: RecipeForm, *, name: str) -> dict[str, Any]:
         document["final_challenge"] = _seat_document(form.final_challenge, inherit=True)
     if form.combine_challenge_and_classify:
         document["combine_challenge_and_classify"] = True
-    if form.require_baseline_isolation:
-        document["require_baseline_isolation"] = True
     document["turn_timeout"] = form.turn_timeout.strip() or "15m"
     reporting: dict[str, Any] = {
         "min_priority": form.reporting.min_priority,
@@ -231,6 +206,8 @@ def _reviewer_document(seat: ReviewerForm) -> dict[str, Any]:
     data = {"id": seat.id.strip(), **_seat_document(seat)}
     chosen = "all" if lenses == "all" else [item.strip() for item in lenses if item.strip()]
     data["lenses"] = chosen
+    if seat.tests:
+        data["tests"] = seat.tests
     assigned = set(LENSES) if chosen == "all" else set(chosen)
     custom = {
         slug: text.strip()

@@ -61,6 +61,7 @@ def _seed_pr_run(
     tmp_path: Path,
     *,
     priority: str = "P1",
+    confidence: int = 95,
     comparison_base_sha: str | None = None,
 ) -> store.RunFolder:
     target = branch_target.resolve(repo_with_branch, "feature")
@@ -93,7 +94,7 @@ def _seed_pr_run(
 
     def fake_ask(request: AskRequest, **_kwargs: object) -> AskResult:
         payload: dict[str, object]
-        if "blind baseline code review" in request.prompt:
+        if "Do not invoke skills" in request.prompt:
             payload = {"concerns": [], "no_concerns_reason": "No baseline findings."}
         elif "Final Challenge (Phase 9)" in request.prompt:
             payload = {
@@ -160,7 +161,7 @@ def _seed_pr_run(
                         "priority": priority,
                         "severity": "Major",
                         "introduced": "introduced",
-                        "confidence": 95,
+                        "confidence": confidence,
                         "location": "app.py:6",
                         "side": "RIGHT",
                         "quote": "return a / b",
@@ -213,6 +214,80 @@ def test_resume_completed_review_keeps_saved_blocking_exit_code(
     assert folder.events.read_bytes() == events
 
 
+@pytest.mark.parametrize(("priority", "code"), [("P0", 2), ("P1", 1), ("P3", 0)])
+def test_held_findings_remain_selectable_and_blockers_count(
+    repo_with_branch: Path, magoo_home: Path, tmp_path: Path, priority: str, code: int
+) -> None:
+    from magoo.findings.evidence import dismiss_finding
+    from magoo.report import post
+
+    run = _seed_pr_run(repo_with_branch, tmp_path, priority=priority, confidence=60)
+    report = store.read_json(run.report_json)
+    assert report["findings"] == [] and report["held_count"] == 1
+    assert report["held_blockers"] == int(code != 0)
+    assert report["counts"][priority] == int(code != 0)
+    assert run.read_state()["exit_code"] == code
+    assert post._select_findings(load_outcome(run), None) == []
+    runner = CliRunner()
+    args = ["post", "last", "-C", str(repo_with_branch), "--finding", "F1", "--markdown"]
+    preview = runner.invoke(app, args)
+    assert preview.exit_code == 0, preview.output
+    assert "Division by zero" in preview.output
+    assert not run.posts.exists()
+    dismiss_finding(run, "F1", "handled separately")
+    assert runner.invoke(app, args).exit_code != 0
+    resumed = runner.invoke(app, ["resume", str(run.id), "-C", str(repo_with_branch), "--json"])
+    assert resumed.exit_code == 0 and json.loads(resumed.stdout)["held_blockers"] == 0
+
+
+def test_resolve_persists_author_decision(
+    repo_with_branch: Path, magoo_home: Path, tmp_path: Path
+) -> None:
+    run = _seed_pr_run(repo_with_branch, tmp_path)
+    result = CliRunner().invoke(
+        app, ["resolve", "F1", "-C", str(repo_with_branch), "--note", "Fixed elsewhere"]
+    )
+    assert result.exit_code == 0, result.output
+    outcome = load_outcome(run)
+    for finding in [outcome.get("F1"), *[f for f in outcome.raw_findings if f.id == "F1"]]:
+        assert finding.status == "resolved" and finding.resolved_evidence is None
+        assert finding.author_resolution and finding.author_resolution.text == "Fixed elsewhere"
+
+
+def test_commit_summary_and_optional_dismissal(
+    repo_with_branch: Path, magoo_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = _seed_pr_run(repo_with_branch, tmp_path)
+    current = "new-head"
+    posted = []
+    monkeypatch.setattr(
+        walk_mod,
+        "fetch_delivery_snapshot",
+        lambda *_: walk_mod.DeliverySnapshot(current, "base-sha-1", []),
+    )
+    monkeypatch.setattr(
+        walk_mod, "post_review", lambda _root, _identity, payload: posted.append(payload)
+    )
+    runner = CliRunner()
+    args = ["post", "last", "-C", str(repo_with_branch), "--summary-only", "--json"]
+    result = runner.invoke(app, args)
+    assert result.exit_code == 0, result.output
+    preview = json.loads(result.stdout)
+    assert "head-sha-1" in preview["markdown"] and "new-head" in preview["markdown"]
+    assert "--summary-only" in preview["confirm_command"]
+    current = "latest-head"
+    assert runner.invoke(app, [*args, "--confirm", preview["digest"]]).exit_code != 0
+    assert runner.invoke(app, [*args, "--event", "approve"]).exit_code != 0
+    assert not posted
+    preview = json.loads(runner.invoke(app, args).stdout)
+    assert runner.invoke(app, [*args, "--confirm", preview["digest"]]).exit_code == 0
+    (payload,) = posted
+    assert payload["event"] == "COMMENT" and not payload["comments"]
+    assert payload["commit_id"] == current and "head-sha-1" in payload["body"]
+    assert runner.invoke(app, ["dismiss", "F1", "-C", str(repo_with_branch)]).exit_code == 0
+    assert load_outcome(run).get("F1").status == "dismissed"
+
+
 def test_reports_show_findings_held_back_by_policy(
     repo_with_branch: Path, magoo_home: Path, tmp_path: Path
 ) -> None:
@@ -260,7 +335,7 @@ def test_recipe_list_exposes_a_new_project_recipe_by_path(repo: Path, magoo_home
     assert "name: ci" in shown.stdout
 
 
-def test_recipe_catalog_exposes_only_named_settings_from_trusted_files(
+def test_recipe_catalog_uses_current_named_settings_without_instructions(
     repo: Path, magoo_home: Path
 ) -> None:
     runner = CliRunner()
@@ -273,17 +348,17 @@ def test_recipe_catalog_exposes_only_named_settings_from_trusted_files(
     )
     git("add", str(recipe), cwd=repo)
     git("commit", "-m", "Project recipe", cwd=repo)
-    recipe.write_text("name: standard\ndescription: Uncommitted\n")
+    recipe.write_text(recipe.read_text().replace("Committed", "Uncommitted"))
     (folder / "draft.yml").write_text("name: draft\n")
     listed = runner.invoke(app, ["recipe", "list", "-C", str(repo), "--details", "--json"])
     assert listed.exit_code == 0, listed.output
     parsed = json.loads(listed.stdout)
     assert parsed["schema_version"] == 1
     entries = {item["name"]: item for item in parsed["recipes"]}
-    assert "draft" not in entries and "quick" in entries
+    assert "draft" in entries and "quick" in entries
     assert len(entries) == len(parsed["recipes"])
     assert entries["standard"]["source"] == "project"
-    assert entries["standard"]["description"] == "Committed"
+    assert entries["standard"]["description"] == "Uncommitted"
     assert [seat["id"] for seat in entries["standard"]["seats"]] == [
         "baseline",
         "careful",
@@ -442,7 +517,7 @@ def test_runs_report_note_dismiss_explain_recipe_and_setup(
         app, ["explain", "-r", "deep", "--stage", "baseline", "-C", str(repo_with_branch)]
     )
     assert exp_res.exit_code == 0
-    assert "blind baseline" in exp_res.stdout.lower()
+    assert "Do not invoke skills" in exp_res.stdout
 
     rec_list = runner.invoke(app, ["recipe", "list", "-C", str(repo_with_branch), "--json"])
     assert rec_list.exit_code == 0
@@ -477,7 +552,7 @@ def test_report_opens_failed_gate_diagnostics_without_replacing_findings(
 
     result = CliRunner().invoke(app, ["report", "last", "--open", "-C", str(repo_with_branch)])
 
-    assert result.exit_code == 1
+    assert result.exit_code == 4
     diagnostic = folder.path / "report-incomplete.html"
     assert opened == [diagnostic.as_uri()]
     report = diagnostic.read_text(encoding="utf-8")
@@ -548,7 +623,7 @@ def test_tools_report_open_setup_global_and_interactive_recipe_wizard(
 
     copilot_setup = runner.invoke(app, ["setup", "--skills-only", "--global", "--tool", "copilot"])
     assert copilot_setup.exit_code == 0, copilot_setup.output
-    for name in ("magoo", "magoo-recipe", "magoo-light"):
+    for name in ("magoo", "magoo-recipe", "magoo-ask"):
         assert (fake_home / ".copilot" / "skills" / name / "SKILL.md").is_file()
     assert not (fake_home / ".github").exists()
 
@@ -574,7 +649,6 @@ def test_tools_report_open_setup_global_and_interactive_recipe_wizard(
             2,  # final challenge effort -> high
             2,  # reporting min_priority -> P2
             1,  # reporting verbosity -> standard
-            1,  # providers -> lock to inferred companies
         ]
     )
     multi_selects = iter([[3]])  # security lens
@@ -628,6 +702,107 @@ def test_post_increased_cap_preserves_edits_and_adds_missing_inline_drafts(
     assert "#### `util.py:2` (RIGHT)" in expanded.stdout
     assert "```suggestion\n    return None\n```" in expanded.stdout
     assert folder.comments_draft_md.read_text(encoding="utf-8") == saved
+
+
+def test_explicit_batches_resume_after_rejection_and_reconcile_missing_response(
+    repo_with_branch: Path, magoo_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from magoo.report import post
+    from magoo.report.threads import ReviewThread
+
+    run = _seed_pr_run(repo_with_branch, tmp_path)
+    outcome = load_outcome(run)
+    template = outcome.findings[0]
+    outcome.findings = [template.model_copy(update={"id": f"F{i}"}) for i in range(1, 13)]
+    store.write_json(run.findings_json, outcome.model_dump(mode="json"))
+    thread = ReviewThread("t1", "", "app.py", 6, 6, False, False, "reviewer", "comment", 41)
+    snapshot = walk_mod.DeliverySnapshot("head-sha-1", "base-sha-1", [], review_threads=[thread])
+    monkeypatch.setattr(walk_mod, "fetch_delivery_snapshot", lambda *_: snapshot)
+    monkeypatch.setattr(walk_mod, "current_login", lambda *_: "me")
+    submitted: list[dict] = []
+    replies: list = []
+    interrupted = False
+
+    def send(_root: Path, _identity: object, payload: dict) -> None:
+        nonlocal interrupted, snapshot
+        if submitted and not interrupted:
+            interrupted = True
+            raise walk_mod.PostError("disconnected")
+        submitted.append(payload)
+        if len(submitted) == 1:
+            accepted = [{**row, "pull_request_review_id": 12} for row in payload["comments"]]
+            snapshot = walk_mod.DeliverySnapshot(
+                "head-sha-1",
+                "base-sha-1",
+                accepted,
+                review_threads=[thread],
+                reviews=[
+                    {
+                        "id": 12,
+                        "user": {"login": "me"},
+                        "state": "COMMENTED",
+                        "body": payload["body"],
+                        "commit_id": "head-sha-1",
+                    }
+                ],
+            )
+            raise walk_mod.UnconfirmedPostError("lost response")
+
+    monkeypatch.setattr(walk_mod, "post_review", send)
+    monkeypatch.setattr(
+        walk_mod, "post_thread_replies", lambda _r, _i, items: replies.extend(items)
+    )
+    options: dict = dict(
+        repo_root=repo_with_branch,
+        semantic_overlap=False,
+        edited_bodies={f"F{i}": f"edit {i}" for i in range(1, 12)},
+        reply_targets={"12": "t1"},
+        reply_bodies={"F12": "reply"},
+        event="REQUEST_CHANGES",
+        review_body="Please fix.",
+    )
+    preview = post.execute_post(run, preview_only=True, **options)
+    assert preview["items"] == 12 and preview["batches"] == 2
+    assert "edit 11" in preview["markdown"] and "reply" in preview["markdown"]
+    with pytest.raises(post.PostServiceError, match=r"10 item.*already sent.*disconnected"):
+        post.execute_post(run, confirm_digest=preview["digest"], **options)
+    other = {
+        **options,
+        "reply_bodies": {"F12": "different reply"},
+        "edited_bodies": {},
+        "event": "COMMENT",
+        "review_body": "",
+    }
+    unrelated = post.execute_post(run, preview_only=True, **other)
+    assert post.execute_post(run, confirm_digest=unrelated["digest"], **other)["posted"]
+    options["edited_bodies"]["F11"] = "corrected 11"
+    refreshed = post.execute_post(run, preview_only=True, **options)
+    assert refreshed["items"] == 2 and "reply" not in refreshed["markdown"]
+    result = post.execute_post(run, confirm_digest=refreshed["digest"], **options)
+    assert result["posted"] and [r.body for r in replies] == ["reply", "different reply"]
+    assert not list((run.path / "post-batches").glob("*.json"))
+    assert not walk_mod.received(
+        walk_mod.DeliverySnapshot("head-sha-1", "base-sha-1", []),
+        snapshot,
+        submitted[0],
+        "another-reviewer",
+    )
+    monkeypatch.setattr(
+        post, "_record_post", lambda *_a, **_k: (_ for _ in ()).throw(OSError("audit failed"))
+    )
+    options.update(
+        edited_bodies={}, reply_bodies={"12": "second reply"}, event="COMMENT", review_body=""
+    )
+    preview = post.execute_post(run, preview_only=True, **options)
+    accepted = post.execute_post(run, confirm_digest=preview["digest"], **options)
+    assert accepted["posted"] and accepted["audit_error"]
+    assert post.execute_post(run, preview_only=True, **options)["items"] == 0
+    assert len(replies) == 3
+    assert [item["event"] for item in submitted] == ["COMMENT", "REQUEST_CHANGES"]
+    assert [c["body"] for item in submitted for c in item["comments"]] == [
+        *(f"edit {i}" for i in range(1, 11)),
+        "corrected 11",
+    ]
 
 
 def test_post_cap_keeps_blocking_fallback_ahead_of_lower_priority_findings(
@@ -834,7 +1009,11 @@ def test_decoupled_post_markdown_and_digest_confirmation(
         ("live_duplicate", 1, "duplicate"),
         ("late_duplicate", 1, "duplicate"),
         ("cancelled", 1, "cancelled"),
-        ("json", 1, None),
+        ("json", 1, "posted"),
+        ("json_walk", 1, "needs_confirmation"),
+        ("json_default", 1, None),
+        ("json_never", 1, None),
+        ("json_failed", 5, "failed"),
     ],
 )
 def test_review_cli_preserves_severity_and_records_delivery_outcomes(
@@ -880,14 +1059,14 @@ def test_review_cli_preserves_severity_and_records_delivery_outcomes(
     def fetch_snapshot(*_args: object) -> walk_mod.DeliverySnapshot:
         nonlocal reads
         reads += 1
-        if case == "json":
-            pytest.fail("JSON mode attempted to deliver")
+        if case in {"json_default", "json_never"}:
+            pytest.fail("JSON mode attempted to deliver without a request")
         head = "new-head" if case == "stale" else "head-sha-1"
         matched = case == "live_duplicate" or (case == "late_duplicate" and reads == 2)
         return walk_mod.DeliverySnapshot(head, "base-sha-1", [existing] if matched else [])
 
     def send_review(*args: object) -> None:
-        if case == "api_failed":
+        if case in {"api_failed", "json_failed"}:
             raise walk_mod.PostError("GitHub rejected the review")
         if case == "unconfirmed":
             raise walk_mod.UnconfirmedPostError("Check the pull request before retrying.")
@@ -908,15 +1087,28 @@ def test_review_cli_preserves_severity_and_records_delivery_outcomes(
 
         monkeypatch.setattr(post_mod, "_record_post", fail_audit)
 
-    mode = "walk" if case == "cancelled" else "auto"
+    mode = "walk" if case in {"cancelled", "json_walk"} else "auto"
+    if case == "json_never":
+        mode = "never"
     args = ["pr", "42", "--post", mode, "--tool", "claude", "-r", "quick", "-C", str(root)]
-    if case == "json":
+    if case == "json_default":
+        del args[2:4]
+    if case.startswith("json"):
         args.append("--json")
     cli = CliRunner().invoke(app, args)
 
     assert cli.exit_code == expected_exit, cli.output
     state = folder.read_state()
     assert state["exit_code"] == 1
+    if case.startswith("json"):
+        data = json.loads(cli.stdout)
+        assert data["exit_code"] == 1
+        delivery = data["delivery"]
+        assert delivery["status"] == (delivery_status or "skipped")
+        if case == "json_walk":
+            assert "--confirm" in delivery["confirm_command"] and delivery["markdown"]
+        elif case == "json":
+            assert delivery["items"] == 1 and delivery["posted"]
     if delivery_status is None:
         assert "delivery" not in state
         assert json.loads(cli.stdout)["exit_code"] == 1
@@ -935,7 +1127,7 @@ def test_review_cli_preserves_severity_and_records_delivery_outcomes(
     if case in {"live_duplicate", "late_duplicate"}:
         assert not folder.posts.exists()
         assert reads == (1 if case == "live_duplicate" else 2)
-    assert len(posts) == int(case in {"posted", "audit_failed", "duplicate"})
+    assert len(posts) == int(case in {"posted", "audit_failed", "duplicate", "json"})
 
 
 def test_post_defaults_to_p0_and_p1_across_inline_body_notes_and_unattended_delivery(
@@ -1459,9 +1651,8 @@ def test_post_detects_semantic_and_historical_thread_overlaps_and_confirms_threa
         preview_only=True,
         overlap_ask=fake_overlap_ask,
     )
-    assert len(seen_prompts) == 1
-    assert any("No approved provider route" in warning for warning in blocked["warnings"])
-    assert blocked["overlaps"]["F1"][0]["source"] == "heuristic"
+    assert len(seen_prompts) == 2
+    assert blocked["overlaps"]["F1"][0]["source"] == "semantic"
     store.write_json(folder.plan, saved_plan)
 
     # CLI --reply binds outbound thread reply into preview, digest, confirmation, and audit log.
@@ -1515,7 +1706,7 @@ def test_post_detects_semantic_and_historical_thread_overlaps_and_confirms_threa
     assert audit[-1]["replies"] == 1
     assert audit[-1]["reply_threads"] == ["PRRT_open"]
 
-    # Live provider route change refuses semantic model call and falls back to lexical hints.
+    # An unknown route is advisory for thread comparison.
     from magoo.engine import routes as routes_mod
 
     monkeypatch.setattr(
@@ -1527,7 +1718,7 @@ def test_post_detects_semantic_and_historical_thread_overlaps_and_confirms_threa
     )
     called_after_route_change: list[str] = []
 
-    def _should_not_run(req: AskRequest) -> AskResult:
+    def on_changed_route(req: AskRequest) -> AskResult:
         called_after_route_change.append(req.prompt)
         return fake_overlap_ask(req)
 
@@ -1535,12 +1726,12 @@ def test_post_detects_semantic_and_historical_thread_overlaps_and_confirms_threa
         folder,
         repo_root=repo_with_branch,
         preview_only=True,
-        overlap_ask=_should_not_run,
+        overlap_ask=on_changed_route,
     )
-    assert called_after_route_change == []
-    assert any("ANTHROPIC_BASE_URL" in w for w in fallback_preview["warnings"])
+    assert len(called_after_route_change) == 1
+    assert any("unknown" in w for w in fallback_preview["warnings"])
     assert "F1" in fallback_preview["overlaps"]
-    assert fallback_preview["overlaps"]["F1"][0]["source"] == "heuristic"
+    assert fallback_preview["overlaps"]["F1"][0]["source"] == "semantic"
 
 
 def test_cli_discuss_runs_focused_followup_and_applies_revision(
@@ -1669,6 +1860,6 @@ def test_cli_discuss_runs_focused_followup_and_applies_revision(
     assert (
         _handle_delivery(
             fake_result, repo_root=repo_with_branch, post_mode="walk", post_mod=post_mod
-        )
+        )[0]
         == 0
     )

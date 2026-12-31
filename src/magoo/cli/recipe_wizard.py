@@ -7,21 +7,10 @@ from typing import Any
 
 import yaml
 
-from magoo.engine import catalog, routes
+from magoo.engine import catalog
 from magoo.method.lenses import LENSES
 from magoo.recipes.loader import RecipeError, parse_recipe
 from magoo.ui.console import console
-
-_KNOWN_COMPANIES: tuple[str, ...] = (
-    "anthropic",
-    "openai",
-    "google",
-    "amazon",
-    "microsoft",
-    "github",
-    "cursor",
-    "xai",
-)
 
 
 def _pick_seat(
@@ -210,50 +199,10 @@ def build_recipe_interactive(name: str, *, target_dir: Path) -> Path | None:
     verb_choices = ["concise", "standard", "detailed"]
     v_idx = prompts.select("Report verbosity", verb_choices, default=1)
 
-    # 6. Optional provider allowlist.
-    inferred_companies: set[str] = set()
-    for seat_entry in [
-        *([baseline] if baseline else []),
-        *reviewers,
-        challenger,
-        *([synthesizer] if synthesizer else []),
-        *([final_challenge] if final_challenge else []),
-    ]:
-        tool_name = seat_entry.get("tool")
-        model_name = seat_entry.get("model")
-        if tool_name:
-            try:
-                from crossby.api import AIToolID
-
-                info = routes.route(AIToolID(str(tool_name)), model_name, project=target_dir)
-                inferred_companies.update(info.companies)
-            except Exception:
-                pass
-
-    prov_mode = prompts.select(
-        "Provider company allowlist",
-        [
-            "No restriction (omit `providers`)",
-            f"Lock to inferred companies ({', '.join(sorted(inferred_companies)) or 'none'})",
-            "Select allowed companies manually",
-        ],
-        default=0,
-    )
-    providers: list[str] | None = None
-    if prov_mode == 1 and inferred_companies:
-        providers = sorted(inferred_companies)
-    elif prov_mode == 2:
-        comp_list = list(_KNOWN_COMPANIES)
-        c_indices = prompts.multi_select("Allowed provider companies", comp_list)
-        if c_indices:
-            providers = [comp_list[i] for i in c_indices]
-
     doc: dict[str, Any] = {
         "name": name,
         "description": description,
     }
-    if providers is not None:
-        doc["providers"] = providers
     doc["baseline"] = baseline
     doc["reviewers"] = reviewers
     doc["challenger"] = challenger

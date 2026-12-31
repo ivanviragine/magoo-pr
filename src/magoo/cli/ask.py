@@ -1,118 +1,68 @@
-"""Terminal interface for Ask Magoo."""
+"""Open a regular Claude or Codex session with Magoo context."""
 
 from __future__ import annotations
 
-import re
-import sys
+import shutil
+import subprocess
 from pathlib import Path
-from threading import Event
 from typing import Annotated
 
 import typer
 
 
 def ask(
-    question: Annotated[str | None, typer.Argument(help="Ask once, or omit to chat.")] = None,
+    question: Annotated[
+        str | None, typer.Argument(help="First question. Omit to start idle.")
+    ] = None,
     run: Annotated[
-        list[str] | None,
-        typer.Option("--run", "-r", help="Run number or last. Repeat to compare up to three."),
+        list[str] | None, typer.Option("--run", "-r", help="Run number or last. Repeat to compare.")
     ] = None,
-    pr: Annotated[
-        str | None, typer.Option("--pr", help="Lightweight review of a PR number or URL.")
-    ] = None,
-    local: Annotated[
-        bool, typer.Option("--local", help="Review uncommitted changes including untracked files.")
-    ] = False,
-    staged: Annotated[bool, typer.Option("--staged", help="Review only the staged diff.")] = False,
+    pr: Annotated[str | None, typer.Option("--pr", help="PR number or URL.")] = None,
+    local: Annotated[bool, typer.Option("--local", help="Focus on uncommitted changes.")] = False,
+    staged: Annotated[bool, typer.Option("--staged", help="Focus on staged changes.")] = False,
     github: bool = typer.Option(
-        True,
-        "--github/--no-github",
-        help="Include live GitHub discussion for PR runs and follow-ups.",
+        True, "--github/--no-github", help="Include live PR discussion when relevant."
     ),
-    tool: str = typer.Option("", help="Installed AI tool for the conversation."),
+    tool: str = typer.Option("", help="Open claude or codex."),
     model: str = typer.Option("", help="Model for that tool."),
     effort: str = typer.Option("", help="Reasoning effort."),
-    interactive: bool = typer.Option(
-        False, "--interactive", "-i", help="Continue after the answer."
-    ),
+    interactive: bool = typer.Option(False, "--interactive", "-i", hidden=True),
+    page: Path | None = typer.Option(None, "--page", hidden=True),
     repo: Path = typer.Option(Path("."), "--repo-path", "-C"),
 ) -> None:
-    """Discuss saved runs (default last) or get a single-agent, diff-only skill review."""
-    from crossby import api
-    from pydantic import ValidationError
-
-    from magoo import store
-    from magoo.ask import HISTORY, Exchange, Mode, Turn, answer
-    from magoo.engine import catalog
+    """Open an interactive session in this checkout, optionally with review context."""
+    from magoo import session, store
     from magoo.git.repo import get_repo_root
 
+    if page:
+        try:
+            typer.echo(page.read_text(encoding="utf-8"))
+        except OSError as exc:
+            typer.echo("Ask session has ended.", err=True)
+            raise typer.Exit(1) from exc
+        return
     if sum((bool(run), pr is not None, local, staged)) > 1:
         raise typer.BadParameter("Choose only one of --run, --pr, --local or --staged.")
-    if run and len(run) > 3:
-        raise typer.BadParameter("Compare at most three runs.")
     try:
-        root = get_repo_root(repo.resolve())
-        mode: Mode = (
-            "pr" if pr is not None else "local" if local else "staged" if staged else "runs"
+        folder = repo.resolve()
+        root = get_repo_root(folder)
+        if not run and pr is None and not local and not staged and store.run_ids(root):
+            run = ["last"]
+        fields = session.context(
+            root,
+            folder,
+            runs=run or [],
+            pr=pr or "",
+            changes="local" if local else "staged" if staged else "",
         )
-        ids = [store.find_run(root, ref).id for ref in run or ["last"]] if mode == "runs" else []
-        if not tool:
-            choices = [t["id"] for t in catalog.installed_tools()]
-            if not choices:
-                raise ValueError("No AI tool installed. Check magoo tools.")
-            tool = choices[0]
-            if len(choices) > 1:
-                options = ", ".join(choices)
-                if not sys.stdin.isatty():
-                    raise ValueError(f"Choose --tool from {options}.")
-                tool = typer.prompt(f"AI tool ({options})", default=tool)
-        topic = ", ".join(f"Run {n}" for n in ids) or f"Lightweight review · {pr or mode} diff"
-        typer.echo(f"Ask Magoo · {tool} · {topic}", err=True)
-        history: list[Exchange] = []
-        scope = ""
-        chat = interactive or (question is None and mode == "runs")
-        if not question and mode != "runs":
-            question = "Review this diff and prioritize the findings."
-        while True:
-            if question is None:
-                try:
-                    question = input("You (/exit to quit)> ").strip()
-                except EOFError:
-                    return
-                if question in {"/exit", "/quit"}:
-                    return
-                if not question:
-                    question = None
-                    continue
-            turn = Turn(
-                tool=tool,
-                model=model,
-                effort=effort,
-                mode=mode,
-                runs=ids,
-                github=github,
-                target=pr or "",
-                history=history,
-                scope=scope,
-                question=question,
+        if not github:
+            fields["discussion"] = (
+                "Use saved comments only. Do not query GitHub for discussion unless asked."
             )
-            cancel = Event()
-            try:
-                reply = answer(root, turn, cancel)
-            except KeyboardInterrupt:
-                cancel.set()
-                raise
-            for source in reply.sources:
-                typer.echo(f"GitHub · {source}", err=True)
-            typer.echo(re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", reply.answer))
-            if not chat:
-                return
-            history = [*history, Exchange(question=question, answer=reply.answer)][-HISTORY:]
-            scope = reply.scope
-            question = None
-    except ValidationError as exc:
-        typer.echo(exc.errors(include_input=False)[0]["msg"], err=True)
-        raise typer.Exit(1) from exc
-    except (ValueError, RuntimeError, OSError, api.WorkspaceError) as exc:
+        tool = tool or next((t for t in session.TOOLS if shutil.which(t)), "claude")
+        argv = session.command(fields, tool=tool, model=model, effort=effort, question=question)
+        result = subprocess.run(argv, cwd=folder, check=False)
+    except (ValueError, RuntimeError, OSError) as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(1) from exc
+    raise typer.Exit(result.returncode)

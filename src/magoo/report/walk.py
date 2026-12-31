@@ -1,18 +1,4 @@
-"""Walk the drafted comments with the user, then post them as one review.
-
-The agent drafts; magoo decides. That split is deliberate and it is what makes
-the dangerous half safe:
-
-- The **walk** is plain Python. Keep/edit/skip needs no model, so it costs
-  nothing, cannot hallucinate a comment the reviewer never wrote, and works
-  identically whether the review ran headless or not.
-- The **post** is one batched review, never N comments (N notifications, no
-  shared thread), and never ``APPROVE``/``REQUEST_CHANGES`` — a verdict is the
-  human's to give.
-
-Posting is outward-facing and hard to unsend, so it happens only on an explicit
-confirmation, and never at all unless the user asked for it.
-"""
+"""Review the drafted comments, then send confirmed batches and one final verdict."""
 
 from __future__ import annotations
 
@@ -146,6 +132,7 @@ class DeliverySnapshot:
     review_comments: list[dict[str, object]]
     review_bodies: list[str] = field(default_factory=list)
     review_threads: list[ReviewThread] = field(default_factory=list)
+    reviews: list[dict[str, object]] = field(default_factory=list)
 
 
 def parse_drafts(content: str) -> tuple[list[DraftComment], list[str]]:
@@ -818,7 +805,65 @@ def fetch_delivery_snapshot(repo_root: Path, identity: PullRequestIdentity) -> D
         review_comments=comments,
         review_bodies=review_bodies,
         review_threads=review_threads,
+        reviews=reviews,
     )
+
+
+def current_login(root: Path, identity: PullRequestIdentity) -> str:
+    """Resolve the sender only when a response was lost and a new review appeared."""
+    user = _gh_api_json("gh", _api_args(identity, "user"), root)
+    return str(user.get("login") or "") if isinstance(user, dict) else ""
+
+
+def received(
+    before: DeliverySnapshot,
+    after: DeliverySnapshot,
+    unit: dict[str, object],
+    login: str,
+) -> bool:
+    """Match a lost response to a new GitHub review or a reply on the selected thread."""
+
+    def ours(row: dict[str, object]) -> bool:
+        user = row.get("user")
+        return bool(login) and isinstance(user, dict) and user.get("login") == login
+
+    if "thread_id" in unit:
+        root = next(
+            (
+                thread.root_comment_id
+                for thread in before.review_threads
+                if thread.thread_id == unit["thread_id"]
+            ),
+            None,
+        )
+        previous = {item.get("id") for item in before.review_comments}
+        return root is not None and any(
+            item.get("id") not in previous
+            and ours(item)
+            and item.get("in_reply_to_id") == root
+            and item.get("body") == unit["body"]
+            for item in after.review_comments
+        )
+    states = {"COMMENT": "COMMENTED", "APPROVE": "APPROVED", "REQUEST_CHANGES": "CHANGES_REQUESTED"}
+    previous = {item.get("id") for item in before.reviews}
+    for review in after.reviews:
+        if (
+            review.get("id") in previous
+            or not ours(review)
+            or review.get("state") != states[str(unit["event"])]
+            or review.get("commit_id") != unit["commit_id"]
+            or (review.get("body") or "") != unit["body"]
+        ):
+            continue
+        comments = {
+            _existing_comment_key(c)
+            for c in after.review_comments
+            if c.get("pull_request_review_id") == review.get("id")
+        }
+        expected = unit.get("comments")
+        if isinstance(expected, list) and all(_comment_key(c) in comments for c in expected):
+            return True
+    return False
 
 
 def post_thread_replies(
@@ -953,14 +998,14 @@ def require_reviewed_snapshot(
             f"PR {identity.base_nwo}#{identity.number} advanced from the reviewed head "
             f"{identity.reviewed_head_sha[:8]} to {current_head_sha[:8]}; nothing was posted. "
             "Start a follow-up review of the new commits to check whether these findings "
-            "still apply."
+            "still apply. Use magoo post <run> --summary-only to comment on the earlier commit."
         )
     if current_base_sha != identity.reviewed_base_sha:
         raise StalePullRequestError(
             f"PR {identity.base_nwo}#{identity.number} changed from the reviewed base "
             f"{identity.reviewed_base_sha[:8]} to {current_base_sha[:8]}; nothing was posted. "
             "Start a follow-up review of the new snapshot to check whether these findings "
-            "still apply."
+            "still apply. Use magoo post <run> --summary-only to comment on the earlier commit."
         )
 
 

@@ -274,6 +274,7 @@ class PriorVerdictItem(_StrictModel):
     verdict: Literal["resolved", "still_open"]
     evidence_kind: Literal["quote", "deletion"] | None = None
     evidence_text: str | None = None
+    evidence_path: str | None = None
     comment: str = ""
     same_as_new: list[str] = Field(default_factory=list)
     objection: str | None = None

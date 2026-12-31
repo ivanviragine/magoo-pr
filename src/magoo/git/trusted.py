@@ -1,9 +1,4 @@
-"""Read repository-owned trusted material from an immutable Git tree.
-
-No function in this module consults the checkout.  Paths are normalized before
-Git sees them, and objects are opened by object ID after an exact ``ls-tree``
-lookup so a revision/path spelling cannot be reinterpreted by ``git show``.
-"""
+"""Read review settings from the current checkout or an exact Git tree."""
 
 from __future__ import annotations
 
@@ -34,7 +29,7 @@ class TreeEntry:
 
 @dataclass(frozen=True, slots=True)
 class TrustedTree:
-    """A repository and pinned commit used as the configuration trust root."""
+    """The source of project configuration, independent of the diff being reviewed."""
 
     repo_root: Path
     source: TrustedSource
@@ -59,7 +54,21 @@ class TrustedTree:
         return TreeEntry(path=path, mode=mode, object_type=object_type, object_id=object_id)
 
     def read_bytes(self, raw_path: str, *, required: bool = True) -> bytes | None:
-        """Read one regular file without following tree symlinks."""
+        """Read the selected bytes. Pinned reads never consult the checkout."""
+        if self.source.local:
+            try:
+                local_path = self.repo_root / raw_path
+                if not local_path.is_file():
+                    if not required:
+                        return None
+                    raise TrustedTreeError(f"Expected a project file: {raw_path}")
+                return local_path.read_bytes()
+            except FileNotFoundError as exc:
+                if not required:
+                    return None
+                raise TrustedTreeError(f"Local file not found: {raw_path}") from exc
+            except OSError as exc:
+                raise TrustedTreeError(str(exc)) from exc
         entry = self.entry(raw_path)
         if entry is None:
             if required:
@@ -90,6 +99,10 @@ class TrustedTree:
 
     def list_files(self, prefix: str, *, recursive: bool = False) -> list[str]:
         """List regular files under a normalized tree directory prefix."""
+        if self.source.local:
+            folder = self.repo_root / prefix
+            files = folder.rglob("*") if recursive else folder.glob("*")
+            return sorted(p.relative_to(self.repo_root).as_posix() for p in files if p.is_file())
         normalized = normalize_tree_path(prefix)
         proc = git.run_git(
             "ls-tree",
@@ -118,7 +131,7 @@ class TrustedTree:
 
     @property
     def short_revision(self) -> str:
-        return self.source.revision[:12]
+        return "checkout" if self.source.local else self.source.revision[:12]
 
 
 def normalize_tree_path(raw_path: str) -> str:

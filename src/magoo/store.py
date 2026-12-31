@@ -13,7 +13,6 @@ import hashlib
 import json
 import os
 import re
-import subprocess
 import sys
 import threading
 from collections.abc import Callable, Iterator
@@ -86,42 +85,6 @@ def read_json(path: Path) -> Any:
         raise StoreError(f"Cannot read {path}: {exc}") from None
 
 
-def project_files(root: Path, limit: int = 300) -> tuple[list[str], int]:
-    """Return up to ``limit`` shallowest relative paths plus total count."""
-    found: list[str] | None = None
-    if (root / ".git").exists():
-        with contextlib.suppress(OSError, subprocess.SubprocessError):
-            done = subprocess.run(
-                [
-                    "git",
-                    "-C",
-                    str(root),
-                    "ls-files",
-                    "-z",
-                    "--cached",
-                    "--others",
-                    "--exclude-standard",
-                ],
-                capture_output=True,
-                timeout=20,
-                check=False,
-            )
-            if done.returncode == 0:
-                found = [item for item in done.stdout.decode(errors="replace").split("\0") if item]
-    if found is None:
-        found = []
-        for folder, dirs, files in os.walk(root):
-            dirs[:] = [
-                name for name in dirs if not name.startswith(".") and name not in _SKIPPED_DIRS
-            ]
-            base = Path(folder).relative_to(root)
-            found += [(base / name).as_posix() for name in files if not name.startswith(".")]
-            if len(found) > 50 * limit:
-                break
-    unique = sorted(set(found), key=lambda path: (path.count("/"), path))
-    return unique[:limit], len(unique)
-
-
 class RunFolder:
     """File layout for one numbered review run."""
 
@@ -149,6 +112,7 @@ class RunFolder:
         self.final_challenge_md = self.path / "final-challenge.md"
         self.classification_json = self.path / "classification.json"
         self.findings_json = self.path / "findings.json"
+        self.checkpoint = self.path / "checkpoint.json"
         self.author = self.path / "author.jsonl"
         self.discussions = self.path / "discussions.jsonl"
         self.revisions = self.path / "revisions.jsonl"
@@ -339,12 +303,16 @@ def turns(run: RunFolder) -> dict[str, dict[str, Any]]:
     return found
 
 
-def record_shown(root: Path, plan_id: str) -> None:
-    """Record that ``magoo check`` showed ``plan_id``."""
-    path = project_store(root) / "shown" / plan_id
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(now() + "\n", encoding="utf-8")
+def record_shown(root: Path, plan_id: str, preview: dict[str, Any]) -> None:
+    """Keep the preview for explaining changes, never as a launch requirement."""
+    write_json(project_store(root) / "shown" / plan_id, preview)
 
 
-def was_shown(root: Path, plan_id: str) -> bool:
-    return (project_store(root) / "shown" / plan_id).is_file()
+def previous_preview(root: Path, plan_id: str) -> dict[str, Any]:
+    """An old, missing or unreadable preview still leaves the live plan usable."""
+    if re.fullmatch("[a-f0-9]+", plan_id):
+        with contextlib.suppress(StoreError):
+            value = read_json(project_store(root) / "shown" / plan_id)
+            if isinstance(value, dict):
+                return value
+    return {}

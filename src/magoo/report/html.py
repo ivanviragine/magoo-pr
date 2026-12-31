@@ -5,7 +5,6 @@ from __future__ import annotations
 from typing import Any
 
 from magoo import store
-from magoo.engine import routes
 from magoo.engine.plan import Plan
 from magoo.engine.receipts import RunReceipts
 from magoo.findings.models import RunOutcome
@@ -28,10 +27,12 @@ def build_report_data(
         "recipe_source": plan.recipe_source,
         "prior": plan.prior,
         "target": plan.target.model_dump(mode="json"),
-        "companies": [routes.display(c) for c in plan.companies],
+        "companies": plan.company_labels,
         "usage": usage,
         "receipts": receipts.model_dump(mode="json"),
         "counts": outcome.counts(),
+        "held_count": len(outcome.held_back),
+        "held_blockers": outcome.held_blockers,
         "status": outcome.status,
         "findings": [f.model_dump(mode="json") for f in outcome.findings],
         "held_back": [h.model_dump(mode="json") for h in outcome.held_back],
@@ -67,10 +68,15 @@ def render_markdown(data: dict[str, Any]) -> str:
     ]
     if held_back:
         lines.append(f"- **Held back by reporting policy:** {len(held_back)}")
+        if data.get("held_blockers"):
+            lines.append(f"- **Held blockers included in the verdict:** {data['held_blockers']}")
+    seal = "intact" if data["receipts"]["reconciler"]["baseline_seal_intact"] else "broken"
+    if data["receipts"]["baseline"]["status"] != "confirmed":
+        seal = "missing"
     lines.extend(
         [
             f"- **Receipts:** {'PASSED' if data['receipts']['overall_passed'] else 'FAILED'} "
-            f"(firewall: {data['receipts']['firewall_status']})",
+            f"(first-pass seal: {seal})",
             f"- **HTML report:** `{data['html']}`",
             "",
         ]

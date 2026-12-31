@@ -101,13 +101,13 @@ def _check_target(
                 console.untrusted(render_plan(plan))
             raise typer.Exit(2)
 
-        store.record_shown(repo_root, plan.plan_id)
+        store.record_shown(repo_root, plan.plan_id, plan.dump())
         if as_json:
             console.raw(json.dumps(data, indent=2))
         else:
             console.untrusted(render_plan(plan))
             console.empty()
-            console.hint(f"To run this exact plan: {run_command}")
+            console.hint(f"To run with these options: {run_command}")
 
 
 @check_app.command("local")

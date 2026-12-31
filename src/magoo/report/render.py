@@ -28,10 +28,11 @@ def render_run_header(plan: Plan, target: ReviewTarget, config: ResolvedRunConfi
     for key, value in config.summary_rows():
         if key not in {"baseline", "reviewers", "challenger"}:
             console.kv(key, value)
+    for repo in plan.related_repositories:
+        console.kv("related (read-only)", f"{repo['name']}@{repo['revision'][:12]}")
     for seat in plan.seats:
         console.kv(seat.id, f"{seat.tool} / {seat.model}")
-    if plan.companies:
-        console.kv("companies", ", ".join(routes.display(c) for c in plan.companies))
+    console.kv("companies", ", ".join(plan.company_labels))
     if plan.prior is not None:
         console.kv("prior run", f"#{plan.prior}")
     if config.recipe.baseline is None:
@@ -53,6 +54,18 @@ def render_result(result: SessionResult) -> None:
         for reason in result.receipts.reasons:
             console.detail(reason)
         console.empty()
+        if checkpoint := result.checkpoint:
+            console.warn(f"Incomplete review. Saved through {checkpoint.phase}.")
+            for item in checkpoint.unclassified:
+                console.untrusted(f"{item.id} (unclassified) {item.title} · {item.location}")
+                console.untrusted(item.evidence)
+            if checkpoint.outcome:
+                render_outcome(
+                    checkpoint.outcome,
+                    run_id=result.run_id,
+                    run_dir=str(result.run_dir),
+                    incomplete=True,
+                )
         console.kv("run", f"#{result.run_id}")
         console.kv("artifacts", str(result.run_dir))
         console.hint(f"Resume from completed stages: magoo resume {result.run_id}")
@@ -68,8 +81,11 @@ def render_receipt_summary(receipts: RunReceipts) -> None:
     seats_done = sum(1 for r in receipts.reviewers if r.status == "confirmed")
     total_seats = len(receipts.reviewers)
     status_label = "Receipts verified" if receipts.overall_passed else "Receipts FAILED"
+    seal = "intact" if receipts.reconciler.baseline_seal_intact else "broken"
+    if receipts.baseline.status != "confirmed":
+        seal = "missing"
     badge = (
-        f"{status_label} · firewall={receipts.firewall_status} · "
+        f"{status_label} · first-pass seal={seal} · "
         f"reviewers={seats_done}/{total_seats} · challenger={receipts.challenger.status}"
     )
     if receipts.final_challenge is not None:
@@ -82,14 +98,18 @@ def render_receipt_summary(receipts: RunReceipts) -> None:
         console.warn(warn)
 
 
-def render_outcome(outcome: RunOutcome, *, run_id: int, run_dir: str) -> None:
+def render_outcome(
+    outcome: RunOutcome, *, run_id: int, run_dir: str, incomplete: bool = False
+) -> None:
     """Render bottom line, findings (split into earlier/new on --prior), and footer."""
     counts = outcome.counts()
     blocking = counts["P0"] + counts["P1"]
     total_open = sum(counts.values())
 
     console.rule(f"Review · Run #{run_id}")
-    if total_open == 0 and outcome.is_clean:
+    if incomplete:
+        console.warn("The review is incomplete. No final verdict is available.")
+    elif total_open == 0 and outcome.is_clean:
         console.success("Nothing to change to merge.")
     elif total_open == 0:
         console.warn("No open findings met the configured reporting policy.")
@@ -130,7 +150,11 @@ def render_outcome(outcome: RunOutcome, *, run_id: int, run_dir: str) -> None:
         console.empty()
         console.info(f"{len(outcome.held_back)} valid finding(s) held back by reporting policy.")
         for hb in outcome.held_back:
-            console.untrusted(f"  · {hb.finding.priority} — {hb.finding.title}: {hb.reason}")
+            console.untrusted(
+                f"  · {hb.finding.id} {hb.finding.priority} — {hb.finding.title}: {hb.reason}"
+            )
+        if outcome.held_blockers:
+            console.warn(f"{outcome.held_blockers} held blocker(s) count toward the verdict.")
 
     if outcome.release_checks:
         console.empty()
@@ -164,9 +188,12 @@ def _render_finding(finding: Finding) -> None:
         f"{rich_escape(finding.title)} "
         f"[dim]{rich_escape(finding.location)} ({finding.confidence}) [{rich_escape(prov)}][/]"
     )
-    if finding.status == "resolved" and finding.resolved_evidence:
+    if finding.author_resolution:
+        console.untrusted(f"      Resolved by author: {finding.author_resolution.text}")
+    elif finding.status == "resolved" and finding.resolved_evidence:
         console.untrusted(
-            f"      Resolved ({finding.resolved_evidence.kind}): {finding.resolved_evidence.text}"
+            f"      Resolved ({finding.resolved_evidence.kind}): {finding.resolved_evidence.text} "
+            + ", ".join(finding.resolved_evidence.locations)
         )
     elif finding.status == "dismissed" and finding.dismissal:
         console.untrusted(f"      Dismissed: {finding.dismissal.note}")

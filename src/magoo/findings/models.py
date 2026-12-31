@@ -27,6 +27,7 @@ class ResolvedEvidence(_Model):
     """Checked proof of a resolved finding against the current run's code."""
 
     kind: Literal["quote", "deletion"]
+    locations: list[str] = Field(default_factory=list)
     text: str
     turn: TurnRef
     run: int
@@ -82,6 +83,7 @@ class Finding(_Model):
     turns: list[TurnRef] = Field(default_factory=list)
     notes: list[AuthorNote] = Field(default_factory=list)
     dismissal: Dismissal | None = None
+    author_resolution: AuthorNote | None = None
     resolved_evidence: ResolvedEvidence | None = None
     remarks: list[str] = Field(default_factory=list)
     history: list[HistoryEntry] = Field(default_factory=list)
@@ -152,26 +154,63 @@ class RunOutcome(_Model):
         for finding in self.findings:
             if finding.id.upper() == wanted:
                 return finding
+        for item in self.held_back:
+            if item.finding.id.upper() == wanted:
+                return item.finding
         for finding in self.raw_findings:
             if finding.id.upper() == wanted:
                 return finding
         raise KeyError(f"No finding {finding_id} in run {self.run}.")
 
+    def open_findings(self, *, include_all_held: bool = False) -> list[Finding]:
+        """Include held blockers in verdicts and every open finding for explicit selection."""
+        records = {item.id: item for item in self.findings}
+        for held in self.held_back:
+            item = held.finding
+            if include_all_held or item.priority in {"P0", "P1"}:
+                records.setdefault(item.id, item)
+        return [item for item in records.values() if item.status == "open"]
+
+    def refresh_status(self) -> None:
+        self.status = "findings" if self.open_findings() else "clean"
+
     def counts(self) -> dict[str, int]:
         out = {priority: 0 for priority in PRIORITY_ORDER}
-        for finding in self.findings:
-            if finding.status == "open":
-                out[finding.priority] += 1
+        for finding in self.open_findings():
+            out[finding.priority] += 1
         return out
 
     @property
+    def held_blockers(self) -> int:
+        return sum(
+            item.finding.status == "open" and item.finding.priority in {"P0", "P1"}
+            for item in self.held_back
+        )
+
+    @property
     def blocking(self) -> list[Finding]:
-        return [
-            finding
-            for finding in self.findings
-            if finding.status == "open" and finding.priority in ("P0", "P1")
-        ]
+        return [item for item in self.open_findings() if item.priority in {"P0", "P1"}]
 
     @property
     def is_clean(self) -> bool:
-        return self.status == "clean" and not any(f.status == "open" for f in self.findings)
+        return self.status == "clean" and not self.open_findings()
+
+
+class Unclassified(_Model):
+    """Confirmed by the challenger, with no assigned severity yet."""
+
+    id: str
+    title: str
+    location: str
+    evidence: str
+
+
+class ReviewCheckpoint(_Model):
+    """The latest verified work in an incomplete run, separate from published findings."""
+
+    run: int
+    plan_id: str
+    revision: str
+    phase: str
+    outcome: RunOutcome | None = None
+    unclassified: list[Unclassified] = Field(default_factory=list)

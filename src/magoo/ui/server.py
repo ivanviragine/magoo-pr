@@ -13,12 +13,12 @@ from time import monotonic
 from typing import Any, Literal
 from urllib.parse import parse_qs, urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
-from magoo.ask import Turn
-from magoo.recipes.form import company_choices, lens_choices
+from magoo.recipes.form import lens_choices
 from magoo.report.markdown import render_markdown
 from magoo.report.walk import ReviewEvent
+from magoo.session import Page
 from magoo.ui.review_requests import ReviewInbox
 from magoo.ui.workspace import Workspace
 
@@ -33,12 +33,12 @@ class _Tags(_Input):
     tags: list[str] = Field(max_length=12)
 
 
-class _ChatRequest(_Input):
-    request_id: str = Field(pattern="^[a-f0-9-]{36}$")
-
-
-class _Ask(_ChatRequest):
-    turn: Turn
+class _Ask(_Input):
+    page: Page
+    tool: str
+    model: str = ""
+    effort: str = ""
+    question: str = ""
 
 
 class _Tab(_Input):
@@ -126,11 +126,14 @@ class _ConfirmPost(_Input):
     approval: str
 
 
-class _Discuss(_Input):
+class _Finding(_Input):
     run: int = Field(gt=0)
-    finding_id: str = Field(min_length=1, max_length=64)
-    question: str = Field(default="", max_length=2000)
-    current_draft: str = Field(default="", max_length=20000)
+    finding_id: str
+
+
+class _Discuss(_Finding):
+    question: str = ""
+    current_draft: str = ""
 
 
 class _ApplyRevision(_Input):
@@ -166,7 +169,6 @@ _ASSETS = {
     "/report.js": ("magoo.report", "report.js", "text/javascript"),
     "/magoo-logo.png": ("magoo.ui", "magoo-logo.png", "image/png"),
 }
-_MAX_BODY = 512 * 1024
 
 
 class ReviewServer(ThreadingHTTPServer):
@@ -268,7 +270,7 @@ class _Handler(BaseHTTPRequestHandler):
                 "Content-Security-Policy",
                 "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; "
                 "connect-src 'self'; base-uri 'none'; form-action 'none'; "
-                "frame-ancestors 'none'; frame-src 'self'",
+                "frame-ancestors 'none'; frame-src 'self' http://127.0.0.1:*",
             )
         self.end_headers()
         self.wfile.write(body)
@@ -298,7 +300,6 @@ class _Handler(BaseHTTPRequestHandler):
                         "lenses": lens_choices(),
                         "project_lenses": catalog["lenses"],
                         "lens_errors": catalog["errors"],
-                        "companies": company_choices(),
                     }
                 )
             elif path == "/api/lenses":
@@ -343,11 +344,12 @@ class _Handler(BaseHTTPRequestHandler):
         if self.headers.get_content_type() != "application/json":
             raise ValueError("Use a JSON request body.")
         length = int(self.headers.get("Content-Length", "0"))
-        # A diff request includes two complete versions of the same recipe.
-        limit = 2 * _MAX_BODY if self.path == "/api/recipe-changes" else _MAX_BODY
-        if not 0 < length <= limit:
-            raise ValueError(f"The request body must be between 1 byte and {limit // 1024} KiB.")
-        return self.rfile.read(length)
+        if length <= 0:
+            raise ValueError("Provide a JSON request body.")
+        body = self.rfile.read(length)
+        if len(body) != length:
+            raise ValueError("The request ended before the complete draft arrived.")
+        return body
 
     def do_POST(self) -> None:
         if not self._authorize(api=True):
@@ -358,22 +360,31 @@ class _Handler(BaseHTTPRequestHandler):
             if self.path == "/api/review-tags":
                 tags = _Tags.model_validate_json(body)
                 self._json({"tags": self.server.inbox.save(**tags.model_dump())})
+            elif self.path in ("/api/ask-context", "/api/ask-page"):
+                data = workspace.ask_context(Page.model_validate_json(body))
+                self._json(workspace.terminal.view(data, update=self.path == "/api/ask-page"))
             elif self.path == "/api/ask":
-                try:
-                    chat = _Ask.model_validate_json(body)
-                    reply = workspace.ask(chat.request_id, chat.turn)
-                except ValidationError as exc:
-                    raise ValueError(exc.errors(include_input=False)[0]["msg"]) from None
-                self._json({**reply.model_dump(), "html": render_markdown(reply.answer)})
+                chat = _Ask.model_validate_json(body)
+                data = workspace.ask_context(chat.page)
+                with workspace.lock:
+                    if workspace.closed:
+                        raise ValueError("The workspace is closing.")
+                    self._json(workspace.terminal.start(data, **chat.model_dump(exclude={"page"})))
+            elif self.path == "/api/ask-status":
+                self._json({"running": bool(workspace.terminal.view({}).get("cwd"))})
             elif self.path == "/api/ask-stop":
-                workspace.stop_answer(_ChatRequest.model_validate_json(body).request_id)
-                self._json({"stopping": True})
+                workspace.terminal.close()
+                self._json({"stopped": True})
             elif self.path == "/api/preview":
                 state = workspace.preview(**_Review.model_validate_json(body).model_dump())
                 self._json(state, HTTPStatus.ACCEPTED)
             elif self.path == "/api/start":
-                start = _Start.model_validate_json(body)
-                self._json(workspace.start(start.tab, start.preview), HTTPStatus.ACCEPTED)
+                start = TypeAdapter(_Start | _Review).validate_json(body)
+                if isinstance(start, _Start):
+                    state = workspace.start(start.tab, start.preview)
+                else:
+                    state = workspace.prepare(run=True, **start.model_dump())
+                self._json(state, HTTPStatus.ACCEPTED)
             elif self.path == "/api/stop":
                 self._json(workspace.stop(_Tab.model_validate_json(body).tab))
             elif self.path == "/api/new-tab":
@@ -449,6 +460,10 @@ class _Handler(BaseHTTPRequestHandler):
                 approval = _ConfirmPost.model_validate_json(body)
                 workspace.cancel_post(approval.run, approval.approval)
                 self._json({"status": "cancelled"})
+            elif self.path == "/api/resolve":
+                decision = _Finding.model_validate_json(body)
+                workspace.resolve_finding(decision.run, decision.finding_id)
+                self._json({"status": "resolved"})
             elif self.path == "/api/discuss":
                 discuss_req = _Discuss.model_validate_json(body)
                 self._json(

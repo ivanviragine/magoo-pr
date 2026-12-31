@@ -31,7 +31,7 @@ def explain(
     """Show effective resolved recipe, seats, reporting policy, and stage prompts."""
     from magoo.git.repo import GitError, get_repo_root
     from magoo.method import prompts
-    from magoo.recipes.loader import ConfigError, resolve_run_config, trusted_tree_for_head
+    from magoo.recipes.loader import ConfigError, resolve_run_config
 
     try:
         repo_root = get_repo_root(repo.resolve())
@@ -39,10 +39,8 @@ def explain(
         repo_root = repo.resolve()
 
     try:
-        tree = trusted_tree_for_head(repo_root)
         config = resolve_run_config(
             repo_root=repo_root,
-            trusted_source=tree.source if tree else None,
             recipe_ref=recipe,
             overrides=overrides,
         )
@@ -56,9 +54,9 @@ def explain(
         if key == "baseline":
             console.raw(
                 prompts.baseline_prompt(
-                    diff_text="<target diff>",
+                    patch="<target.diff>",
                     target_label="<target>",
-                    base_ref="<base>",
+                    intent="<PR title and description>",
                 )
             )
             raise typer.Exit(0)
@@ -86,7 +84,6 @@ def explain(
                     ],
                     omissions=[],
                     release_context=config.release_context,
-                    search_commands=first.search_commands,
                 )
             )
             raise typer.Exit(0)
@@ -100,7 +97,6 @@ def explain(
                     reviewed_diff="<pinned diff>",
                     related_snapshots=[],
                     instructions=config.instruction,
-                    search_commands=config.recipe.challenger.search_commands,
                 )
             )
             raise typer.Exit(0)
@@ -120,7 +116,6 @@ def explain(
                     verbosity=rep.verbosity,
                     instructions=config.instruction,
                     reviewed_diff="<pinned diff>",
-                    search_commands=config.recipe.effective_synthesizer().search_commands,
                 )
             )
             raise typer.Exit(0)
@@ -134,8 +129,6 @@ def explain(
                     witnesses="<baseline and method artifacts>",
                     related_snapshots=[],
                     instructions=config.instruction,
-                    search_commands=config.recipe.effective_final_challenge().search_commands,
-                    files=None,
                 )
             )
             raise typer.Exit(0)
@@ -146,14 +139,7 @@ def explain(
         raise typer.Exit(3)
 
     console.rule(f"Effective configuration · recipe `{config.recipe_name}`")
-    console.kv(
-        "trusted source",
-        (
-            f"{config.audit.trusted_revision[:12]} · {config.audit.trusted_source}"
-            if config.audit.trusted_revision
-            else "(none; project config not read)"
-        ),
-    )
+    console.kv("settings source", config.audit.trusted_source)
     console.kv("project config", config.audit.project_config or "(none)")
     for key, value in config.summary_rows():
         console.kv(key, value)

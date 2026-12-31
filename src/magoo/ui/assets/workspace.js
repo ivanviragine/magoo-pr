@@ -116,6 +116,7 @@ function showSurface(name) {
   $("review-requests").hidden = !home;
   $("recent-prs").hidden = !home || !$("recent-pr-list").childElementCount;
   $("start").hidden = !preview || state.job.status !== "ready";
+  $("start-direct").hidden = !$("start").hidden;
   $("report").hidden = name !== "report";
   $("comments").hidden = name !== "comments";
   shownSurface = name;
@@ -165,6 +166,7 @@ function page(name) {
 }
 
 function setCurrentPage(current) {
+  if (window.askMagoo) queueMicrotask(askMagoo.refresh);
   for (const button of nav) {
     if (button.dataset.page === current) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
@@ -190,7 +192,7 @@ async function copy(value) {
 $("close-copy").onclick = () => $("copy-fallback").close();
 
 function recipeOptions() {
-  const groups = {project: "Committed", user: "Personal", starters: "Built-in", drafts: "Project drafts"};
+  const groups = {project: "Checkout", user: "Personal", starters: "Built-in", drafts: "Project drafts"};
   const select = $("review-recipe");
   const selected = select.value;
   select.replaceChildren();
@@ -375,11 +377,11 @@ function renderPlanOutcome(state, surface) {
     renderCheckResult(id, "checking", "Checking", [], "Reading the target and checking the recipe.");
   } else if (status === "check-failed") {
     renderCheckResult(id, "failed", "Check failed", [previewError || job.message || "The plan could not be checked."],
-      "Address the issue above and select Preview plan to try again.");
+      "Address the issue above and try again.");
   } else if (status === "failed") {
     renderCheckResult(id, "failed", "Review incomplete", job.message ? [job.message] : []);
   } else if (status === "changed") {
-    renderCheckResult(id, "changed", "Settings changed", [], "Preview the plan again to check these settings.");
+    renderCheckResult(id, "changed", "Settings changed", [], "Start with these settings or preview the changes.");
   } else if (status === "ready") {
     renderCheckResult(id, "ready", "Ready to start", [], job.message);
   } else if (status === "refused") {
@@ -474,6 +476,7 @@ function selectReportTab(id) {
   showSurface("report");
   reportTab = id;
   applyReportTab();
+  if (window.askMagoo) askMagoo.refresh();
   // Each tab starts at its top. Never scrollIntoView here: it also scrolls the
   // page behind the workspace, which is meant to stay put.
   document.querySelector(".content").scrollTop = 0;
@@ -592,6 +595,18 @@ async function loadFindings(id) {
       `<link rel="stylesheet" href="/report.css"><link rel="stylesheet" href="/markdown.css">${html}`;
     const mount = shadow.querySelector(".report-mount");
     if (mount) {
+      if (mount.querySelector(".overview.complete")) for (const row of mount.querySelectorAll("[id^=finding-][data-status='open']")) {
+        row.querySelector(".row-action")?.append(makeButton("Mark resolved", async () => {
+          await api("resolve", {run: id, finding_id: row.id.replace(/^finding-/, "")});
+          invalidateReport(id);
+          if (commentRun === id && shownSurface === "comments") {
+            await openComments(id, {force: true, preserveEdits: true});
+          } else {
+            if (commentRun === id) comments = null;
+            if (viewedRun() === id) await loadFindings(id);
+          }
+        }));
+      }
       window.mountReport(mount, section => {
         reportTab = section;
         applyReportTab();
@@ -619,8 +634,8 @@ function renderActive() {
   $("clear-prior").disabled = busy;
   $("preview").disabled = busy;
   $("start").disabled = busy || dirty || Boolean(previewError) || job.status !== "ready";
-  $("preview").classList.toggle("primary", $("start").disabled);
-  $("stop").hidden = !["running", "starting"].includes(job.status);
+  $("start-direct").disabled = busy;
+  $("stop").hidden = !["running", "starting"].includes(job.status) && !(job.status === "checking" && job.launching);
   $("stop").disabled = Boolean(request);
   let shown = surface;
   if (!$("review-workspace").hidden) {
@@ -716,6 +731,7 @@ function readJob(job) {
     if (!job.execution || (job.status === "starting" && state.job.status !== "starting")) {
       state.selectedStep = undefined;
     }
+    if (job.refresh && job.refresh !== state.job.refresh) notify(job.refresh);
     if (job.preview !== state.job.preview && !state.dirty && !state.request) {
       state.previewError = undefined;
       state.options = job.options || {};
@@ -796,7 +812,7 @@ async function tabAction(action, body = {}) {
   const id = activeTab;
   const state = tabStates.get(id);
   if (!state || state.request) return;
-  if (action === "preview") state.previewError = undefined;
+  if (action === "preview" || action === "start") state.previewError = undefined;
   state.request = action;
   renderTabs();
   renderActive();
@@ -805,7 +821,7 @@ async function tabAction(action, body = {}) {
     generation++;
     if (tabStates.has(id)) {
       readJob(result);
-      if (action === "preview") state.dirty = false;
+      if (action === "preview" || action === "start") state.dirty = false;
     }
   } catch (error) {
     if (action === "preview") state.previewError = error.message;
@@ -823,7 +839,7 @@ launch.addEventListener("submit", event => {
   homeRequested = false;
   const options = Object.fromEntries(new FormData(launch));
   options.prior = options.prior ? Number(options.prior) : null;
-  tabAction("preview", options);
+  tabAction(event.submitter?.id === "start-direct" ? "start" : "preview", options);
 });
 
 $("start").onclick = () => {
@@ -1050,15 +1066,14 @@ function updateCommentCount() {
   const missingComment = event === "COMMENT" && !count;
   $("summary-field").hidden = event !== "APPROVE" || !comments.approval_summary;
   $("include-summary").disabled = preparingPreview || !comments.posting_available;
-  $("comment-count").textContent = `${count} selected · ${cap} maximum`;
+  $("comment-count").textContent = `${count} selected · ${cap} per batch`;
   $("copy-batch").disabled = !count;
   for (const row of draftRows) {
     row.post.disabled = preparingPreview || !comments.posting_available || !row.editor.value.trim();
   }
   $("preview-post").disabled = preparingPreview || !comments.posting_available ||
-    (!count && !allowsEmpty) || missingRequestChanges || count > cap || blank;
-  const reason = comments.moved ? "Posting is paused until a follow-up review of the new commits."
-    : count > cap ? `Select up to ${cap} comments.`
+    (!count && !allowsEmpty) || missingRequestChanges || blank;
+  const reason = comments.moved ? "Use the earlier commit summary or review the new commits."
     : blank ? "Fill in or skip empty comments."
     : missingRequestChanges ? "Add a main review comment or keep a finding as a new draft."
     : missingComment && comments.posting_available
@@ -1114,6 +1129,7 @@ async function openComments(id, {force = false, preserveEdits = false} = {}) {
           priority: row.priority,
           open: row.disclosure.open,
           replyTarget: row.replyTarget,
+          question: row.questionInput.value,
         },
       ])),
     });
@@ -1175,6 +1191,7 @@ async function openComments(id, {force = false, preserveEdits = false} = {}) {
     disclosure.open = edited?.open ?? index === 0;
     const summary = document.createElement("summary");
     summary.textContent = `${item.priority} ${item.id} · ${item.title}`;
+    if (item.held_reason) summary.textContent += " · Held back: " + item.held_reason;
     const editor = document.createElement("textarea");
     editor.setAttribute("aria-label", "Markdown draft " + item.id);
     editor.value = (edited && (!priorityChanged || userEditedText)) ? edited.text : item.body;
@@ -1232,6 +1249,7 @@ async function openComments(id, {force = false, preserveEdits = false} = {}) {
     discussControls.className = "discuss-controls";
     const questionInput = document.createElement("input");
     questionInput.type = "text";
+    questionInput.value = edited?.question || "";
     questionInput.placeholder =
       "Ask a focused question (e.g., Does the caller already guard this?)";
     questionInput.setAttribute("aria-label", `Question for ${item.id}`);
@@ -1259,6 +1277,7 @@ async function openComments(id, {force = false, preserveEdits = false} = {}) {
       overlapBox,
       discussPanel,
       discussResult,
+      questionInput,
       replyTarget: edited?.replyTarget ?? null,
     };
     syncRowPlacement(row);
@@ -1318,7 +1337,7 @@ async function showCommentsMoved(id, shown) {
   comments.posting_available = false;
   comments.moved = status;
   $("pr-moved-text").textContent = movedText(status) +
-    " Posting is paused because comments would point at the reviewed code. " +
+    " You can post a summary of the reviewed commit. " +
     "A follow-up review checks whether each finding still applies.";
   $("pr-moved").hidden = false;
   updateCommentCount();
@@ -1541,13 +1560,16 @@ $("review-event").addEventListener("change", () => {
   if (comments) updateCommentCount();
 });
 
+command($("pr-moved-summary"), () => previewPost({}, "COMMENT", {}, true));
+
 async function previewPost(
   bodies,
   eventChoice = $("review-event").value || "COMMENT",
   replies = {},
+  summaryOnly = false,
 ) {
   const allValues = [...Object.values(bodies), ...Object.values(replies).map(r => r.body)];
-  if (preparingPreview || !comments.posting_available ||
+  if (preparingPreview || (!summaryOnly && !comments.posting_available) ||
       allValues.some(body => !body.trim())) return;
   const seq = ++previewSeq;
   preparingPreview = true;
@@ -1568,7 +1590,7 @@ async function previewPost(
       replies,
       review_body: body,
       event: eventChoice,
-      summary: eventChoice === "APPROVE" && $("include-summary").checked,
+      summary: summaryOnly || (eventChoice === "APPROVE" && $("include-summary").checked),
     });
     if (request !== navigation || seq !== previewSeq) {
       if (result.approval) await api("cancel-post", {run, approval: result.approval});
@@ -1612,7 +1634,7 @@ async function previewPost(
   } finally {
     if (seq === previewSeq) {
       preparingPreview = false;
-      $("confirm-event").disabled = false;
+      $("confirm-event").disabled = summaryOnly;
       $("review-event").disabled = false;
       updateCommentCount();
     }

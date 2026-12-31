@@ -2,7 +2,6 @@
 # covering all nine lenses, followed by draft challenge, reconciliation, and final challenge.
 name: deep
 description: Blind baseline, 4 parallel lens specialists, and strict draft challenge
-providers: [openai, anthropic, google]
 baseline:
   tool: codex
   model: gpt-6.2-sol

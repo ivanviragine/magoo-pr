@@ -13,17 +13,6 @@ from magoo.engine.catalog import model_supports_effort
 from magoo.method.lenses import LENSES
 from magoo.ui.console import console
 
-_KNOWN_COMPANIES: tuple[str, ...] = (
-    "anthropic",
-    "openai",
-    "google",
-    "amazon",
-    "microsoft",
-    "github",
-    "cursor",
-    "xai",
-)
-
 
 @dataclass(frozen=True)
 class PullRequestTarget:
@@ -199,16 +188,13 @@ def start(
     model: opt.Model = None,
     effort: opt.Effort = None,
 ) -> None:
-    """Interactively choose a target, recipe, seats, and options, preview the plan, then run."""
+    """Choose a target and settings, then start the review."""
     from crossby.services.confirm import ConfirmField, confirm_defaults
     from crossby.ui import prompts
 
     from magoo import store
     from magoo.engine import catalog
-    from magoo.engine.plan import PlanError, build_plan, render_plan
     from magoo.git.repo import GitError, get_repo_root
-    from magoo.recipes.loader import ConfigError, resolve_run_config
-    from magoo.targets.pr import GhError
 
     if not prompts.is_tty():
         console.error(
@@ -289,14 +275,6 @@ def start(
             render_value=lambda val: f"#{val}" if val else "None (fresh review)",
         ),
         ConfirmField(
-            name="providers",
-            label="Provider allowlist",
-            current_value=None,
-            explicit=False,
-            change_fn=lambda _cur, _st: {"providers": _prompt_providers()},
-            render_value=lambda val: ", ".join(val) if val else "Inherit recipe",
-        ),
-        ConfirmField(
             name="reporting",
             label="Reporting & timeout",
             current_value=ReportingOptions(),
@@ -321,55 +299,9 @@ def start(
     sel_stages: StageOverrides = selection["stage_seats"]
     sel_scope: ScopeOptions = selection["scope"]
     sel_prior: str | None = selection["prior"]
-    sel_providers: tuple[str, ...] | None = selection["providers"]
     sel_reporting: ReportingOptions = selection["reporting"]
     sel_delivery: DeliveryOptions = selection["delivery"]
 
-    overrides = _collect_overrides(
-        global_override=sel_global,
-        stages=sel_stages,
-        scope=sel_scope,
-        providers=sel_providers,
-        reporting=sel_reporting,
-        delivery=sel_delivery,
-    )
-
-    # Preflight preview before spending tokens.
-    try:
-        resolved_target = _resolve_target_obj(repo_root, sel_target)
-        if resolved_target.is_empty() and sel_prior is None:
-            console.warn(f"Nothing to review in {resolved_target.label}.")
-            return
-        config = resolve_run_config(
-            repo_root=repo_root,
-            trusted_source=resolved_target.trusted_source,
-            cross_repository=resolved_target.cross_repository,
-            include_launch_snapshot=True,
-            recipe_ref=sel_recipe,
-            overrides=overrides,
-        )
-        plan, _inputs = build_plan(
-            repo_root=repo_root,
-            target=resolved_target,
-            config=config,
-            prior=sel_prior,
-        )
-    except (ConfigError, PlanError, GitError, GhError, OSError) as exc:
-        console.error(str(exc))
-        raise typer.Exit(3) from exc
-
-    console.untrusted(render_plan(plan))
-    console.empty()
-
-    if plan.refusals:
-        console.error("Plan refused. Adjust your recipe or tool/provider overrides.")
-        raise typer.Exit(2)
-
-    if not prompts.confirm("Start this review?", default=True):
-        console.info("Review cancelled.")
-        return
-
-    store.record_shown(repo_root, plan.plan_id)
     _delegate(
         repo=repo,
         target=sel_target,
@@ -378,8 +310,6 @@ def start(
         stages=sel_stages,
         scope=sel_scope,
         prior=sel_prior,
-        plan_id=plan.plan_id,
-        providers=sel_providers,
         reporting=sel_reporting,
         delivery=sel_delivery,
     )
@@ -421,9 +351,9 @@ def _prompt_target() -> SelectedTarget:
 def _prompt_recipe(repo_root: Path, *, current: str | None = None) -> str:
     from crossby.ui import prompts
 
-    from magoo.recipes.loader import RecipeError, list_recipes, load_recipe, trusted_tree_for_head
+    from magoo.recipes.loader import RecipeError, checkout_tree, list_recipes, load_recipe
 
-    tree = trusted_tree_for_head(repo_root)
+    tree = checkout_tree(repo_root)
     grouped = list_recipes(repo_root, trusted_tree=tree)
     named_recipes = [*grouped["starters"], *grouped["user"], *grouped["project"]]
     all_recipes = list(dict.fromkeys(named_recipes))
@@ -431,7 +361,10 @@ def _prompt_recipe(repo_root: Path, *, current: str | None = None) -> str:
     for name in all_recipes:
         try:
             loaded = load_recipe(repo_root, name, trusted_tree=tree)
-            hints.append(loaded.recipe.description or loaded.source)
+            hint = loaded.recipe.description or loaded.source
+            if loaded.source.startswith("local repo"):
+                hint += " (checkout, PRs by others use the base)"
+            hints.append(hint)
         except RecipeError:
             hints.append("")
     all_recipes.extend(grouped["drafts"])
@@ -672,25 +605,6 @@ def _prompt_prior(past_runs: list[int]) -> str | None:
     return str(recent[idx - 2])
 
 
-def _prompt_providers() -> tuple[str, ...] | None:
-    from crossby.ui import prompts
-
-    mode = prompts.select(
-        "Provider company allowlist (--providers)",
-        ["Inherit recipe", "Allow any provider (`any`)", "Select specific companies"],
-        default=0,
-    )
-    if mode == 0:
-        return None
-    if mode == 1:
-        return ("any",)
-    comp_list = list(_KNOWN_COMPANIES)
-    idxs = prompts.multi_select("Allowed provider companies", comp_list)
-    if not idxs:
-        return None
-    return tuple(comp_list[i] for i in idxs)
-
-
 def _prompt_reporting(current: ReportingOptions) -> ReportingOptions:
     from crossby.ui import prompts
 
@@ -760,30 +674,11 @@ def _prompt_delivery(current: DeliveryOptions) -> DeliveryOptions:
     )
 
 
-def _resolve_target_obj(repo_root: Path, target: SelectedTarget) -> Any:
-    if isinstance(target, PullRequestTarget):
-        from magoo.targets import pr as pr_target
-
-        return pr_target.resolve(repo_root, target.reference, target.base)
-    if isinstance(target, LocalTarget):
-        from magoo.targets import local as local_target
-
-        return local_target.resolve(repo_root, staged_only=target.staged)
-    if isinstance(target, BranchTarget):
-        from magoo.targets import branch as branch_target
-
-        return branch_target.resolve(repo_root, target.ref, target.base)
-    from magoo.targets import stash as stash_target
-
-    return stash_target.resolve(repo_root, target.ref)
-
-
 def _collect_overrides(
     *,
     global_override: GlobalToolOverride,
     stages: StageOverrides,
     scope: ScopeOptions,
-    providers: tuple[str, ...] | None,
     reporting: ReportingOptions,
     delivery: DeliveryOptions,
 ) -> dict[str, Any]:
@@ -805,7 +700,6 @@ def _collect_overrides(
         final_challenge_effort=stages.final_challenge_effort,
         seat=list(stages.seats) or None,
         seat_options=list(stages.seat_options) or None,
-        providers=list(providers) if providers else None,
         rigor=stages.rigor,
         lens=list(scope.lens) or None,
         weight=list(scope.weight) or None,
@@ -834,25 +728,35 @@ def _delegate(
     stages: StageOverrides,
     scope: ScopeOptions,
     prior: str | None,
-    plan_id: str,
-    providers: tuple[str, ...] | None,
     reporting: ReportingOptions,
     delivery: DeliveryOptions,
 ) -> None:
-    from magoo.cli.review import review_branch, review_local, review_pr, review_stash
+    from magoo.cli.review import _run, review_branch, review_local, review_stash
 
     common = _collect_overrides(
         global_override=global_override,
         stages=stages,
         scope=scope,
-        providers=providers,
         reporting=reporting,
         delivery=delivery,
     )
-    common.update(repo=repo, recipe=recipe, plan_id=plan_id, prior=prior)
     if isinstance(target, PullRequestTarget):
-        review_pr(number=target.reference, base=target.base, **common)
-    elif isinstance(target, LocalTarget):
+        from magoo.targets import pr
+
+        # Retain the launch checkout for interactive cross-repository reviews.
+        _run(
+            repo=repo,
+            resolve_target=lambda root: pr.resolve(root, target.reference, target.base),
+            recipe=recipe,
+            overrides=common,
+            prior=prior,
+            plan_id=None,
+            as_json=False,
+            include_launch_snapshot=True,
+        )
+        return
+    common.update(repo=repo, recipe=recipe, prior=prior)
+    if isinstance(target, LocalTarget):
         review_local(staged=target.staged, **common)
     elif isinstance(target, BranchTarget):
         review_branch(branch=target.ref, base=target.base, **common)

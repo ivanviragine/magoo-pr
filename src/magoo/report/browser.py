@@ -24,7 +24,7 @@ from magoo.engine.receipts import (
     ReviewerReceipt,
     RunReceipts,
 )
-from magoo.findings.evidence import FindingError
+from magoo.findings.evidence import FindingError, load_checkpoint
 from magoo.findings.models import Finding, RunOutcome, TurnRef
 from magoo.findings.policy import EXIT_GATE_FAILED
 from magoo.method.schemas import FinalChallengeVerdict
@@ -314,9 +314,12 @@ def _finding(
         history_body += (
             f"<p>Dismissed · {_esc(finding.dismissal.at)} · {_esc(finding.dismissal.note)}</p>"
         )
+    if decision := finding.author_resolution:
+        history_body += f"<p>Resolved by author · {_esc(decision.at)} · {_esc(decision.text)}</p>"
     if resolved := finding.resolved_evidence:
         history_body += (
-            f"<p>Resolution verified in run {resolved.run} · {_esc(resolved.kind)}</p>"
+            f"<p>Resolution verified in run {resolved.run} · {_esc(resolved.kind)} "
+            f"{_esc(', '.join(resolved.locations))}</p>"
             f"<pre>{_esc(resolved.text)}</pre>"
         )
     objections = []
@@ -449,8 +452,6 @@ def _review_evidence(
         parts.append(f"<p>Stage receipts {detail} (<code>receipts.json</code>).</p>")
     else:
         seal_label = "intact" if receipts.reconciler.baseline_seal_intact else "broken"
-        isolation_label = "verified" if receipts.baseline.isolated else "unverified"
-        policy_suffix = " (required by policy)" if receipts.require_baseline_isolation else ""
         ci_counts = receipts.ci_counts or {}
         ci_sha = receipts.ci_commit_sha[:10] if receipts.ci_commit_sha else "unspecified"
         passed = receipts.overall_passed
@@ -463,9 +464,13 @@ def _review_evidence(
                 ),
             ),
             _fact(
-                "Baseline isolation",
-                _chip(receipts.firewall_status),
-                _esc(f"seal {seal_label} · read isolation {isolation_label}{policy_suffix}"),
+                "First-pass answer",
+                _chip(receipts.baseline.status),
+                _esc(
+                    f"seal {seal_label}"
+                    if receipts.baseline.status == "confirmed"
+                    else "not sealed"
+                ),
             ),
             _fact(
                 "Existing CI evidence",
@@ -849,7 +854,12 @@ def render_html(
         f"script-src 'sha256-{_hash(script)}'; base-uri 'none'; form-action 'none'"
     )
     trusted = outcome is not None and receipts is not None and receipts.overall_passed
-    outcome = outcome if trusted else None
+    checkpoint = (
+        load_checkpoint(run.path, run.id, plan.plan_id)
+        if not trusted and (run_state or {}).get("status") != "done"
+        else None
+    )
+    outcome = outcome if trusted else (checkpoint.outcome if checkpoint else None)
     pr = None
     if plan.target.kind == "pr":
         with contextlib.suppress(store.StoreError, KeyError, TypeError, ValueError):
@@ -871,6 +881,15 @@ def render_html(
         heading, diagnostics = _incomplete_summary(
             run, run_state or {}, receipts, incomplete_reason
         )
+        if checkpoint:
+            diagnostics += f"<p>Saved at {_esc(checkpoint.phase)}. Review incomplete.</p>"
+            diagnostics += _list(
+                "Confirmed findings awaiting classification",
+                [
+                    f"{item.id} · {item.title} · {item.location} · {item.evidence}"
+                    for item in checkpoint.unclassified
+                ],
+            )
         badge = ""
     elif blocking:
         noun = "finding" if blocking == 1 else "findings"
@@ -919,6 +938,8 @@ def render_html(
         parts.append(
             f"<p><a href='#held-back'>{len(held_back)} {noun} held back by reporting policy</a></p>"
         )
+    if outcome and outcome.held_blockers:
+        parts.append(f"<p>Held blockers included in the verdict: {outcome.held_blockers}</p>")
     if usage and usage.get("count"):
         cost = usage.get("reported_cost_usd")
         cost_text = f" · ${cost:.2f} reported [Provider]" if cost is not None else ""
@@ -956,13 +977,13 @@ def render_html(
     for line in token_usage_lines(usage or {}):
         parts.append(f"<p class='muted'>{_esc(line)}</p>")
     parts.append("</div>")
-    if trusted:
+    if outcome is not None:
         parts.append(
             "<details id='findings' class='report-section' open><summary>Findings "
             f"<span class='section-count'>{open_count} open</span></summary>"
             "<div class='section-content'>"
         )
-    diff_bytes = run.diff.read_bytes() if trusted and run.diff.is_file() else b""
+    diff_bytes = run.diff.read_bytes() if outcome is not None and run.diff.is_file() else b""
     diff = diff_bytes.decode("utf-8", errors="replace")
     if store.sha256(diff_bytes) != plan.target.diff_sha256:
         # Text writes can add CRLF on Windows. Accept the same normalized
@@ -1021,16 +1042,22 @@ def render_html(
                     )
                 )
         parts.append("</div>")
-    elif trusted:
+    elif trusted and not held_back:
         parts.append("<p class='muted'>No open findings reported.</p>")
     if held_back:
-        reasons = [
-            f"{item.finding.id} · {item.finding.priority} · {item.finding.title} · {item.reason}"
-            for item in held_back
-        ]
-        details = _list("Held back by reporting policy", reasons)
-        parts.append(f"<section id='held-back'>{details}</section>")
-    if trusted:
+        parts.append("<section id='held-back'><h3>Held back by reporting policy</h3><ul>")
+        for item in held_back:
+            f = item.finding
+            status = "resolved by author" if f.author_resolution else f.status
+            parts.append(
+                f"<li id='finding-{_esc(f.id)}' data-status='{f.status}'>"
+                f"{_esc(f.id)} · {_esc(f.priority)} · {_esc(f.title)} · "
+                f"{_esc(item.reason)} · {status}"
+                + ("<span class='row-action'></span>" if trusted else "")
+                + "</li>"
+            )
+        parts.append("</ul></section>")
+    if outcome is not None:
         parts.append("</div></details>")
     parts.append(
         _review_evidence(run, receipts, outcome, gate=badge, usage=usage if trusted else None)

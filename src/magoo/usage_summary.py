@@ -78,7 +78,10 @@ def summarize(
             if name == "reported_cost_usd":
                 amount = str(number)
                 bases.add(detail.get("cost_basis") or "unknown")
-        calls.append({"attempt_id": identity, "status": status, "reported_cost_usd": amount})
+        call = {"attempt_id": identity, "status": status, "reported_cost_usd": amount}
+        if "companies" in item:
+            call["companies"] = item["companies"]
+        calls.append(call)
     uncertain = outcomes.pop("uncertain", 0)
     refused = outcomes.pop("refused", 0)
     returned = sum(outcomes.values())

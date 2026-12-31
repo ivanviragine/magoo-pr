@@ -3,7 +3,7 @@ run-name: "CI #${{ github.event.pull_request.number || 'manual' }} at ${{ github
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, magoo-limits-cleanup]
   workflow_dispatch:
 
 permissions:
@@ -45,6 +45,20 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Use a released Crossby on main
+        if: github.base_ref == 'main'
+        run: |
+          python3 - <<'PY'
+          import tomllib
+          from pathlib import Path
+          project = tomllib.loads(Path("pyproject.toml").read_text())
+          lock = tomllib.loads(Path("uv.lock").read_text())
+          sources = project.get("tool", {}).get("uv", {}).get("sources", {})
+          git_lock = any(p["name"] == "crossby" and "git" in p.get("source", {})
+                         for p in lock["package"])
+          if "crossby" in sources or git_lock:
+              raise SystemExit("Remove the Crossby source override and relock from the registry.")
+          PY
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "latest"

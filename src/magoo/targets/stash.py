@@ -83,5 +83,7 @@ def resolve(repo_root: Path, ref: str = "stash@{0}") -> ReviewTarget:
             "intent from the change itself."
         ),
         files=[line for line in names.splitlines() if line.strip()],
-        trusted_source=TrustedSource(revision=parent, description=f"stash parent for {ref}"),
+        trusted_source=TrustedSource(
+            local=True, revision=parent, description=f"stash parent for {ref}"
+        ),
     )

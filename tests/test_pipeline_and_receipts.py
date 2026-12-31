@@ -268,15 +268,19 @@ def _reconcile_payload(
     }
 
 
-def test_standard_pipeline_enforces_isolated_baseline_and_verifies_receipts(
-    repo_with_branch: Path, magoo_home: Path, tmp_path: Path
+@pytest.mark.parametrize("tool", ["claude", "codex"])
+def test_standard_pipeline_reviews_the_project_and_verifies_receipts(
+    repo_with_branch: Path, magoo_home: Path, tmp_path: Path, tool: str
 ) -> None:
+    from threading import Barrier
+
+    together = Barrier(2, timeout=6)
     target = branch_target.resolve(repo_with_branch, "feature")
     config = resolve_run_config(
         repo_root=repo_with_branch,
         trusted_source=target.trusted_source,
         recipe_ref="standard",
-        overrides={"tool": "claude"},
+        overrides={"tool": tool},
     )
     plan, inputs = build_plan(
         repo_root=repo_with_branch,
@@ -300,13 +304,19 @@ def test_standard_pipeline_enforces_isolated_baseline_and_verifies_receipts(
         p = request.prompt
         if "Final Challenge (Phase 9)" in p:
             return _ok_result(request, _final_challenge_payload(p))
-        if "blind baseline code review" in p:
+        if "Do not invoke skills" in p:
+            together.wait()
             seen_baseline_workspace.append(request.workspace.path)
-            assert request.readable_dirs == ()
-            assert RestrictionChannel.READS_OUTSIDE_WORKSPACE in request.require_blocked
-            assert not (request.workspace.path / "app.py").exists()
+            assert request.inspection_root == run_folder.worktree
+            assert request.workspace.path == run_folder.worktree
+            assert (request.workspace.path / "app.py").is_file()
+            assert not request.allow_skills
+            assert RestrictionChannel.READS_OUTSIDE_WORKSPACE not in request.require_blocked
+            assert (request.readable_dirs[0] / "target.diff").is_file()
             return _ok_result(request, _baseline_payload())
         if "Phases 2-4" in p:
+            together.wait()
+            assert not run_folder.baseline_md.exists()
             return _ok_result(request, _reviewer_payload(list(LENSES)))
         if "Phase 5 (Adversarial Challenge)" in p:
             return _ok_result(request, _challenge_payload(["F1"]))
@@ -331,15 +341,16 @@ def test_standard_pipeline_enforces_isolated_baseline_and_verifies_receipts(
     assert len(seen_baseline_workspace) == 1
     assert result.receipts.overall_passed is True
     assert result.receipts.firewall_status == "confirmed"
-    json_output = json.loads(_as_json(result))
+    json_output = json.loads(_as_json(result, previous_plan_id="abcdef"))
+    assert json_output["previous_plan_id"] == "abcdef"
+    assert json_output["effective_preview"] == plan.dump()
     assert json_output["gate_passed"] is True
     assert json_output["classification_status"] == "findings"
-    assert {seat["model"] for seat in json_output["seats"]} == {"claude-sonnet-5.6"}
+    assert {seat["model"] for seat in json_output["seats"]} == {s.model for s in plan.seats}
     for event in store.read_events(run_folder.events):
         if event.type is EventType.TURN_FINISHED:
             provenance = event.data["provenance"]
-            assert provenance["requested_model"] == "claude-sonnet-5.6"
-            assert provenance["observed_model"] == "claude-sonnet-5.6"
+            assert provenance["requested_model"] == provenance["observed_model"]
     assert "Evidence/trigger" in json_output["findings"][0]["body"]
     assert result.receipts.reconciler.baseline_seal_intact is True
     assert result.receipts.baseline.sha256 != ""
@@ -350,6 +361,10 @@ def test_standard_pipeline_enforces_isolated_baseline_and_verifies_receipts(
     assert (run_folder.path / "comments-draft.md").is_file()
     assert (run_folder.path / "report.html").is_file()
     assert "Division by zero" in (run_folder.path / "report.html").read_text(encoding="utf-8")
+    result.receipts.reconciler.baseline_seal_intact = False
+    result.receipts.evaluate(plan=plan)
+    assert not result.receipts.overall_passed
+    assert result.receipts.firewall_status == "failed"
 
 
 @pytest.mark.parametrize("explicit_final_seat", [True, False])
@@ -390,7 +405,7 @@ def test_quick_recipe_runs_every_phase_even_with_no_findings(
 
     def fake_ask(request: AskRequest, **_kwargs: object) -> AskResult:
         prompt = request.prompt
-        if "blind baseline code review" in prompt:
+        if "Do not invoke skills" in prompt:
             calls.append("baseline")
             return _ok_result(request, {"concerns": [], "no_concerns_reason": "No issues found."})
         if "Phases 2-4" in prompt:
@@ -473,13 +488,20 @@ def test_all_review_backends_use_owned_workspaces_and_the_pinned_tree(
     preview_workspaces: list[Path] = []
 
     def preflight(request: AskRequest) -> api.PreflightReport:
-        if request.readable_dirs:
+        checkout = request.inspection_root
+        assert checkout and checkout != repo and (checkout / "app.py").is_file()
+        assert all((checkout / path).is_file() for path in hook_paths)
+        if request.allow_skills:
             assert isinstance(request.workspace, api.OwnedWorkspace)
-            assert request.readable_dirs == (repo.resolve(),)
+            assert checkout.resolve() in request.readable_dirs
+            assert (request.readable_dirs[-1] / "target.diff").read_text() == target.diff
             assert all(not (request.workspace.path / item).exists() for item in hook_paths)
             preview_workspaces.append(request.workspace.path)
+        elif isinstance(request.workspace, api.ProjectWorkspace):
+            assert request.workspace.path == checkout
         else:
-            assert isinstance(request.workspace, api.ProjectWorkspace)
+            assert checkout.resolve() in request.readable_dirs
+            assert (request.readable_dirs[-1] / "target.diff").read_text() == target.diff
         return _preflight(request)
 
     plan, inputs = build_plan(
@@ -498,14 +520,18 @@ def test_all_review_backends_use_owned_workspaces_and_the_pinned_tree(
 
     def ask(request: AskRequest, **_kwargs: object) -> AskResult:
         prompt = request.prompt
-        if "blind baseline code review" in prompt:
-            assert not request.readable_dirs
-            assert isinstance(request.workspace, api.ProjectWorkspace)
+        assert request.inspection_root == worktree
+        assert not request.allow_search_commands
+        if "Do not invoke skills" in prompt:
+            assert not request.allow_skills
+            if tool in {"antigravity-cli", "cursor"}:
+                assert isinstance(request.workspace, api.OwnedWorkspace)
+                assert worktree in request.readable_dirs
             return _ok_result(request, {"concerns": [], "no_concerns_reason": "None."})
         assert isinstance(request.workspace, api.OwnedWorkspace)
         launch = request.workspace.path
         launch_paths.append(launch)
-        assert request.readable_dirs == (worktree,)
+        assert worktree in request.readable_dirs
         assert str(worktree) in prompt
         assert not launch.is_relative_to(worktree)
         assert RestrictionChannel.FILE_EDITS in request.require_blocked
@@ -513,8 +539,6 @@ def test_all_review_backends_use_owned_workspaces_and_the_pinned_tree(
         assert not request.allow_project_hooks
         assert all((worktree / item).is_file() for item in hook_paths)
         assert all(not (launch / item).exists() for item in hook_paths)
-        if tool == "antigravity-cli":
-            assert "native file reader with absolute paths" in prompt
         if "Phases 2-4" in prompt:
             return _ok_result(request, _reviewer_payload(list(LENSES), with_finding=False))
         if "Phase 5 (Adversarial Challenge)" in prompt:
@@ -528,6 +552,74 @@ def test_all_review_backends_use_owned_workspaces_and_the_pinned_tree(
     assert result.trustworthy, run.read_state()
     assert len(set(launch_paths)) == 4
     assert all(not path.exists() for path in launch_paths)
+
+
+def test_selected_tests_use_the_pinned_staged_tree_in_independent_copies(
+    repo: Path, magoo_home: Path, tmp_path: Path
+) -> None:
+    from crossby.services.inspection import git_read, search
+
+    for i in range(305):
+        (repo / f"file{i}").touch()
+    (repo / "zz-last").write_text("SYMBOL_BEYOND_300")
+    git("add", "-A", cwd=repo)
+    (repo / "zz-last").write_text("UNSTAGED")
+    target = local_target.resolve(repo, staged_only=True)
+    git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=repo)
+    recipe = tmp_path / "selected.yml"
+    recipe.write_text(
+        "name: selected\nreviewers:\n"
+        + "".join(
+            f"  - id: {seat}\n    tests:\n      - test ! -f marker && touch marker"
+            " && git branch private-test-ref && git rev-parse --verify origin/main > /dev/null"
+            ' && test -z "$(git remote)"'
+            f" && echo {seat} && cat zz-last && pwd > '{tmp_path}/{seat}'\n"
+            for seat in ("one", "two")
+        )
+    )
+    config = resolve_run_config(
+        repo_root=repo,
+        trusted_source=target.trusted_source,
+        recipe_ref=str(recipe),
+        overrides={"tool": "claude"},
+    )
+    plan, inputs = build_plan(
+        repo_root=repo, target=target, config=config, preflight=_preflight, env={}, home=tmp_path
+    )
+    assert [s.id for s in plan.seats if s.tests] == ["one", "two"]
+    run = pipeline.prepare_run(
+        repo_root=repo, target=target, config=config, plan=plan, inputs=inputs
+    )
+
+    def ask(request: AskRequest, **_: object) -> AskResult:
+        p = request.prompt
+        assert request.inspection_root == run.worktree
+        assert not (run.worktree / "marker").exists()
+        if "Phases 2-4" in p:
+            seat = "one" if "reviewer `one`" in p else "two"
+            assert git_read(run.worktree, "git_status")
+            assert "SYMBOL_BEYOND_300" in git_read(run.worktree, "git_diff", staged=True)
+            assert "zz-last" in "".join(search(run.worktree, "SYMBOL_BEYOND_300"))
+            with pytest.raises(ValueError):
+                git_read(run.worktree, "git_reset")
+            log = run.path / "test-results" / seat / "test-1.log"
+            assert log.parent in request.readable_dirs and str(log) in p
+            assert "exit 0" in p and log.read_text() == f"{seat}\nSYMBOL_BEYOND_300"
+            assert not Path((tmp_path / seat).read_text().strip()).exists()
+            return _ok_result(request, _reviewer_payload(list(LENSES), with_finding=False))
+        assert "test-results" not in p
+        if "Do not invoke skills" in p:
+            return _ok_result(request, {"concerns": [], "no_concerns_reason": "No issues."})
+        if "Phase 5 (Adversarial Challenge)" in p:
+            return _ok_result(request, _challenge_payload([]))
+        if "Phases 7-8" in p:
+            return _ok_result(request, _reconcile_payload(finding_ids=[], baseline_id=None))
+        return _ok_result(request, _final_challenge_payload(p))
+
+    result = pipeline.execute_run(run, ask=ask, target=target, config=config)
+    assert result.trustworthy, run.read_state()
+    assert not git("branch", "--list", "private-test-ref", cwd=repo).strip()
+    assert not (repo / "marker").exists() and (repo / "zz-last").read_text() == "UNSTAGED"
 
 
 def test_resume_rejects_a_legacy_workspace_plan_before_an_ask(
@@ -592,7 +684,7 @@ def test_deep_recipe_parallel_lenses_and_resume_after_partial_failure(
     def ask_with_rate_limit(request: AskRequest, **_kwargs: object) -> AskResult:
         assert request.timeout_seconds == plan.turn_timeout
         p = request.prompt
-        if "blind baseline code review" in p:
+        if "Do not invoke skills" in p:
             seat_calls_first.append("baseline")
             return _ok_result(request, _baseline_payload())
         if "reviewer `design`" in p:
@@ -632,6 +724,19 @@ def test_deep_recipe_parallel_lenses_and_resume_after_partial_failure(
     ):
         pipeline.execute_run(run_folder, ask=ask_with_rate_limit, resume=True)
 
+    original = run_folder.baseline_md.read_bytes()
+    run_folder.baseline_md.write_text("different first answer")
+    changed = pipeline.execute_run(
+        run_folder,
+        ask=lambda req, **_: _ok_result(
+            req, _reviewer_payload(["data-contracts", "interfaces"], with_finding=False)
+        ),
+        resume=True,
+    )
+    assert not changed.trustworthy
+    assert not changed.receipts.reconciler.baseline_seal_intact
+    run_folder.baseline_md.write_bytes(original)
+
     # Changing the recipe during a partial run must not change the saved budget.
     personal_recipes = magoo_home / "recipes"
     personal_recipes.mkdir(exist_ok=True)
@@ -669,15 +774,15 @@ def test_deep_recipe_parallel_lenses_and_resume_after_partial_failure(
 
     resumed = pipeline.execute_run(run_folder, ask=ask_on_resume, resume=True)
     assert resumed.trustworthy
-    assert seat_calls_resume == ["design", "challenger", "synthesizer", "final challenge"]
+    assert seat_calls_resume == ["challenger", "synthesizer", "final challenge"]
     assert run_folder.read_state()["exit_code"] == resumed.exit_code
     assert resumed.outcome is not None
     assert resumed.outcome.findings[0].raised_by == ["baseline", "correctness"]
     assert "openai" in resumed.outcome.findings[0].families
-    assert resumed.receipts.firewall_status == "unverified"
+    assert resumed.receipts.firewall_status == "confirmed"
 
 
-def test_worktree_snapshots_bound_reads_and_keep_absence_distinct(
+def test_worktree_snapshots_keep_complete_files_and_absence_distinct(
     repo: Path, magoo_home: Path, tmp_path: Path
 ) -> None:
     outside = tmp_path / "outside"
@@ -685,7 +790,7 @@ def test_worktree_snapshots_bound_reads_and_keep_absence_distinct(
     (outside / "secret.txt").write_text("outside", encoding="utf-8")
     (repo / "subdir").symlink_to(outside, target_is_directory=True)
     (repo / "linked.txt").symlink_to(outside / "secret.txt")
-    (repo / "oversized.txt").write_bytes(b"x" * (pipeline._MAX_SNAPSHOT_BYTES + 1))
+    (repo / "oversized.txt").write_bytes(b"x" * 1_100_000)
     (repo / "safe.txt").write_text("review material", encoding="utf-8")
     run = store.create_run(repo)
 
@@ -693,7 +798,17 @@ def test_worktree_snapshots_bound_reads_and_keep_absence_distinct(
         run, repo, ["subdir/secret.txt", "linked.txt", "oversized.txt", "safe.txt", "missing.txt"]
     )
 
-    assert snapshots == {"safe.txt": "review material", "missing.txt": None}
+    from magoo.findings.evidence import material_files
+
+    assert snapshots == {
+        "safe.txt": "review material",
+        "missing.txt": None,
+        "oversized.txt": "x" * 1_100_000,
+    }
+    assert material_files(run) == snapshots
+    assert run.touched_files.stat().st_size < 1024
+    store.write_json(run.touched_files, {"version": 1, "files": {"a": "old", "b": None}})
+    assert material_files(run) == {"a": "old", "b": None}
 
 
 @pytest.mark.parametrize("tail", [b'{"incomplete":', b'{"text":"\xe2'])
@@ -708,6 +823,17 @@ def test_run_journal_can_resume_after_a_torn_record(
     store.EventLog(run.events, str(run.id)).emit(EventType.CONVERSATION_CONTINUED)
 
     assert [event.seq for event in store.read_events(run.events)] == [1, 2]
+
+
+def test_second_resume_with_replaced_first_answer(repo: Path, magoo_home: Path) -> None:
+    run = store.create_run(repo)
+    log = store.EventLog(run.events, str(run.id))
+    for i, phase in enumerate(("baseline", "reviewer", "challenger", "synthesizer", "baseline"), 1):
+        log.emit(
+            EventType.MESSAGE_COMMITTED, phase=phase, participant=phase, turn=f"t{i}", text="{}"
+        )
+    turns, _ = pipeline._restore_committed(run)
+    assert {t.turn_id for t in turns.values()} == {"t2", "t5"}
 
 
 def test_legacy_journal_renders_and_resumes(
@@ -804,6 +930,55 @@ def test_unexpected_run_failure_records_receipts_and_terminal_state(
     assert not run.worktree.exists()
 
 
+@pytest.mark.parametrize("retry_succeeds", [True, False])
+def test_antigravity_denial_retries_with_direct_reads(tmp_path: Path, retry_succeeds: bool) -> None:
+    import threading
+
+    from magoo.engine.plan import PlanSeat
+    from magoo.engine.runner import TurnRunner
+    from magoo.method.schemas import ReviewerOutput
+
+    requests = []
+
+    def ask(request: AskRequest, **_kwargs: object) -> AskResult:
+        requests.append(request)
+        if len(requests) == 2 and retry_succeeds:
+            return _ok_result(request, _reviewer_payload(list(LENSES)))
+        return AskResult(
+            status=AskStatus.FAILED,
+            error="denied",
+            failure_reason=api.FailureReason.ACTION_DENIED,
+            duration_seconds=0.2,
+            provenance=CliProvenance(tool=request.backend.tool),
+            delivery="prompt",
+        )
+
+    log = store.EventLog(tmp_path / "turns.jsonl", "1")
+    runner = TurnRunner(log=log, ask_fn=ask, cancel=threading.Event(), turn_timeout=30)
+    result = runner.run_turn(
+        seat=PlanSeat(
+            id="reviewer",
+            stage="reviewer",
+            tool="antigravity-cli",
+            model="gemini-helium",
+            companies=["google"],
+        ),
+        phase="reviewer",
+        prompt="Review this change",
+        workspace=api.ProjectWorkspace(path=tmp_path),
+        model_cls=ReviewerOutput,
+        readable_dirs=(tmp_path,),
+    )
+    first, retry = requests
+    assert retry.prompt.startswith(first.prompt)
+    assert "Do not run commands" in retry.prompt and str(tmp_path.resolve()) in retry.prompt
+    assert (result.parsed is not None) == retry_succeeds
+    assert retry_succeeds or "action_denied" in (result.error or "")
+    events = [event.type for event in store.read_events(log.path)]
+    assert events.count(EventType.TURN_FINISHED) == 2
+    assert events.count(EventType.MESSAGE_COMMITTED) == int(retry_succeeds)
+
+
 @pytest.mark.parametrize("invalid_output", [False, True])
 def test_repair_retry_catches_invalid_challenge_output(
     repo_with_branch: Path, magoo_home: Path, tmp_path: Path, invalid_output: bool
@@ -828,13 +1003,14 @@ def test_repair_retry_catches_invalid_challenge_output(
     )
 
     challenge_attempts = 0
+    retries: list[Path] = []
 
     def fake_ask(request: AskRequest, **_kwargs: object) -> AskResult:
         nonlocal challenge_attempts
         p = request.prompt
         if "Final Challenge (Phase 9)" in p:
             return _ok_result(request, _final_challenge_payload(p))
-        if "blind baseline code review" in p:
+        if "Do not invoke skills" in p:
             return _ok_result(request, _baseline_payload())
         if "Phases 2-4" in p:
             return _ok_result(request, _reviewer_payload(list(LENSES)))
@@ -844,7 +1020,7 @@ def test_repair_retry_catches_invalid_challenge_output(
                 if invalid_output:
                     return AskResult(
                         status=AskStatus.INVALID_OUTPUT,
-                        output=TextOutput(text="{"),
+                        output=TextOutput(text="{" + "x" * 80000 + "END"),
                         error="Malformed native output.",
                         duration_seconds=0.1,
                         provenance=CliProvenance(tool=request.backend.tool),
@@ -852,6 +1028,11 @@ def test_repair_retry_catches_invalid_challenge_output(
                     )
                 return _ok_result(request, {"verdicts": []})
             assert "CORRECTION REQUIRED" in p
+            path = request.readable_dirs[-1] / "previous-output.txt"
+            assert str(path) in p and path.is_file()
+            if invalid_output:
+                assert path.read_text().endswith("END") and "xxxEND" not in p
+            retries.append(path)
             return _ok_result(request, _challenge_payload(["F1"]))
         if "Phases 7-8" in p:
             return _ok_result(request, _reconcile_payload(finding_ids=["F1"]))
@@ -859,10 +1040,57 @@ def test_repair_retry_catches_invalid_challenge_output(
 
     result = pipeline.execute_run(run_folder, ask=fake_ask, target=target, config=config)
     assert challenge_attempts == 2
+    assert retries and not retries[0].exists()
     assert result.trustworthy
 
 
-@pytest.mark.parametrize("scenario", ["resolved", "distinct", "relocated", "cursor_retry"])
+def test_complete_comparison_is_readable_after_preview(tmp_path: Path) -> None:
+    path = tmp_path / "comparison.diff"
+    preview = pipeline._prior_comparison("old", "new\n" * 1000 + "tail", path)
+    assert str(path) in preview and "tail" not in preview
+    assert "+tail" in path.read_text()
+    assert "unavailable" in pipeline._prior_comparison(None, "current", path)
+
+
+def test_evidence_tracks_changed_occurrences_in_known_pairs() -> None:
+    from magoo.findings.evidence import check_evidence
+
+    before = {"other": "x=1", "a": "x=2", "b": None, "gone": "x=2", "same": "x=2\ndone"}
+    after = {"other": "x=2", "a": "x=2\nx=2", "b": "x=2", "gone": None, "same": "x=2\nchanged"}
+    assert check_evidence("quote", "2", current=after, prior=before) == ["a:2", "b:1", "other:1"]
+    assert check_evidence("quote", "x=2", current=after, prior=before, path="a") == ["a:2"]
+    assert check_evidence("deletion", "2", current=after, prior=before) == ["gone:1"]
+    assert check_evidence("deletion", "2", current={}, prior=before) == []
+    assert check_evidence("quote", "x", current=after, prior=before, path="other") == []
+    assert check_evidence(
+        "quote", "beta", prior={"test": "alpha\n\nbeta"}, current={"test": "beta\n\nbeta"}
+    ) == ["test:1"]
+    assert (
+        check_evidence(
+            "quote",
+            "start() finish()",
+            prior={"test": "start()\nfinish() # old"},
+            current={"test": "start()\nfinish() # new"},
+        )
+        == []
+    )
+    assert check_evidence(
+        "quote",
+        "foo bar",
+        prior={"test": "foo bar original\nquux\nbar tail"},
+        current={"test": "foo bar revised\nfoo\nbar tail"},
+    ) == ["test:2"]
+    repeated = {"test": "x = 1\n" * 201}
+    updated = {"test": "y = 2\n" + "x = 1\n" * 200}
+    assert check_evidence("quote", "x = 1", current=updated, prior=repeated) == []
+    assert check_evidence(
+        "quote", "one two", current={"test": "\none\n\ntwo"}, prior={"test": None}
+    ) == ["test:2"]
+
+
+@pytest.mark.parametrize(
+    "scenario", ["resolved", "distinct", "relocated", "cursor_retry", "other_file", "manual"]
+)
 def test_prior_rerun_verifies_resolution_and_preserves_new_findings(
     repo: Path, magoo_home: Path, tmp_path: Path, scenario: str
 ) -> None:
@@ -889,7 +1117,7 @@ def test_prior_rerun_verifies_resolution_and_preserves_new_findings(
         p = request.prompt
         if "Final Challenge (Phase 9)" in p:
             return _ok_result(request, _final_challenge_payload(p))
-        if "blind baseline code review" in p:
+        if "Do not invoke skills" in p:
             payload = _baseline_payload()
             payload["concerns"][0]["location"] = f"{filename}:6"
             return _ok_result(request, payload)
@@ -906,6 +1134,14 @@ def test_prior_rerun_verifies_resolution_and_preserves_new_findings(
     res1 = pipeline.execute_run(r1_folder, ask=ask_run1, target=t1, config=cfg1)
     assert res1.trustworthy
     add_note(r1_folder, "F1", "Added zero check in div()")
+    if scenario == "manual":
+        from magoo.findings.evidence import close_finding
+
+        close_finding(r1_folder, "F1", "resolve", "handled manually")
+    if scenario == "other_file":
+        (repo / "helper.py").write_text("if b == 0: return 0")
+        # Earlier runs can lack this newly introduced path.
+        store.write_json(r1_folder.touched_files, {"version": 1, "files": {filename: original}})
 
     # Run 2: fix the original finding. A new finding can reuse its draft ID.
     revised = (
@@ -948,7 +1184,7 @@ def test_prior_rerun_verifies_resolution_and_preserves_new_findings(
         if "Final Challenge (Phase 9)" in p:
             stages_called.append("final challenge")
             return _ok_result(request, _final_challenge_payload(p))
-        if "blind baseline code review" in p:
+        if "Do not invoke skills" in p:
             stages_called.append("baseline")
             return _ok_result(request, {"concerns": [], "no_concerns_reason": "Looks safe now."})
         if "Phases 2-4" in p:
@@ -998,6 +1234,10 @@ def test_prior_rerun_verifies_resolution_and_preserves_new_findings(
                 }
             ],
         )
+        if scenario == "manual":
+            payload["prior_verdicts"] = []
+        if scenario == "other_file":
+            payload["prior_verdicts"][0].update(evidence_path="helper.py", evidence_text="0")
         if with_new_finding:
             payload["reconciliation"]["method_only"] = [
                 {"finding_id": "F1", "kept": True, "reason": "Verified division by zero."}
@@ -1026,7 +1266,7 @@ def test_prior_rerun_verifies_resolution_and_preserves_new_findings(
             assert "F1 (dropped)" in p and "Open findings from Run 1" in p
             example = p.split("## Output format (strict JSON)", 1)[1].split("```json\n", 1)[1]
             verdict_example = json.loads(example.split("\n```", 1)[0])["prior_verdicts"][0]
-            assert set(verdict_example) == set(payload["prior_verdicts"][0])
+            assert set(verdict_example) == set(payload["prior_verdicts"][0]) | {"evidence_path"}
             assert verdict_example["id"] == "F1" and verdict_example["verdict"] == "still_open"
             if fail_reconcile:
                 if synthesis_attempts == 2:
@@ -1056,6 +1296,12 @@ def test_prior_rerun_verifies_resolution_and_preserves_new_findings(
     assert res2.exit_code == (EXIT_P1 if with_new_finding else EXIT_CLEAN)
     loaded2 = load_outcome(r2_folder)
     f1 = loaded2.get("F1")
+    if scenario == "manual":
+        assert f1.status == "resolved" and f1.author_resolution is not None
+        assert f1.resolved_evidence is None
+        return
+    if scenario == "other_file":
+        assert f1.resolved_evidence and f1.resolved_evidence.locations == ["helper.py:1"]
     if relocated:
         assert [finding.id for finding in loaded2.findings] == ["F1"]
         assert f1.status == "open"
@@ -1115,6 +1361,66 @@ def test_untracked_snapshot_cannot_redirect_a_worktree_write(
         assert (worktree / "sentinel").read_bytes() == b"tracked"
 
 
+@pytest.mark.parametrize("phase", ["synthesizer", "final-challenge"])
+def test_checkpoint_survives_an_exception_and_reopens(
+    repo_with_branch: Path, magoo_home: Path, tmp_path: Path, phase: str
+) -> None:
+    from typer.testing import CliRunner
+
+    from magoo.cli.main import app
+
+    root = repo_with_branch
+    target = branch_target.resolve(root, "feature")
+    config = resolve_run_config(
+        repo_root=root,
+        trusted_source=target.trusted_source,
+        recipe_ref="standard",
+        overrides={"tool": "claude"},
+    )
+    plan, inputs = build_plan(
+        repo_root=root, target=target, config=config, preflight=_preflight, env={}, home=tmp_path
+    )
+    run = pipeline.prepare_run(
+        repo_root=root, target=target, config=config, plan=plan, inputs=inputs
+    )
+
+    def ask(request: AskRequest, **_kwargs: object) -> AskResult:
+        p = request.prompt
+        if "Do not invoke skills" in p:
+            return _ok_result(request, _baseline_payload())
+        if "Phases 2-4" in p:
+            return _ok_result(request, _reviewer_payload(list(LENSES)))
+        if "Phase 5 (Adversarial Challenge)" in p:
+            return _ok_result(request, _challenge_payload(["F1"]))
+        if "Phases 7-8" in p and phase != "synthesizer":
+            return _ok_result(request, _reconcile_payload(finding_ids=["F1"]))
+        raise RuntimeError("provider stopped")
+
+    result = pipeline.execute_run(run, ask=ask, target=target, config=config)
+    assert result.exit_code == EXIT_GATE_FAILED and not result.trustworthy
+    partial = json.loads(_as_json(result, previous_plan_id="abcdef"))
+    assert partial["previous_plan_id"] == "abcdef"
+    assert partial["effective_preview"] == result.plan.dump()
+    assert partial["failed_phase"] == phase
+    assert "provider stopped" in str(partial["gate_reasons"])
+    expected = "unclassified" if phase == "synthesizer" else "findings"
+    (entry,) = partial[expected]
+    assert entry["id"] == "F1" and entry["evidence"]
+    assert ("priority" in entry) == (phase != "synthesizer")
+    report = Path(partial["html"]).read_text()
+    assert entry["title"] in report and " data-posting-available>" not in report
+    assert not run.findings_json.exists()
+    with pytest.raises(FindingError):
+        load_completed_outcome(run)
+    reopened = CliRunner().invoke(app, ["report", "last", "-C", str(root), "--json"])
+    assert reopened.exit_code == EXIT_GATE_FAILED, reopened.output
+    assert json.loads(reopened.stdout)[expected] == [entry]
+    run.update_state(status="stopped", exit_code=3)
+    stopped = CliRunner().invoke(app, ["report", "last", "-C", str(root), "--json"])
+    assert stopped.exit_code == 3
+    assert json.loads(stopped.stdout)[expected] == [entry]
+
+
 @pytest.mark.parametrize("verdict", ["refuted", "missing", "unconfirmed", "incomplete"])
 def test_final_challenge_reviews_baseline_promotions_and_gates_publication(
     repo_with_branch: Path, magoo_home: Path, tmp_path: Path, verdict: str
@@ -1161,7 +1467,7 @@ def test_final_challenge_reviews_baseline_promotions_and_gates_publication(
                     evidence="Inspected the actual caller at app.py:6.",
                 )
             return _ok_result(request, answer)
-        if "blind baseline code review" in prompt:
+        if "Do not invoke skills" in prompt:
             return _ok_result(request, _baseline_payload())
         if "Phases 2-4" in prompt:
             return _ok_result(request, _reviewer_payload(list(LENSES), with_finding=False))
@@ -1211,7 +1517,16 @@ def test_final_challenge_reviews_baseline_promotions_and_gates_publication(
     assert not run.comments_draft_md.exists()
     with pytest.raises(FindingError, match="passing receipts"):
         load_completed_outcome(run)
+    partial = json.loads(_as_json(result))
+    assert not partial["trustworthy"] and partial["status"] == "incomplete"
+    assert partial["failed_phase"] == "final-challenge"
+    assert partial["unclassified"] == []
+    assert Path(partial["html"]).is_file()
+    if verdict in {"incomplete", "missing"}:
+        assert [item["id"] for item in partial["findings"]] == ["F1"]
+        assert "Division by zero" in Path(partial["html"]).read_text()
     if verdict == "unconfirmed":
+        assert not partial["findings"]
         assert receipt.review_complete
         assert [(b.id, b.priority, b.evidence_failed) for b in receipt.blockers] == [
             ("F1", "P1", False)
@@ -1227,6 +1542,8 @@ def test_final_challenge_reviews_baseline_promotions_and_gates_publication(
     resumed = pipeline.execute_run(run, ask=ask_on_resume, resume=True)
     assert resumed.trustworthy
     assert resumed.exit_code == EXIT_P1
+    assert not run.checkpoint.exists()
+    assert not Path(partial["html"]).exists()
     assert load_completed_outcome(run).findings[0].raised_by == ["baseline"]
     assert run.final_challenge_md.is_file()
 
@@ -1270,7 +1587,7 @@ def test_resuming_version_two_preserves_approved_empty_stage_shortcuts(
     def ask(request: AskRequest, **_kwargs: object) -> AskResult:
         assert request.backend.model is None, "Resume uses the approved legacy backend settings."
         prompt = request.prompt
-        if "blind baseline code review" in prompt:
+        if "Do not invoke skills" in prompt:
             calls.append("baseline")
             baseline = (
                 _baseline_payload()
@@ -1294,113 +1611,6 @@ def test_resuming_version_two_preserves_approved_empty_stage_shortcuts(
     assert calls[2:] == (["synthesizer"] if baseline_has_concern else [])
     assert result.receipts.final_challenge is None
     assert result.exit_code == EXIT_CLEAN
-
-
-def test_require_baseline_isolation_rechecks_enforcement_on_execution_and_resume(
-    repo_with_branch: Path, magoo_home: Path, tmp_path: Path
-) -> None:
-    root = repo_with_branch
-    target = branch_target.resolve(root, "feature")
-    config = resolve_run_config(
-        repo_root=root,
-        trusted_source=target.trusted_source,
-        recipe_ref="standard",
-        overrides={"tool": "codex", "require_baseline_isolation": True},
-    )
-
-    def enforcing_preflight(request: AskRequest, **_kwargs: object) -> api.PreflightReport:
-        return api.PreflightReport(
-            provenance=CliProvenance(tool=request.backend.tool, installed_version="1.0.0"),
-            restrictions=tuple(
-                Restriction(channel=channel, state=RestrictionState.ENFORCED)
-                for channel in request.require_blocked
-            ),
-            unmet=(),
-        )
-
-    plan, inputs = build_plan(
-        repo_root=root,
-        target=target,
-        config=config,
-        preflight=enforcing_preflight,
-        env={},
-        home=tmp_path,
-    )
-    assert plan.require_baseline_isolation is True
-    assert plan.refusals == []
-
-    # 1) Enforced non-Claude backend passes with confirmed firewall status.
-    run_ok = pipeline.prepare_run(
-        repo_root=root, target=target, config=config, plan=plan, inputs=inputs
-    )
-
-    def ask_enforced(request: AskRequest, **_kwargs: object) -> AskResult:
-        p = request.prompt
-        if "blind baseline code review" in p:
-            assert RestrictionChannel.READS_OUTSIDE_WORKSPACE in request.require_blocked
-            return _ok_result(request, _baseline_payload())
-        if "Phases 2-4" in p:
-            return _ok_result(request, _reviewer_payload(list(LENSES)))
-        if "Phase 5 (Adversarial Challenge)" in p:
-            return _ok_result(request, _challenge_payload(["F1"]))
-        if "Final Challenge (Phase 9)" in p:
-            return _ok_result(request, _final_challenge_payload(p))
-        return _ok_result(request, _reconcile_payload(finding_ids=["F1"]))
-
-    res_ok = pipeline.execute_run(run_ok, ask=ask_enforced, target=target, config=config)
-    assert res_ok.trustworthy, res_ok.receipts.reasons
-    assert res_ok.receipts.firewall_status == "confirmed"
-    assert res_ok.receipts.baseline.isolated is True
-    assert res_ok.receipts.require_baseline_isolation is True
-
-    # 2) Saved plan executed/resumed after backend loses outside-workspace read enforcement fails.
-    run_drop = pipeline.prepare_run(
-        repo_root=root, target=target, config=config, plan=plan, inputs=inputs
-    )
-
-    def ask_dropped_capability(request: AskRequest, **_kwargs: object) -> AskResult:
-        p = request.prompt
-        if "blind baseline code review" in p:
-            assert RestrictionChannel.READS_OUTSIDE_WORKSPACE in request.require_blocked
-            return AskResult(
-                status=AskStatus.SUCCEEDED,
-                output=JsonOutput(value=_baseline_payload()),
-                duration_seconds=0.2,
-                usage=UsageReport(tool_steps=0, source="test"),
-                provenance=CliProvenance(tool=request.backend.tool, installed_version="1.0.0"),
-                delivery="prompt",
-                restrictions=(
-                    Restriction(
-                        channel=RestrictionChannel.FILE_EDITS, state=RestrictionState.ENFORCED
-                    ),
-                    Restriction(
-                        channel=RestrictionChannel.SHELL_WRITES, state=RestrictionState.ENFORCED
-                    ),
-                ),
-            )
-        if "Phases 2-4" in p:
-            return _ok_result(request, _reviewer_payload(list(LENSES)))
-        raise AssertionError(f"Unexpected downstream call: {p[:80]}")
-
-    res_drop = pipeline.execute_run(run_drop, ask=ask_dropped_capability, resume=True)
-    assert not res_drop.trustworthy
-    assert res_drop.exit_code == EXIT_GATE_FAILED
-    assert res_drop.receipts.firewall_status == "failed"
-    assert any("outside-workspace read isolation" in r for r in res_drop.receipts.reasons)
-
-    # 3) Receipt evaluation keeps seal integrity distinct from read isolation.
-    from magoo.engine.receipts import RunReceipts
-
-    receipts_unverified = RunReceipts.model_validate(res_ok.receipts.model_dump())
-    receipts_unverified.baseline.isolated = False
-    receipts_unverified.reconciler.baseline_seal_intact = True
-    receipts_unverified.evaluate(plan=plan)
-    assert not receipts_unverified.overall_passed
-    assert receipts_unverified.firewall_status == "failed"
-    assert any(
-        "Baseline seal matched" in r and "outside-workspace read isolation" in r
-        for r in receipts_unverified.reasons
-    )
 
 
 def test_phase9_zero_tool_steps_warning_distinguishes_zero_from_unavailable() -> None:
@@ -1486,10 +1696,10 @@ def test_full_review_checks_challenge_citations_before_synthesis(
     def ask(request: AskRequest, **_kwargs: object) -> AskResult:
         nonlocal stage_two, phase_nine
         prompt = request.prompt
-        if "blind baseline code review" in prompt:
-            assert not request.readable_dirs
+        if "Do not invoke skills" in prompt:
+            assert request.inspection_root and (request.inspection_root / "app.py").is_file()
             return _ok_result(request, _baseline_payload())
-        assert "only the registered read-only snapshots" in prompt
+        assert "registered read-only snapshots" in prompt
         if "Phases 2-4" in prompt:
             return _ok_result(request, _reviewer_payload(list(LENSES)))
         if "Phase 5 (Adversarial Challenge)" in prompt:
@@ -1647,7 +1857,7 @@ def test_reconciliation_hands_omitted_evidence_to_final_challenge(
                 verdicts[refuted_id].update(verdict="refuted", priority=None, code_evidence=[valid])
             return _ok_result(request, payload)
         assert not resuming, "Resume should reuse all stages before the final challenge."
-        if "blind baseline code review" in prompt:
+        if "Do not invoke skills" in prompt:
             return _ok_result(request, _baseline_payload())
         if "Phases 2-4" in prompt:
             payload = _reviewer_payload(list(LENSES))
@@ -1738,7 +1948,7 @@ def test_verified_context_without_a_trigger_stays_an_observation(
     def ask(request: AskRequest, **_kwargs: object) -> AskResult:
         nonlocal challenge_calls, synthesis_calls
         prompt = request.prompt
-        if "blind baseline code review" in prompt:
+        if "Do not invoke skills" in prompt:
             return _ok_result(request, _baseline_payload())
         if "Phases 2-4" in prompt:
             return _ok_result(request, _reviewer_payload(list(LENSES)))
@@ -1754,6 +1964,7 @@ def test_verified_context_without_a_trigger_stays_an_observation(
             }
             if case == "repaired" and challenge_calls == 1:
                 ref["end_line"] = 99
+                ref["excerpt"] = "missing from the checkout"
             output = _challenge_payload(["F1"])
             output["verdicts"][0].update(
                 verdict="unconfirmed",
@@ -1859,16 +2070,25 @@ def test_verify_code_evidence_checks_worktree_related_and_safety(tmp_path: Path)
     assert not ok_empty and "no code_evidence" in errs_empty[0]
 
     ok_mismatch, errs_mismatch = verify_code_evidence(
-        [CodeEvidenceRef(path="src/auth.py", start_line=1, end_line=2, excerpt="return True")],
+        [CodeEvidenceRef(path="src/auth.py", start_line=1, end_line=2, excerpt="return Missing")],
         worktree=wt,
     )
     assert not ok_mismatch and "did not match" in errs_mismatch[0]
 
     ok_oob, errs_oob = verify_code_evidence(
-        [CodeEvidenceRef(path="src/auth.py", start_line=1, end_line=99, excerpt="def guard")],
+        [CodeEvidenceRef(path="src/auth.py", start_line=1, end_line=99, excerpt="def bad")],
         worktree=wt,
     )
     assert not ok_oob and "out of bounds" in errs_oob[0]
+
+    (wt / "big.txt").write_text("a" * 1_100_000 + "\n" + "again\n" * 104 + "try   here\n\n  done\n")
+    moved = CodeEvidenceRef(path="big.txt", start_line=500, end_line=500, excerpt="try here done")
+    repeated = moved.model_copy(update={"excerpt": "again"})
+    exact = repeated.model_copy(update={"start_line": 2, "end_line": 105})
+    assert verify_code_evidence([moved, exact], worktree=wt) == (True, [])
+    assert (moved.start_line, moved.end_line) == (106, 108)
+    assert (exact.start_line, exact.end_line) == (2, 105)
+    assert not verify_code_evidence([repeated], worktree=wt)[0]
 
     ok_traversal, _ = verify_code_evidence(
         [CodeEvidenceRef(path="../secret.txt", start_line=1, end_line=1, excerpt="top-secret")],
@@ -1960,7 +2180,7 @@ def test_phase9_verifies_outside_diff_evidence_for_blocking_findings(
 
         def fake_ask(request: AskRequest, **_kwargs: object) -> AskResult:
             p = request.prompt
-            if "blind baseline code review" in p:
+            if "Do not invoke skills" in p:
                 return _ok_result(request, _baseline_payload())
             if "Phases 2-4" in p:
                 return _ok_result(request, _reviewer_payload(list(LENSES)))
@@ -2148,7 +2368,7 @@ def test_discuss_and_apply_official_revision_verifies_evidence_and_rechecks_fina
 
     def initial_ask(request: AskRequest, **_kwargs: object) -> AskResult:
         p = request.prompt
-        if "blind baseline code review" in p:
+        if "Do not invoke skills" in p:
             return _ok_result(request, _baseline_payload())
         if "Phases 2-4" in p:
             return _ok_result(request, _reviewer_payload(list(LENSES)))
@@ -2164,8 +2384,18 @@ def test_discuss_and_apply_official_revision_verifies_evidence_and_rechecks_fina
     add_note(run_folder, "F1", "Check safe_run caller")
 
     # 1) Outside-diff drop proposal with unverified code_evidence cannot be applied.
+    long_draft = "The triggering case. " * 30000 + "End of draft."
+
     def unverified_discuss(request: AskRequest, **_kwargs: object) -> AskResult:
         assert "Does caller.py already guard y == 0?" in request.prompt
+        full_diff = request.readable_dirs[-1] / "target.diff"
+        assert (
+            str(full_diff) in request.prompt
+            and full_diff.read_text() == run_folder.diff.read_text()
+        )
+        assert request.timeout_seconds == plan.turn_timeout
+        draft_path = request.readable_dirs[-1] / "current-draft.md"
+        assert str(draft_path) in request.prompt and draft_path.read_text() == long_draft
         return _ok_result(
             request,
             {
@@ -2186,6 +2416,7 @@ def test_discuss_and_apply_official_revision_verifies_evidence_and_rechecks_fina
         run_folder,
         "F1",
         question="Does caller.py already guard y == 0?",
+        current_draft=long_draft,
         ask=unverified_discuss,
     )
     assert bad_disc.inspected_revision == target.checkout_ref
@@ -2418,7 +2649,7 @@ def test_ci_evidence_flows_read_only_and_verifies_commit_and_trigger_path_proven
 
         def fake_ask(request: AskRequest, **_kwargs: object) -> AskResult:
             p = request.prompt
-            if "blind baseline code review" in p:
+            if "Do not invoke skills" in p:
                 prompts_seen["baseline"] = p
                 return _ok_result(request, _baseline_payload())
             if "Phases 2-4" in p:
@@ -2657,7 +2888,7 @@ def test_ci_evidence_flows_read_only_and_verifies_commit_and_trigger_path_proven
 
     def ask_phase5_ci(request: AskRequest, **_kwargs: object) -> AskResult:
         p = request.prompt
-        if "blind baseline code review" in p:
+        if "Do not invoke skills" in p:
             return _ok_result(request, _baseline_payload())
         if "Phases 2-4" in p:
             return _ok_result(request, _reviewer_payload(list(LENSES)))
@@ -2717,7 +2948,7 @@ def test_ci_evidence_flows_read_only_and_verifies_commit_and_trigger_path_proven
 
     def ask_bad_phase5_drop(request: AskRequest, **_kwargs: object) -> AskResult:
         p = request.prompt
-        if "blind baseline code review" in p:
+        if "Do not invoke skills" in p:
             return _ok_result(request, _baseline_payload())
         if "Phases 2-4" in p:
             return _ok_result(request, _reviewer_payload(list(LENSES)))
@@ -2801,7 +3032,7 @@ def test_schemaless_challenger_recovers_from_malformed_evidence_without_hiding_f
         if "Final Challenge (Phase 9)" in p:
             prompts_seen["final"] = p
             return _ok_result(request, _final_challenge_payload(p))
-        if "blind baseline code review" in p:
+        if "Do not invoke skills" in p:
             return _ok_result(request, _baseline_payload())
         if "Phases 2-4" in p:
             prompts_seen["reviewer"] = p

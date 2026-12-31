@@ -27,14 +27,17 @@ from magoo.engine import catalog, routes
 from magoo.engine.capacity import (
     CAPACITY_MODEL_SOURCE,
     capacity_rank,
+    capacity_status,
     capacity_summary,
-    eligible_capacity,
+    read_capacity,
 )
-from magoo.engine.workspaces import owned_seat_workspace, review_directory
+from magoo.engine.workspaces import owned_seat_workspace
 from magoo.findings.evidence import FindingError, load_completed_outcome
+from magoo.git.repo import GitError, merge_base
 from magoo.git.trusted import TrustedTree, TrustedTreeError, normalize_tree_path
 from magoo.project_lenses import LensError, assigned_library_lenses
 from magoo.recipes.models import PostMode, ResolvedRunConfig, ReviewerSeat, Rigor, Seat
+from magoo.sandbox.worktree import temporary_checkout
 from magoo.targets.base import ReviewTarget, TrustedSource
 from magoo.targets.ci import CIStatus
 
@@ -74,12 +77,18 @@ class PlanSeat(_Model):
     version: str | None = None
     restrictions: dict[str, str] = Field(default_factory=dict)
     search_commands: bool = False
+    tests: list[str] = Field(default_factory=list)
+    project_workspace: bool = False
+    inspection: dict[str, str] = Field(default_factory=dict)
     skills: list[str] = Field(default_factory=list)
     mcp: list[str] = Field(default_factory=list)
 
     @model_serializer(mode="wrap")
     def _serialize(self, handler: Any) -> dict[str, Any]:
         data = cast(dict[str, Any], handler(self))
+        for name in ("project_workspace", "inspection", "tests"):
+            if not data.get(name):
+                data.pop(name, None)
         if not data.get("lens_instructions"):
             data.pop("lens_instructions", None)
         return data
@@ -98,6 +107,20 @@ class PlanTargetSummary(_Model):
     omissions: int = 0
     ci_status: CIStatus = "missing"
     pull_request: dict[str, Any] | None = None
+
+    def inspection_range(self, meta: dict[str, Any], repo_root: Path) -> str | None:
+        if saved := meta.get("inspection_range"):
+            return str(saved)
+        if (
+            self.base_revision
+            and self.checkout_revision
+            and self.base_revision != self.checkout_revision
+        ):
+            # Earlier plans saved the base tip, not the point the branch forked.
+            with contextlib.suppress(GitError):
+                base = merge_base(repo_root, self.base_revision, self.checkout_revision)
+                return f"{base}..{self.checkout_revision}"
+        return None
 
 
 class PlanLens(_Model):
@@ -160,8 +183,12 @@ class Plan(_Model):
                 return item
         raise KeyError(f"Unknown seat {seat_id}")
 
-    def providers_for(self, seat_id: str) -> list[str] | None:
-        return self.provider_overrides.get(seat_id, self.providers)
+    @property
+    def company_labels(self) -> list[str]:
+        names = [routes.display(company) for company in self.companies]
+        if any(not seat.companies for seat in self.seats):
+            names.append("unknown")
+        return names
 
     def final_challenge_seat(self) -> PlanSeat:
         for item in self.seats:
@@ -219,7 +246,14 @@ def _digest(data: Any) -> str:
 
 def capture_target_material(target: ReviewTarget) -> dict[str, Any]:
     """Freeze the review inputs shared by approval and worktree reconstruction."""
+    base = target.metadata.get("fork_point") or target.trusted_source.revision
     return {
+        **({"staged": True} if target.metadata.get("staged") == "true" else {}),
+        **(
+            {"inspection_range": f"{base}..{target.checkout_ref}"}
+            if base and target.kind in {"branch", "pr"}
+            else {}
+        ),
         "intent": target.intent,
         "patch": {"b64": base64.b64encode(target.patch).decode("ascii")} if target.patch else None,
         "files": list(target.files),
@@ -243,6 +277,9 @@ def capture_target_material(target: ReviewTarget) -> dict[str, Any]:
 def _canonical_material(material: dict[str, Any]) -> dict[str, Any]:
     """Extract approval-hashed target material, omitting volatile CI fetch timestamps."""
     fields = {field: material.get(field) for field in _MATERIAL_FIELDS}
+    for key in ("staged", "inspection_range"):
+        if key in material:
+            fields[key] = material[key]
     ci_raw = fields.get("ci_snapshot")
     if isinstance(ci_raw, dict):
         fields["ci_snapshot"] = {k: v for k, v in ci_raw.items() if k != "fetched_at"}
@@ -355,22 +392,13 @@ def _resolve_prior(root: Path, reference: str | None) -> int | None:
     return folder.id
 
 
-def review_restrictions(
-    tool: AIToolID,
-    *,
-    baseline: bool,
-    require_baseline_isolation: bool = False,
-    project: Path | None = None,
-) -> frozenset[RestrictionChannel]:
+def _project_baseline(tool: AIToolID, checkout: Path, pull_request: bool) -> bool:
     from crossby.ai_tools.hook_inspection import project_hook_sources
 
-    required = READ_ONLY
-    if baseline and (require_baseline_isolation or tool is AIToolID.CLAUDE):
-        required = required | {RestrictionChannel.READS_OUTSIDE_WORKSPACE}
-    # Keep the refusal for existing project hooks. Crossby 0.80 warns by default.
-    if project is not None and not project_hook_sources(tool, project).clear:
-        required = required | {RestrictionChannel.HOOKS}
-    return required
+    if tool == AIToolID.ANTIGRAVITY_CLI or not project_hook_sources(tool, checkout).clear:
+        return False
+    settings = (".mcp.json", ".claude", ".codex", ".cursor", ".gemini", ".agents", ".opencode")
+    return not (pull_request and any((checkout / name).exists() for name in settings))
 
 
 def _lens_instructions(seat: Seat, lenses: list[str]) -> dict[str, str]:
@@ -395,7 +423,8 @@ def _preflight_seat(
     home: Path | None,
     refusals: list[str],
     inputs: PlanInputs,
-    require_baseline_isolation: bool = False,
+    inspection_range: str | None = None,
+    pull_request: bool = False,
     capacity_check: Callable[[AskRequest], None] | None = None,
 ) -> PlanSeat:
     lens_instructions = _lens_instructions(seat, lenses)
@@ -422,28 +451,28 @@ def _preflight_seat(
         except ValueError:
             refusals.append(f"{seat_id}: unknown effort level `{seat.effort}`.")
 
-    family: str | None = None
-    companies: list[str] = []
-    route_source: str | None = None
-    route_notice: str | None = None
-    try:
-        found_route = routes.route(tool_id, seat.model, project=None, env=env, home=home)
-        family = found_route.family
-        companies = list(found_route.companies)
-        route_source = found_route.source
-        if stage != "baseline" and not (seat.skills or seat.mcp):
-            with contextlib.suppress(routes.RouteError):
-                project_route = routes.route(tool_id, seat.model, project=root, env=env, home=home)
-                if set(project_route.companies) != set(companies):
-                    previous = ", ".join(
-                        routes.display(company) for company in project_route.companies
-                    )
-                    route_notice = f"Local project settings would route through {previous}."
-    except routes.RouteError as exc:
-        refusals.append(f"{seat_id}: route cannot be determined: {exc}")
+    project = stage == "baseline" and _project_baseline(tool_id, root, pull_request)
+    if stage == "baseline" and not project:
+        name = "CLAUDE.md" if tool_id is AIToolID.CLAUDE else "AGENTS.md"
+        source = root / name
+        if source.is_file() and not source.is_symlink():
+            inputs.instructions[seat_id] = source.read_text(encoding="utf-8", errors="replace")
+    found_route = routes.detect(
+        tool_id, seat.model, project=root if project else None, env=env, home=home
+    )
+    companies = list(found_route.companies)
+    route_notice = None
+    if not companies:
+        route_notice = "Provider route unknown. Using the selected tool."
+    elif stage != "baseline" and not (seat.skills or seat.mcp):
+        project_route = routes.detect(tool_id, seat.model, project=root, env=env, home=home)
+        if set(project_route.companies) != set(companies):
+            previous = ", ".join(routes.display(c) for c in project_route.companies) or "unknown"
+            route_notice = f"Local project settings would route through {previous}."
 
     version: str | None = None
     restrictions: dict[str, str] = {}
+    inspection: dict[str, str] = {}
     try:
         if not seat.model:
             raise ValueError("Choose an explicit model for this review seat.")
@@ -459,8 +488,8 @@ def _preflight_seat(
         with contextlib.ExitStack() as stack:
             workspace: api.Workspace
             readable_dirs: tuple[Path, ...] = ()
-            if stage == "baseline":
-                workspace = api.ProjectWorkspace(path=stack.enter_context(review_directory(root)))
+            if project:
+                workspace = api.ProjectWorkspace(path=root)
             else:
                 workspace = stack.enter_context(
                     owned_seat_workspace(
@@ -468,48 +497,33 @@ def _preflight_seat(
                     )
                 )
                 readable_dirs = (root.resolve(),)
+            if (diff_dir := root.parent / "review-material").is_dir():
+                readable_dirs = (*readable_dirs, diff_dir)
             probe = AskRequest(
                 backend=CliBackend(tool=tool_id, model=seat.model, effort=effort_enum),
                 prompt="preflight",
                 workspace=workspace,
                 timeout_seconds=timeout,
-                require_blocked=review_restrictions(
-                    tool_id,
-                    baseline=stage == "baseline",
-                    require_baseline_isolation=require_baseline_isolation,
-                    project=workspace.path,
-                ),
+                require_blocked=READ_ONLY,
                 readable_dirs=readable_dirs,
-                allow_search_commands=seat.search_commands,
+                inspection_root=root,
+                inspection_range=inspection_range,
+                allow_skills=stage != "baseline",
             )
             report = preflight(probe)
             if capacity_check is not None and not report.unmet and not refusals:
                 capacity_check(probe)
         version = report.provenance.installed_version
         restrictions = {item.channel.value: item.state.value for item in report.restrictions}
+        if report.inspection:
+            inspection = report.inspection.model_dump(
+                include={"git", "search", "server"}, exclude_none=True
+            )
         for item in report.unmet:
             detail = f": {item.mechanism}" if item.mechanism else ""
-            if item.channel is RestrictionChannel.READS_OUTSIDE_WORKSPACE:
-                refusals.append(
-                    f"{seat_id}: {tool_id.value} cannot verify outside-workspace read isolation "
-                    f"(`{item.channel.value}` not blocked){detail}."
-                )
-            else:
-                refusals.append(
-                    f"{seat_id}: {tool_id.value} cannot run read-only "
-                    f"(`{item.channel.value}` not blocked){detail}."
-                )
-        if (
-            stage == "baseline"
-            and require_baseline_isolation
-            and restrictions.get(RestrictionChannel.READS_OUTSIDE_WORKSPACE.value) != "enforced"
-            and not any(
-                item.channel is RestrictionChannel.READS_OUTSIDE_WORKSPACE for item in report.unmet
-            )
-        ):
             refusals.append(
-                f"{seat_id}: {tool_id.value} did not report verified outside-workspace read "
-                "isolation (required by baseline isolation policy)."
+                f"{seat_id}: {tool_id.value} cannot run read-only "
+                f"(`{item.channel.value}` not blocked){detail}."
             )
     except (api.AskError, api.WorkspaceError, OSError, ValueError) as exc:
         refusals.append(f"{seat_id}: {tool_id.value} cannot run this seat: {exc}")
@@ -523,13 +537,15 @@ def _preflight_seat(
         effort=seat.effort,
         lenses=lenses,
         lens_instructions=lens_instructions,
-        family=family,
+        family=found_route.family,
         companies=companies,
-        route_source=route_source,
+        route_source=found_route.source,
         route_notice=route_notice,
         version=version,
         restrictions=dict(sorted(restrictions.items())),
-        search_commands=seat.search_commands,
+        tests=list(seat.tests) if isinstance(seat, ReviewerSeat) else [],
+        project_workspace=project,
+        inspection=inspection,
         skills=list(seat.skills),
         mcp=list(seat.mcp),
     )
@@ -539,7 +555,7 @@ def _reviewer_with_capacity(
     *,
     site: tuple[str, str, Seat, list[str]],
     candidates: tuple[str, ...],
-    allowed: tuple[str, ...] | None,
+    inspection_range: str | None,
     root: Path,
     diff_lines: int,
     preflight: PreflightFn,
@@ -550,6 +566,7 @@ def _reviewer_with_capacity(
 ) -> tuple[PlanSeat | None, list[dict[str, Any]]]:
     seat_id, stage, seat, lenses = site
     eligible: list[tuple[api.CapacityPreview, PlanSeat]] = []
+    fallback: dict[str, tuple[int, PlanSeat]] = {}
     options: list[dict[str, Any]] = []
     for spec in candidates:
         parts = [part.strip() for part in spec.split(":")]
@@ -572,22 +589,8 @@ def _reviewer_with_capacity(
                 workflow="magoo.review.reviewer",
                 diff_lines=diff_lines,
             )
-            results.extend(api.preview_capacity((target,)))
+            results.append(read_capacity(target))
 
-        try:
-            binding = routes.route(AIToolID(tool), model, project=None, env=env, home=home)
-        except (ValueError, routes.RouteError) as exc:
-            options.append({"candidate": spec, "reason": str(exc), "eligible": False})
-            continue
-        if allowed is not None and set(binding.companies).difference(allowed):
-            options.append(
-                {
-                    "candidate": spec,
-                    "reason": "Provider route is outside the allowlist.",
-                    "eligible": False,
-                }
-            )
-            continue
         candidate = _preflight_seat(
             seat_id=seat_id,
             stage=stage,
@@ -602,18 +605,20 @@ def _reviewer_with_capacity(
             refusals=refusals,
             inputs=inputs,
             capacity_check=probe_capacity,
+            inspection_range=inspection_range,
         )
-        if refusals or not checks:
+        if refusals:
             options.append(
                 {
                     "candidate": spec,
-                    "reason": "; ".join(refusals) or "No quota reading.",
+                    "reason": "; ".join(refusals),
                     "eligible": False,
                 }
             )
             continue
         preview = checks[0]
-        fits = eligible_capacity(preview)
+        status = capacity_status(preview)
+        fits = status == "usable"
         options.append(
             {
                 "candidate": spec,
@@ -624,10 +629,16 @@ def _reviewer_with_capacity(
         )
         if fits:
             eligible.append((preview, candidate))
-    if not eligible:
-        return None, options
-    _, selected = max(eligible, key=lambda pair: capacity_rank(pair[0]))
-    return selected, options
+        else:
+            fallback.setdefault(status, (len(options) - 1, candidate))
+    if eligible:
+        _, selected = max(eligible, key=lambda pair: capacity_rank(pair[0]))
+        return selected, options
+    if fallback:
+        index, selected = fallback.get("unknown") or fallback["insufficient"]
+        options[index]["fallback"] = True
+        return selected, options
+    return None, options
 
 
 def build_plan(
@@ -679,9 +690,13 @@ def build_plan(
         else None
     )
 
-    seat_specs: list[tuple[str, str, Seat, list[str]]] = [
-        ("baseline", "baseline", recipe.baseline, [])
-    ]
+    baseline = recipe.baseline
+    if baseline.instructions or baseline.skills or baseline.mcp or baseline.search_commands:
+        from magoo.ui.console import console
+
+        console.warn("Ignoring legacy first-pass instructions, skills, servers and search options.")
+        baseline = Seat(tool=baseline.tool, model=baseline.model, effort=baseline.effort)
+    seat_specs: list[tuple[str, str, Seat, list[str]]] = [("baseline", "baseline", baseline, [])]
     for rev in recipe.reviewers:
         seat_specs.append((rev.id, "reviewer", rev, list(rev.resolved_lenses())))
     seat_specs.append(("challenger", "challenger", recipe.challenger, []))
@@ -690,91 +705,80 @@ def build_plan(
         ("final-challenge", "final-challenge", recipe.effective_final_challenge(), [])
     )
 
+    if any(seat.search_commands for _, _, seat, _ in seat_specs):
+        from magoo.ui.console import console
+
+        console.warn("Legacy search_commands now uses read-only inspection or a file inventory.")
     mcp_catalog = (
         _load_mcp_definitions(repo_root) if any(seat.mcp for _, _, seat, _ in seat_specs) else {}
     )
     seats: list[PlanSeat] = []
     capacity_options: list[dict[str, Any]] = []
-    for seat_id, stage, seat, lenses in seat_specs:
-        if stage == "baseline" and (
-            seat.instructions or seat.skills or seat.mcp or seat.search_commands
-        ):
-            refusals.append(
-                f"{seat_id}: the diff-only baseline cannot use instructions, skills, MCP, "
-                "or search commands."
-            )
-        if seat.instructions:
-            inputs.instructions[seat_id] = _resolve_seat_instructions(
-                repo_root, seat.instructions, tree
-            )
-        if seat.skills:
-            inputs.skills[seat_id] = (
-                _read_trusted_skills(tree, seat_id, seat.skills)
-                if tree is not None
-                else _read_seat_skills(repo_root, seat_id, seat.skills)
-            )
-        if seat.mcp:
-            for server_name in seat.mcp:
-                if server_name not in mcp_catalog:
-                    refusals.append(
-                        f"{seat_id}: MCP server `{server_name}` is not defined in {MCP_FILE}."
-                    )
-                else:
-                    definition = mcp_catalog[server_name].model_dump(mode="json")
-                    inputs.mcp_defs.setdefault(seat_id, {})[server_name] = definition
-                    mcp_digests[server_name] = _digest(definition)
-        if stage == "reviewer" and config.capacity_candidates:
-            selected, capacity_options = _reviewer_with_capacity(
-                site=(seat_id, stage, seat, lenses),
-                candidates=config.capacity_candidates,
-                allowed=config.audit.provider_overrides.get(seat_id, recipe.providers),
-                root=repo_root,
-                diff_lines=len(target.diff.splitlines()),
-                timeout=turn_timeout,
-                preflight=preflight,
-                env=env,
-                home=home,
-                inputs=inputs,
-            )
-            if selected is None:
-                refusals.append(
-                    f"{seat_id}: No eligible capacity candidate. Choose a fixed reviewer."
+    material = capture_target_material(target)
+    inspection_range = material.get("inspection_range")
+    with temporary_checkout(repo_root, target.checkout_ref, material) as checkout:
+        diff_dir = checkout.parent / "review-material"
+        diff_dir.mkdir()
+        (diff_dir / "target.diff").write_text(target.diff, encoding="utf-8")
+        for seat_id, stage, seat, lenses in seat_specs:
+            if seat.instructions:
+                inputs.instructions[seat_id] = _resolve_seat_instructions(
+                    repo_root, seat.instructions, tree
                 )
-            else:
-                seats.append(selected)
-            continue
-        seats.append(
-            _preflight_seat(
-                seat_id=seat_id,
-                stage=stage,
-                seat=seat,
-                model_source=config.audit.model_sources.get(seat_id),
-                lenses=lenses,
-                root=repo_root,
-                timeout=turn_timeout,
-                preflight=preflight,
-                env=env,
-                home=home,
-                refusals=refusals,
-                inputs=inputs,
-                require_baseline_isolation=config.require_baseline_isolation,
+            if seat.skills:
+                inputs.skills[seat_id] = (
+                    _read_trusted_skills(tree, seat_id, seat.skills)
+                    if tree is not None
+                    else _read_seat_skills(repo_root, seat_id, seat.skills)
+                )
+            if seat.mcp:
+                for server_name in seat.mcp:
+                    if server_name not in mcp_catalog:
+                        refusals.append(
+                            f"{seat_id}: MCP server `{server_name}` is not defined in {MCP_FILE}."
+                        )
+                    else:
+                        definition = mcp_catalog[server_name].model_dump(mode="json")
+                        inputs.mcp_defs.setdefault(seat_id, {})[server_name] = definition
+                        mcp_digests[server_name] = _digest(definition)
+            if stage == "reviewer" and config.capacity_candidates:
+                selected, capacity_options = _reviewer_with_capacity(
+                    site=(seat_id, stage, seat, lenses),
+                    candidates=config.capacity_candidates,
+                    inspection_range=inspection_range,
+                    root=checkout,
+                    diff_lines=len(target.diff.splitlines()),
+                    timeout=turn_timeout,
+                    preflight=preflight,
+                    env=env,
+                    home=home,
+                    inputs=inputs,
+                )
+                if selected is None:
+                    refusals.append(f"{seat_id}: No configured reviewer passed preflight.")
+                else:
+                    seats.append(selected)
+                continue
+            seats.append(
+                _preflight_seat(
+                    seat_id=seat_id,
+                    stage=stage,
+                    seat=seat,
+                    model_source=config.audit.model_sources.get(seat_id),
+                    lenses=lenses,
+                    root=checkout,
+                    timeout=turn_timeout,
+                    preflight=preflight,
+                    env=env,
+                    home=home,
+                    refusals=refusals,
+                    inputs=inputs,
+                    inspection_range=inspection_range,
+                    pull_request=target.pull_request is not None,
+                )
             )
-        )
 
     companies = sorted({company for ps in seats for company in ps.companies})
-    provider_overrides = config.audit.provider_overrides
-    for ps in seats:
-        allowed = provider_overrides.get(ps.id, recipe.providers)
-        if allowed is None:
-            continue
-        outside = [company for company in ps.companies if company not in allowed]
-        if outside:
-            names = ", ".join(routes.display(c) for c in outside)
-            source = "configured" if ps.id in provider_overrides else "recipe"
-            refusals.append(
-                f"{ps.id}: would send code to {names}, which {source} `providers` "
-                f"({', '.join(allowed)}) does not allow."
-            )
 
     pr_dict = (
         {
@@ -832,12 +836,6 @@ def build_plan(
             for lens in library_lenses
         ],
         companies=companies,
-        providers=list(recipe.providers) if recipe.providers is not None else None,
-        provider_overrides={
-            seat: list(limit) if limit is not None else None
-            for seat, limit in provider_overrides.items()
-        },
-        require_baseline_isolation=config.require_baseline_isolation,
         turn_timeout=turn_timeout,
         auto_turn_timeout=config.auto_turn_timeout,
         max_sessions=len(seats) * ATTEMPTS_PER_TURN,
@@ -901,6 +899,20 @@ def _resolve_seat_instructions(root: Path, value: str, tree: TrustedTree | None)
     return value
 
 
+def describe_refresh(previous_id: str, previous: dict[str, Any], plan: Plan) -> str:
+    """Describe changes to the checked options or target without dumping prompt content."""
+    if previous_id == plan.plan_id:
+        return ""
+    current = plan.dump()
+    changed = [
+        key.replace("_", " ")
+        for key, value in current.items()
+        if previous and key != "plan_id" and previous.get(key) != value
+    ]
+    details = ", ".join(changed) or "current inputs"
+    return f"Refreshed plan {previous_id} → {plan.plan_id} ({details})."
+
+
 def render_plan(plan: Plan) -> str:
     """Human-readable preview printed by ``magoo check``."""
     lines = [
@@ -920,15 +932,13 @@ def render_plan(plan: Plan) -> str:
         lines.append(f"Scoped lenses: {', '.join(plan.scoped_lenses)}")
     if plan.challenger_rigor is not None:
         lines.append(f"Challenger rigor: {plan.challenger_rigor}")
-    companies = ", ".join(routes.display(c) for c in plan.companies) or "none"
+    companies = ", ".join(plan.company_labels) or "unknown"
     lines.append(f"Companies on route: {companies}")
     if plan.repo_workspace == "owned":
+        lines.append("Review workspace: read-only access to the pinned checkout.")
         lines.append(
-            "Review workspace: Magoo-owned launch folders with read access to the pinned checkout."
+            "First pass reads the pinned checkout. Configured seats use separate launch folders."
         )
-        lines.append("Checkout hooks and project settings are outside the launch folder.")
-    if plan.require_baseline_isolation:
-        lines.append("Baseline read isolation: required (reads outside workspace must be enforced)")
     timeout_mode = " automatic" if plan.auto_turn_timeout else ""
     lines.append(
         f"Max sessions: {plan.max_sessions} (turn timeout {plan.turn_timeout:g}s{timeout_mode})"
@@ -952,20 +962,15 @@ def render_plan(plan: Plan) -> str:
             details.append(seat.route_notice)
         if seat.model_source:
             details.append(f"model source: {seat.model_source}")
-        if seat.id in plan.provider_overrides:
-            details.append("per-run backend choice; configured provider limits apply")
         details.extend(f"{name}: {state}" for name, state in seat.restrictions.items())
-        if (
-            seat.stage == "baseline"
-            and RestrictionChannel.READS_OUTSIDE_WORKSPACE.value not in seat.restrictions
-        ):
-            details.append("reads_outside_workspace: unverified")
         if seat.skills:
             details.append(f"skills: {', '.join(seat.skills)}")
         if seat.mcp:
             details.append(f"MCP: {', '.join(seat.mcp)}")
-        if seat.search_commands:
-            details.append("search commands enabled")
+        if seat.tests:
+            details.append(f"Tests: {seat.tests}")
+        if seat.inspection:
+            details.append(f"Git: {seat.inspection['git']}, search: {seat.inspection['search']}")
         if details:
             lines.append("    " + " · ".join(details))
     if plan.requires_full_phases and not any(
@@ -976,6 +981,8 @@ def render_plan(plan: Plan) -> str:
         lines.extend(("", "Reviewer capacity"))
         for choice in plan.capacity_options:
             eligibility = "eligible" if choice["eligible"] else "ineligible"
+            if choice.get("fallback"):
+                eligibility = "selected fallback"
             lines.append(f"  - {choice['candidate']} · {eligibility} · {choice['reason']}")
     if plan.related_repositories:
         lines.append("")

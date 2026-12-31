@@ -89,25 +89,25 @@ any AI review sessions start.
 magoo check pr https://github.com/OWNER/REPO/pull/123 --post draft
 ```
 
-Use the `magoo pr ... --plan ...` command it prints to require the review
-inputs and settings to match the preview.
+Start directly or use the printed command to compare against this preview.
+When inputs change, Magoo shows what changed and runs the current plan.
+For local work and your own PRs, project settings and named recipes come
+from your checkout, including uncommitted changes. Other PRs use the base commit.
 
-To opt into quota-aware selection for a recipe with one reviewer, give
-`magoo check` one or more explicit candidates:
+For automatic reviewer selection, give a one-reviewer recipe your candidates.
 
 ```bash
-magoo check branch feature -r quick \
+magoo branch feature -r quick \
   --capacity-candidate grok:composer-2.5 \
   --capacity-candidate antigravity-cli:gemini-4-neon
 ```
 
-Magoo applies the recipe's provider policy and native preflight, then shows
-the limiting quota window and any run consumption estimate. It prefers
-candidates with an estimated fit, then considers fresh known headroom. Use
-the printed `--plan` command to approve the binding. If eligibility changes
-before launch, preview and approve a new plan.
+Magoo prefers candidates with an estimated fit, then those with known
+headroom. A candidate without a quota reading ranks above one with
+insufficient quota.
+A missing quota reading at launch produces a warning.
 
-Use a provider allowlist when the code may go only to particular companies.
+Check the destinations in the preview. Unknown routes do not stop a review.
 Review reports and drafts are stored locally and can include code excerpts.
 [Trust and isolation](https://github.com/ivanviragine/magoo-pr/blob/main/docs/trust-and-isolation.md)
 
@@ -147,8 +147,8 @@ switch to running reviews, blockers or resumable runs, and filter by
 status, recipe, target, findings, GitHub posting status and start date.
 Open **•••** for additional actions such as posting or resuming a review.
 
-Paste a PR link or enter its number, choose a recipe, preview the plan, and
-start the review. The preview shows planned sessions and estimates duration
+Paste a PR link or enter its number, choose a recipe and select **Start review**.
+The optional **Preview plan** shows planned sessions and estimates duration
 and cost from comparable local reviews when data is available.
 Use **New review** to run another PR in its own tab. Each running tab shows its
 current phase and can be stopped independently. Select a reviewer on the
@@ -178,53 +178,29 @@ the editor. Both checks work with unsaved edits.
 
 ## Ask Magoo
 
-Open **Ask Magoo** in `magoo ui` with **⌘K** or **Ctrl+K**. Choose an installed
-AI tool and optionally a model and reasoning effort. The chat header and each
-reply show the tool’s icon. Opening the drawer
-starts no model. Close with **Esc** and reopen to continue. **Stop** cancels a
-reply. **New chat** clears this conversation and lets you change scope.
-Replies render Markdown, including code, tables and links. On desktop,
-select **Expand chat** to fill the window. Drag the left edge or focus it
-and use the arrow keys, Home or End to adjust the width.
+Open **Ask Magoo** with **⌘K** or **Ctrl+K** in `magoo ui` on macOS or Linux,
+or run `magoo ask` in your terminal. Choose Claude Code or Codex. Both run
+interactively in your checkout with the tool's usual access, project instructions,
+MCP servers and hooks. Leave the question blank to open an idle session.
 
-- **Discuss runs** opens with the current review or a recent run. Attach up to
-  three runs from this checkout. Ask which blockers remain, why a finding
-  survived the challenge, or what changed between revisions. Each turn reads
-  current run status and reviewer details. Only completed reviews with passing
-  receipts supply findings. Chat cannot revise findings or post to GitHub.
-- **Skill review** sends a PR, staged or local diff to one agent using
-  `magoo-light`. Open it directly from **Review requests**, or enter a target
-  in the drawer. The skill checks nine lenses, challenges possible regressions
-  and prioritizes supported findings. Each answer uses one call. A changed diff
-  requires a new chat. Use a managed review for independent challenges,
-  repository inspection, a saved report or posting.
-
-For PR runs, try “Do any comments already cover F1? Link the threads.”
-With **Include live GitHub discussion** enabled (the default), Magoo uses
-`gh` to read conversation comments, reviews and inline threads on each
-turn, including resolved and outdated threads. Skill reviews of PRs
-include discussion starting with the first follow-up. Each reply shows
-the counts supplied to the tool and flags partial or unavailable results.
-Turn this off before starting a chat or pass `--no-github` to skip reading
-discussion. A PR skill review still needs GitHub to resolve the diff.
-
-The CLI uses the same assistant. With no target it opens the last run.
-Pass a question for one answer or add `-i` to continue. Use `/exit` to finish.
-If several tools are installed, choose one at the terminal or pass `--tool`.
+The page shows the checkout, branch and dirty state, plus any selected run,
+finding, reviewed SHA and artifact paths. Pick a different checkout or remove
+context fields before starting. Switching tabs or hiding the panel keeps the
+terminal open. Use **End session** or stop the local UI server to close it.
 
 ```bash
 magoo ask --tool codex
 magoo ask --run 7 --run 8 --tool claude "Which blockers remain?"
-magoo ask --pr 123 --tool codex -i
+magoo ask --pr 123 --tool codex
 magoo ask --staged --tool claude "Check the retry logic"
 magoo ask --local --tool codex
 ```
 
-The selected tool receives your question, up to six recent exchanges and
-the selected evidence. Local changes include untracked files. Use `--staged`
-to restrict the diff. Lightweight reviews accept text diffs up to 80 KB.
-Magoo keeps the conversation in memory until reload or exit. Provider and
-tool retention policies still apply. [Access and limits](docs/trust-and-isolation.md)
+The CLI honors the current directory or `-C`. With no target it includes
+the latest run when available. Repeat `--run` to compare reviews. The PR,
+local and staged options select starting context. Ask can read related files,
+inspect live threads, edit code or start a full review when requested.
+[More about access](docs/trust-and-isolation.md)
 
 ## Optional coding-agent skills
 
@@ -236,15 +212,14 @@ magoo setup --skills-only
 ```
 
 Open or reload the project in your coding agent and ask it to review your
-staged changes with the Magoo skill and show the reviewer plan before running.
+staged changes with the Magoo skill. You can also ask to preview the plan first.
 The skill runs the same Magoo commands and reports the findings in your
 session. Ask it to recheck your fixes or preview comments before posting to
 GitHub.
 
 Use `$magoo` in Codex, `/magoo` in Claude Code or Antigravity CLI, or name the
-skill in your prompt. Use `magoo-light` with a supplied diff for a single-agent
-assessment in your existing session. `magoo-recipe` helps you customize reviewer roles, models,
-and provider limits. To install for one host, add `--tool codex` (or
+skill in your prompt. `magoo-ask` helps you navigate previous reviews. `magoo-recipe` helps you customize reviewer roles, models,
+and effort levels. To install for one host, add `--tool codex` (or
 `claude`, `antigravity`, `cursor`, `grok`, or `copilot`). Add `--global` to install
 into your account’s skill directories or `--force` to replace installed skill
 files after an upgrade.
@@ -256,7 +231,8 @@ lists each tool with its own models and effort options. Crossby also supports
 GitHub Copilot CLI and OpenCode as Magoo review backends.
 [Crossby](https://github.com/ivanviragine/crossby)
 
-Every managed review starts with a blind, diff-only baseline and a lens-focused pass.
+Every managed review starts a plain project review alongside the lens reviewers.
+They can read the same pinned code. The first answer stays separate until comparison.
 A fresh challenger tries to refute draft findings, then a second challenge
 checks the proposed final report. Magoo reports findings only after receipts
 verify that the required stages completed and every candidate was accounted for.
