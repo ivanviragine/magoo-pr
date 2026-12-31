@@ -108,18 +108,6 @@ _TONES = {
     "unverified": "warn",
     "stale": "warn",
 }
-_ARTIFACT_LABELS = {
-    "baseline-review": "Blind baseline",
-    "context": "Review context",
-    "comprehension": "Comprehension",
-    "deep-review": "Deep review",
-    "findings-draft": "Draft findings",
-    "challenge": "Draft challenge",
-    "findings-final": "Final findings",
-    "reconciliation": "Reconciliation",
-    "classification": "Classification",
-    "final-challenge": "Final challenge",
-}
 
 
 def _inline(text: str) -> str:
@@ -163,15 +151,17 @@ def _fact(label: str, value: str, *details: str, tab_only: bool = False) -> str:
     return f"<div class='fact{extra}'><dt>{_esc(label)}</dt><dd>{value}{more}</dd></div>"
 
 
-def _artifact(path: Path) -> str:
+def _artifact(phase: int, path: Path, label: str, group: str) -> str:
     body = _read(path)
     if not body:
         return ""
-    label = _ARTIFACT_LABELS.get(path.stem, path.stem)
     return (
         f"<details id='artifact-{path.stem}' class='artifact'><summary class='row-line'>"
+        f"<span class='chip phase {group}'>Phase {phase}</span>"
         f"<span class='row-name'>{_esc(label)}</span><code class='file'>{_esc(path.name)}</code>"
-        f"</summary>{render_markdown(body)}</details>"
+        f"</summary><div class='document'>"
+        f"{_copy('Copy Markdown', body, path.name)}{render_markdown(body, artifact=True)}</div>"
+        "</details>"
     )
 
 
@@ -270,6 +260,12 @@ def _finding(
     location = finding.location
     parsed = walk.parse_anchor(location)
     status = "" if finding.status == "open" else f"<span class='muted'>{finding.status}</span>"
+    if finding.status == "resolved":
+        if finding.resolved_evidence:
+            status = _chip("Verified fix", "ok")
+        elif finding.author_resolution:
+            status = _chip("Manually resolved", "warn")
+    reopen = " data-reopen" if finding.can_reopen(run_id) else ""
     evidence = finding.challenge_summary
     if verdict:
         # Phase 9 appends the exact final evidence to the earlier summary.
@@ -353,7 +349,7 @@ def _finding(
         )
     return (
         f"<article class='finding' id='finding-{_esc(fid)}' "
-        f"data-status='{finding.status}' data-priority='{finding.priority}' "
+        f"data-status='{finding.status}'{reopen} data-priority='{finding.priority}' "
         f"data-file='{_esc(parsed[0] if parsed else location)}' "
         f"data-search='{_esc(' '.join([fid, finding.title, location, *finding.raised_by]))}'>"
         f"<details{' open' if opened else ''}><summary>"
@@ -437,7 +433,7 @@ def _review_evidence(
     gate: str = "",
     usage: dict[str, Any] | None = None,
 ) -> str:
-    """Build the evidence section: the gate and checks first, then stages and artifacts.
+    """Build the evidence section with the gate, checks and review stages.
 
     *usage* is shown only in the workspace's tabbed view. There the run summary above
     the sections is hidden outside Findings, so the cost belongs with the evidence.
@@ -608,29 +604,34 @@ def _review_evidence(
                 f"{gate_label} · discussion {rec.get('discussion_id')} · rev {rev_sha}"
             )
         parts.append(_list_group("Official finding revisions", rev_items))
-    artifacts = [
-        _artifact(path)
-        for path in (
-            run.baseline_md,
-            run.context_md,
-            run.comprehension_md,
-            run.deep_review_md,
-            run.findings_draft_md,
-            run.challenge_md,
-            run.findings_final_md,
-            run.reconciliation_md,
-            run.classification_md,
-            run.final_challenge_md,
-        )
-    ]
-    if artifacts := [artifact for artifact in artifacts if artifact]:
-        parts.append(
-            _group(
-                "Phase artifacts", f"<div class='rows'>{''.join(artifacts)}</div>", len(artifacts)
-            )
-        )
     parts.append("</div></details>")
     return "".join(parts)
+
+
+def _artifacts(run: store.RunFolder) -> str:
+    phases = (
+        (run.baseline_md, "Blind baseline", "analysis"),
+        (run.context_md, "Review context", "analysis"),
+        (run.comprehension_md, "Comprehension", "analysis"),
+        (run.deep_review_md, "Deep review", "analysis"),
+        (run.findings_draft_md, "Draft findings", "draft"),
+        (run.challenge_md, "Draft challenge", "draft"),
+        (run.findings_final_md, "Final findings", "draft"),
+        (run.reconciliation_md, "Reconciliation", "decision"),
+        (run.classification_md, "Classification", "decision"),
+        (run.final_challenge_md, "Final challenge", "decision"),
+        (run.comments_draft_md, "Draft comments", "delivery"),
+    )
+    rows = [row for phase, fields in enumerate(phases) if (row := _artifact(phase, *fields))]
+    if not rows:
+        return ""
+    return (
+        "<details id='artifacts' class='report-section'><summary>Phase artifacts"
+        f"<span class='count'>{len(rows)}</span></summary>"
+        "<div class='section-content'><p class='muted'>Saved during this review. "
+        "These files preserve the original output before manual edits.</p>"
+        f"<div class='rows'>{''.join(rows)}</div></div></details>"
+    )
 
 
 def _draft_section(
@@ -890,20 +891,22 @@ def render_html(
                     for item in checkpoint.unclassified
                 ],
             )
-        badge = ""
     elif blocking:
         noun = "finding" if blocking == 1 else "findings"
-        heading, badge = f"{blocking} {noun} to fix before merge", "Review gates passed"
+        heading = f"{blocking} {noun} to fix before merge"
     elif open_count:
         noun = "finding" if open_count == 1 else "findings"
-        heading, badge = f"{open_count} open {noun}", "Review gates passed"
+        heading = f"{open_count} open {noun}"
+    elif outcome and outcome.manual_resolutions:
+        heading = "No open findings remaining"
     elif held_back:
-        heading, badge = "No open findings met the reporting policy", "Review gates passed"
+        heading = "No open findings met the reporting policy"
     else:
-        heading, badge = "No open findings reported", "Review gates passed"
-    if trusted and not plan.requires_full_phases:
-        badge = "Saved review receipts passed"
+        heading = "No open findings reported"
+    badge = "Review complete" if trusted else ""
+    manual = outcome.manual_resolutions if outcome else 0
 
+    artifacts = _artifacts(run)
     posting_attr = " data-posting-available" if embedded and show_drafts and pr else ""
     parts = [
         "<!doctype html><html lang='en'><head><meta charset='utf-8'>",
@@ -925,12 +928,14 @@ def render_html(
         "<nav aria-label='Report sections'>",
         f"<a href='#findings'>Findings <span>{open_count}</span></a>" if trusted else "",
         "<a href='#review-evidence'>Review evidence</a>",
+        "<a href='#artifacts'>Phase artifacts</a>" if artifacts else "",
         "<a href='#draft-comments'>Draft comments</a>" if show_drafts else "",
         "</nav></aside><main>",
         f"<div class='overview{' complete' if trusted else ''}'><h1>{heading}</h1>",
         f"<p class='counts'>{count_labels}</p>" if count_labels else "",
         _follow_up_summary(outcome) if outcome is not None else "",
         f"<p class='gate'>{badge}</p>" if badge else "",
+        f"<p class='manual'>{manual} manually resolved · No fix verified</p>" if manual else "",
         diagnostics,
     ]
     if held_back:
@@ -940,42 +945,6 @@ def render_html(
         )
     if outcome and outcome.held_blockers:
         parts.append(f"<p>Held blockers included in the verdict: {outcome.held_blockers}</p>")
-    if usage and usage.get("count"):
-        cost = usage.get("reported_cost_usd")
-        cost_text = f" · ${cost:.2f} reported [Provider]" if cost is not None else ""
-        parts.append(
-            f"<p class='muted'>{_esc(usage['count'])} sessions · "
-            f"{_esc(usage['session_seconds'])}s model time{cost_text}</p>"
-        )
-    if usage and outcome and receipts:
-        from magoo.review_usage import impact, insight_lines, insights, lines, segments
-
-        review = segments(run)
-        stats = impact(
-            receipts.model_dump(),
-            [f.model_dump() for f in outcome.findings],
-            [f.model_dump() for f in outcome.held_back],
-            plan.prior,
-        )
-        parts.append("<details><summary>Review costs and outcomes</summary>")
-        info = insights(
-            run,
-            review,
-            plan.target.model_dump(),
-            [f.model_dump() for f in outcome.findings],
-            plan.prior,
-            [h.model_dump() for h in outcome.held_back],
-        )
-        for detail in lines(review) + insight_lines(info):
-            parts.append(f"<p>{_esc(detail)}</p>")
-        parts.append(
-            f"<p>{stats['claims']} claims · {stats['confirmed_claims']} confirmed claims · "
-            f"{stats['withheld']} held back · "
-            f"{_esc(str(stats['findings']) if stats['findings'] else 'No findings')}</p>"
-        )
-        parts.append("</details>")
-    for line in token_usage_lines(usage or {}):
-        parts.append(f"<p class='muted'>{_esc(line)}</p>")
     parts.append("</div>")
     if outcome is not None:
         parts.append(
@@ -1008,19 +977,25 @@ def render_html(
             "<div id='filters' hidden><div class='views' aria-label='Finding views'>"
             f"<button id='view-open' aria-pressed='true'>Open {open_count}</button>"
             f"<button id='view-history' aria-pressed='false'>History {len(history)}</button>"
-            "</div><div class='filter-fields'><label>Search findings"
-            "<input id='search' type='search' placeholder='ID, title, path or reviewer'></label>"
+            "<input id='search' type='search' aria-label='Search findings' "
+            "placeholder='Find by ID, title, path or reviewer'>"
+            "<button id='filter-toggle' aria-expanded='false' "
+            "aria-controls='filter-fields'>Filters</button>"
+            "<button id='clear-filters' hidden>Clear filters</button>"
+            "</div><div class='filter-fields' id='filter-fields' hidden>"
             "<label>Priority<select id='priority'><option value=''>All priorities</option>"
             "<option>P0</option><option>P1</option><option>P2</option><option>P3</option>"
             "</select></label><label>File<select id='file'>"
-            "<option value=''>All files</option></select>"
-            "<button id='clear-filters'>Clear filters</button></div>"
+            "<option value=''>All files</option></select></label>"
+            "</div>"
             "<p id='result-count' role='status' class='muted'></p></div>"
         )
         parts.extend(
             [
                 "<div id='open-findings'><h2>Open findings</h2>",
-                "<p class='muted'>No open findings reported.</p>" if not open_findings else "",
+                "<p class='muted'>Use History to see earlier decisions and evidence.</p>"
+                if history and not open_findings
+                else "",
             ]
         )
         for items in (open_findings, history):
@@ -1042,15 +1017,14 @@ def render_html(
                     )
                 )
         parts.append("</div>")
-    elif trusted and not held_back:
-        parts.append("<p class='muted'>No open findings reported.</p>")
     if held_back:
         parts.append("<section id='held-back'><h3>Held back by reporting policy</h3><ul>")
         for item in held_back:
             f = item.finding
-            status = "resolved by author" if f.author_resolution else f.status
+            status = "Manually resolved" if f.author_resolution else f.status
+            reopen = " data-reopen" if f.can_reopen(run.id) else ""
             parts.append(
-                f"<li id='finding-{_esc(f.id)}' data-status='{f.status}'>"
+                f"<li id='finding-{_esc(f.id)}' data-status='{f.status}'{reopen}>"
                 f"{_esc(f.id)} · {_esc(f.priority)} · {_esc(f.title)} · "
                 f"{_esc(item.reason)} · {status}"
                 + ("<span class='row-action'></span>" if trusted else "")
@@ -1059,9 +1033,48 @@ def render_html(
         parts.append("</ul></section>")
     if outcome is not None:
         parts.append("</div></details>")
+    if usage:
+        parts.append("<details id='usage'><summary>Review costs and outcomes</summary>")
+    if usage and usage.get("count"):
+        cost = usage.get("reported_cost_usd")
+        cost_text = f" · ${cost:.2f} reported [Provider]" if cost is not None else ""
+        parts.append(
+            f"<p class='muted'>{_esc(usage['count'])} sessions · "
+            f"{_esc(usage['session_seconds'])}s model time{cost_text}</p>"
+        )
+    if usage and outcome and receipts:
+        from magoo.review_usage import impact, insight_lines, insights, lines, segments
+
+        review = segments(run)
+        stats = impact(
+            receipts.model_dump(),
+            [f.model_dump() for f in outcome.findings],
+            [f.model_dump() for f in outcome.held_back],
+            plan.prior,
+        )
+        info = insights(
+            run,
+            review,
+            plan.target.model_dump(),
+            [f.model_dump() for f in outcome.findings],
+            plan.prior,
+            [h.model_dump() for h in outcome.held_back],
+        )
+        for detail in lines(review) + insight_lines(info):
+            parts.append(f"<p>{_esc(detail)}</p>")
+        parts.append(
+            f"<p>{stats['claims']} claims · {stats['confirmed_claims']} confirmed claims · "
+            f"{stats['withheld']} held back · "
+            f"{_esc(str(stats['findings']) if stats['findings'] else 'No findings')}</p>"
+        )
+    for line in token_usage_lines(usage or {}):
+        parts.append(f"<p class='muted'>{_esc(line)}</p>")
+    if usage:
+        parts.append("</details>")
     parts.append(
         _review_evidence(run, receipts, outcome, gate=badge, usage=usage if trusted else None)
     )
+    parts.append(artifacts)
     if show_drafts:
         parts.append(_draft_section(run, index, open_findings, pr, embedded=embedded))
     parts.extend(

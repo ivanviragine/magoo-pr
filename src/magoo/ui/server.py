@@ -292,6 +292,8 @@ class _Handler(BaseHTTPRequestHandler):
                 package, name, content_type = _ASSETS[path]
                 asset = resources.files(package).joinpath("assets", name).read_bytes()
                 self._send(asset, content_type)
+            elif path == "/api/target-choices":
+                self._json(workspace.target_choices())
             elif path == "/api/config":
                 catalog = workspace.lens_catalog()
                 self._json(
@@ -462,10 +464,13 @@ class _Handler(BaseHTTPRequestHandler):
                 approval = _ConfirmPost.model_validate_json(body)
                 workspace.cancel_post(approval.run, approval.approval)
                 self._json({"status": "cancelled"})
-            elif self.path == "/api/resolve":
+            elif self.path in ("/api/resolve", "/api/reopen"):
                 decision = _Finding.model_validate_json(body)
-                workspace.resolve_finding(decision.run, decision.finding_id)
-                self._json({"status": "resolved"})
+                reopen = self.path == "/api/reopen"
+                workspace.decide_finding(
+                    decision.run, decision.finding_id, "reopen" if reopen else "resolve"
+                )
+                self._json({"status": "open" if reopen else "resolved"})
             elif self.path == "/api/discuss":
                 discuss_req = _Discuss.model_validate_json(body)
                 self._json(

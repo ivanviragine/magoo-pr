@@ -62,6 +62,7 @@ function mountReport(root, selectSection) {
 
   const filters = root.querySelector("#filters");
   const search = root.querySelector("#search");
+  const toggle = root.querySelector("#filter-toggle");
   const priority = root.querySelector("#priority");
   const file = root.querySelector("#file");
   const historyView = root.querySelector("#history");
@@ -88,7 +89,12 @@ function mountReport(root, selectSection) {
       row.hidden = !matches;
       if (matches) visible++;
     }
-    root.querySelector("#result-count").textContent = items.length && !visible
+    const extra = Number(Boolean(file.value)) + Number(Boolean(priority.value));
+    toggle.textContent = extra ? "Filters (" + extra + ")" : "Filters";
+    root.querySelector("#clear-filters").hidden = !extra && !query.length;
+    const result = root.querySelector("#result-count");
+    result.hidden = visible === items.length;
+    result.textContent = items.length && !visible
       ? "No findings match these filters."
       : `Showing ${visible} of ${items.length}`;
   }
@@ -105,6 +111,11 @@ function mountReport(root, selectSection) {
     const paths = [...new Set(rows.map(row => row.dataset.file).filter(Boolean))].sort();
     for (const path of paths) file.add(new Option(path, path));
     filters.hidden = false;
+    toggle.addEventListener("click", () => {
+      const fields = root.querySelector("#filter-fields");
+      fields.hidden = !fields.hidden;
+      toggle.setAttribute("aria-expanded", String(!fields.hidden));
+    });
     search.addEventListener("input", filterRows);
     priority.addEventListener("change", filterRows);
     file.addEventListener("change", filterRows);

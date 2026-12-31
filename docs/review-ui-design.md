@@ -18,13 +18,13 @@ Illustrative desktop view of a completed PR review. The values below are sample 
 Magoo PR  /  acme/widgets                    PR #218 ↗   Run 42 · 9b43e10
 ────────────────────────────────────────────────────────────────────────
 Run 42                 1 finding to fix before merge
-PR #218                1 open P1 · 2 open P2        Review gates passed
+PR #218                1 open P1 · 2 open P2        Review complete
 Recipe  standard
                        [Open 3]  [History]   [Search findings…] [Filter]
 Findings        3
 Review evidence        ▾ P1  F7  Retry can charge the order twice
-Draft comments         src/billing.py:84–89                 [Copy finding]
-                       A timeout after capture schedules a second charge.
+Artifacts              src/billing.py:84–89
+Draft comments         A timeout after capture schedules a second charge.
                        Reviewed hunk · new lines 84–89       [Copy location]
                        +  schedule_retry(order.id)
                        Suggested action
@@ -63,7 +63,7 @@ Copy acts on the chosen item even with filters active. Leave transcripts, absolu
 
 ## Review evidence and draft comments
 
-**Review evidence** opens with a short fact table: the run’s gate result, the first answer’s seal, and existing CI evidence, plus model usage in the workspace. Gate reasons and warnings follow as callouts, so a reason is never hidden in a collapsed block. The review pipeline lists baseline, reviewers, draft challenge, reconciliation/classification, and final challenge in execution order, one row each with its status, tool, model, and duration in view. A row expands to its result, its source artifact, and for a reviewer which assigned lenses were covered and which were missed. A stage that failed or has not finished starts open. Preserve a skipped or unavailable stage in older runs as its own row. Show a the first answer’s seal warning independently of a passed gate. Allow inspecting policy exclusions and disagreements even when the open list is empty. Phase artifacts come last, each named by its role with the file name beside it. [Stage receipts](../src/magoo/engine/receipts.py) · [Run artifacts](artifacts-and-exit-codes.md)
+**Review evidence** opens with a short fact table: the run’s gate result, the first answer’s seal, and existing CI evidence, plus model usage in the workspace. Gate reasons and warnings follow as callouts, so a reason is never hidden in a collapsed block. The review pipeline lists baseline, reviewers, draft challenge, reconciliation/classification, and final challenge in execution order, one row each with its status, tool, model, and duration in view. A row expands to its result, its source artifact, and for a reviewer which assigned lenses were covered and which were missed. A stage that failed or has not finished starts open. Preserve a skipped or unavailable stage in older runs as its own row. Show the first answer’s seal warning independently of a passed gate. Allow inspecting policy exclusions and disagreements even when the open list is empty. The Artifacts tab lists the saved Markdown by phase, role and filename. Each row opens the rendered document and offers a copy of its Markdown source. [Stage receipts](../src/magoo/engine/receipts.py) · [Run artifacts](artifacts-and-exit-codes.md)
 
 **Draft comments** previews the saved PR drafts. Distinguish an inline candidate from an observation destined for the review body. The offline report can offer copying and the terminal walk. GitHub may have moved or already received an equivalent comment since the snapshot. Describe delivery as known only when a recorded result exists, with the time it was observed. Hide this section for local, branch, and stash reviews. [Comment delivery](comment-delivery.md)
 
@@ -71,7 +71,7 @@ Copy acts on the chosen item even with filters active. Leave transcripts, absolu
 
 | Situation | What the developer sees or can do |
 | --- | --- |
-| Completed review | Open directly to Findings. In the workspace, Findings, Review evidence, and Draft comments are tabs that show one section at a time, with the tab bar pinned while a long section scrolls. A run without a section has no tab for it. The run summary (headline, counts, gate, usage) belongs to Findings, and the other tabs do not repeat it. An incomplete run has no Findings tab, so it keeps its summary. The saved report page keeps the sections on one page with a section menu. Show open counts from the canonical outcome. A passed gate with zero reportable open findings reads “No open findings reported”. Link any exclusions and release checks. |
+| Completed review | Open directly to Findings. In the workspace, Findings, Review evidence, Artifacts, and Draft comments are tabs that show one section at a time, with the tab bar pinned while a long section scrolls. A run without a section has no tab for it. Findings shows the open counts and review completion separately. Usage details follow the findings. An incomplete run has no Findings tab, so it keeps its summary. The saved report page keeps the sections on one page with a section menu. Show open counts from the canonical outcome. A passed gate with zero reportable open findings reads “No open findings reported”. Link any exclusions and release checks. |
 | Empty target | “No changes to review.” Show the target and comparison. A review of zero changed lines gets no passed-challenge badge. |
 | Filters match nothing | “No findings match these filters” and **Clear filters**. Preserve the run’s actual totals. |
 | Final challenge completed with an unconfirmed P0/P1 | Show “Review finished · posting blocked” for a PR. Make **Inspect run** the primary action and show the blocking findings and their evidence at the top. |

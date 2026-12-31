@@ -61,6 +61,7 @@ class PullRequest:
     ci_snapshot: CISnapshot | None = None
     head_nwo: str | None = None
     viewer_is_author: bool = False
+    state: str = ""
 
 
 def require_gh() -> str:
@@ -99,7 +100,7 @@ def _gh_json(binary: str, args: list[str], cwd: Path) -> dict[str, Any]:
 def normalize_pr_reference(reference: int | str) -> str:
     """Accept a positive PR number or an HTTPS GitHub pull request link."""
     value = str(reference).strip()
-    if re.fullmatch(r"[0-9]+", value) and (number := value.lstrip("0")):
+    if re.fullmatch(r"#?[0-9]+", value) and (number := value.removeprefix("#").lstrip("0")):
         return number
 
     try:
@@ -136,6 +137,7 @@ def fetch_metadata(repo_root: Path, number: int | str) -> PullRequest:
             "headRepository",
             "headRepositoryOwner",
             "isDraft",
+            "state",
             "labels",
             "url",
         )
@@ -172,6 +174,7 @@ def fetch_metadata(repo_root: Path, number: int | str) -> PullRequest:
             )
     return PullRequest(
         number=pr_number,
+        state=data.get("state") or "",
         viewer_is_author=viewer_is_author,
         title=data.get("title", ""),
         body=data.get("body") or "",
@@ -284,6 +287,7 @@ def resolve(repo_root: Path, number: int | str, base: str | None = None) -> Revi
             "comparison_base_sha": resolved_ref,
             "fork_point": fork_point,
             "is_draft": str(meta.is_draft),
+            "pr_state": meta.state,
         },
         trusted_source=TrustedSource(
             local=meta.viewer_is_author,

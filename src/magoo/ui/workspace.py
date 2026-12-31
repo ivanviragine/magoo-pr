@@ -12,14 +12,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Event, Lock, Thread
 from time import monotonic
-from typing import Any
+from typing import Any, Literal
 
 from magoo import project_lenses, session, store
 from magoo.engine import catalog, pipeline
 from magoo.engine.plan import Plan, PlanInputs, build_plan, describe_refresh, render_plan
 from magoo.engine.receipts import RunReceipts
 from magoo.engine.runner import SeatUpdate
-from magoo.findings.evidence import FindingError, close_finding, load_completed_outcome
+from magoo.findings.evidence import FindingError, load_completed_outcome, record_decision
+from magoo.git import repo as git
 from magoo.recipes import form as recipe_form
 from magoo.recipes import loader
 from magoo.recipes.models import LoadedRecipe, ResolvedRunConfig
@@ -114,7 +115,8 @@ def _counts_view(run: store.RunFolder) -> dict[str, Any] | None:
     if store.listed_run_state(run).get("status") != "done":
         return None
     try:
-        counts = load_completed_outcome(run).counts()
+        outcome = load_completed_outcome(run)
+        counts = outcome.counts()
     except FindingError:
         return None
     open_counts = {priority: count for priority, count in counts.items() if count}
@@ -128,7 +130,37 @@ def _counts_view(run: store.RunFolder) -> dict[str, Any] | None:
         headline = f"{open_total} open {noun}"
     else:
         headline = "No open findings reported"
-    return {"open": open_counts, "blocking": blocking, "headline": headline}
+    if manual := outcome.manual_resolutions:
+        headline = (headline + " · " if open_total else "") + f"{manual} manually resolved"
+    return {
+        "open": open_counts,
+        "blocking": blocking,
+        "headline": headline,
+        "manual": manual,
+    }
+
+
+def _preview_scope(root: Path, kind: str, target: ReviewTarget) -> dict[str, Any]:
+    scope: dict[str, Any] = {
+        "files": target.files,
+        "base": target.base,
+        "label": target.label,
+    }
+    if kind == "pr":
+        state = target.metadata.get("pr_state", "").lower()
+        if state == "open" and target.metadata.get("is_draft") == "True":
+            state = "draft"
+        scope["state"] = state
+    elif kind in ("local", "staged"):
+        scope["omitted"] = [str(item.relative_path) for item in target.omissions]
+        for name, args in (
+            ("staged", ("diff", "--cached", "--name-only")),
+            ("unstaged", ("diff", "--name-only")),
+            ("untracked", ("ls-files", "--others", "--exclude-standard")),
+        ):
+            paths = git.run_git(*args, "-z", "--", cwd=root, text=False).stdout
+            scope[name] = paths.count(b"\0")
+    return scope
 
 
 def _plan_brief(plan: Plan) -> dict[str, Any]:
@@ -222,8 +254,30 @@ class Workspace:
         self.pending: dict[int, PostPreview] = {}
         self._facts_cache: dict[int, tuple[tuple[int, ...], dict[str, Any]]] = {}
 
+    def target_choices(self) -> dict[str, Any]:
+        refs = git.run_git(
+            "for-each-ref", "--format=%(refname:short)", "refs/heads", "refs/remotes", cwd=self.root
+        ).stdout.splitlines()
+        stashes = git.run_git("stash", "list", "--format=%gd%x00%gs", cwd=self.root)
+        return {
+            "branches": refs,
+            "current": git.current_branch(self.root),
+            "base": git.detect_main_branch(self.root),
+            "stashes": [line.partition("\0")[::2] for line in stashes.stdout.splitlines()],
+        }
+
     def recipes(self) -> dict[str, list[str]]:
-        return loader.list_recipes(self.root, trusted_tree=loader.checkout_tree(self.root))
+        groups = loader.list_recipes(self.root, trusted_tree=loader.checkout_tree(self.root))
+        # Named checkout recipes use .yml before .yaml. For the same file keep
+        # only the editable draft path, without exposing shadowed personal names.
+        drafts = set(groups["drafts"])
+        folder = self.root / loader.PROJECT_RECIPES_DIR
+        for name in groups["project"].copy():
+            ext = ".yml" if (folder / f"{name}.yml").is_file() else ".yaml"
+            if f"{loader.PROJECT_RECIPES_DIR}/{name}{ext}" in drafts:
+                for group in ("project", "user", "starters"):
+                    groups[group] = [item for item in groups[group] if item != name]
+        return groups
 
     def _recipes_include(self, reference: str) -> bool:
         return any(reference in group for group in self.recipes().values())
@@ -231,7 +285,7 @@ class Workspace:
     def recipe_catalog(self) -> dict[str, Any]:
         """List effective choices in launcher order, keeping broken drafts discoverable."""
         tree = loader.checkout_tree(self.root)
-        groups = loader.list_recipes(self.root, trusted_tree=tree)
+        groups = self.recipes()
         summaries: dict[str, dict[str, Any]] = {}
         for group in ("project", "user", "starters", "drafts"):
             for reference in groups[group]:
@@ -757,6 +811,12 @@ class Workspace:
                 target = pr.resolve(self.root, reference)
             if cancel.is_set():
                 return
+            scope = _preview_scope(self.root, kind, target) if not run else None
+            with self.lock:
+                if cancel.is_set():
+                    return
+                if scope is not None:
+                    tab.job["scope"] = scope
             message = ""
             if prior_identity is not None:
                 message = _follow_up_message(prior, prior_identity, target.pull_request)
@@ -1016,9 +1076,14 @@ class Workspace:
         with self.delivery_lock:
             self.pending.clear()
 
-    def resolve_finding(self, run_id: int, finding_id: str) -> None:
+    def decide_finding(
+        self, run_id: int, finding_id: str, action: Literal["resolve", "reopen"]
+    ) -> None:
         with self.delivery_lock:
-            close_finding(self._run(run_id), finding_id, "resolve")
+            run = self._run(run_id)
+            load_completed_outcome(run)
+            record_decision(run, finding_id, action)
+            self.pending.pop(run_id, None)
 
     def report(self, run_id: int, *, embedded: bool = False) -> str:
         run = self._run(run_id)

@@ -61,6 +61,7 @@
       </div>
       <div id="rail-sections" role="tablist" aria-label="Report sections" hidden></div>
       <div class="work">
+        <section id="scope" aria-label="Changes to review" hidden></section>
         <details id="execution" hidden>
           <summary><span id="execution-title">Execution map</span> <span id="execution-summary"></span></summary>
           <div class="execution-layout">
@@ -93,17 +94,20 @@
                   </select>
                 </label>
                 <label id="target-reference"><span id="target-label">Pull request</span>
-                  <input name="target" placeholder="GitHub PR URL or number"
+                  <input name="target" placeholder="Number, #123 or GitHub PR URL"
                          required maxlength="512" autocomplete="off">
                 </label>
                 <label id="target-base" hidden>Base branch
-                  <input name="base" placeholder="Auto-detect" maxlength="512" autocomplete="off" disabled>
+                  <input name="base" list="branches" placeholder="Auto-detect" maxlength="512" autocomplete="off" disabled>
                 </label>
                 <div class="field">
                   <label for="review-recipe">Recipe</label>
                   <select id="review-recipe" name="recipe"></select>
                 </div>
               </div>
+              <datalist id="branches"></datalist>
+              <datalist id="stashes"></datalist>
+              <p class="hint" id="target-hint" hidden></p>
               <input type="hidden" name="prior">
               <div id="prior-note" class="prior-note" hidden>
                 <p id="prior-text"></p>

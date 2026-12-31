@@ -122,6 +122,7 @@ function showSurface(name) {
   shownSurface = name;
   setCurrentPage(home ? "home" : "review");
   renderPlanOutcome(state, name);
+  renderScope(form && !state.dirty && !state.previewError && !state.request ? state.job : null);
   renderExecution(state, name);
   renderBrief(preview ? state.job : null);
   renderReportTabs();
@@ -261,9 +262,10 @@ function reviewStatus({job, dirty, request, previewError}) {
 }
 
 function tabLabel(job) {
-  const reference = job.options?.target;
+  const options = tabStates.get(job.tab)?.options || job.options;
+  const reference = options?.target;
   if (!reference) return "Review " + job.tab;
-  return targetLabel(reference, job.options?.kind) + (job.run ? " · Run " + job.run : "");
+  return targetLabel(reference, options.kind) + (job.run ? " · Run " + job.run : "");
 }
 
 function renderTabs() {
@@ -292,7 +294,7 @@ function renderTabs() {
     const button = document.createElement("button");
     button.type = "button";
     button.id = "review-tab-" + job.tab;
-    button.title = job.options?.target || label;
+    button.title = tabStates.get(job.tab).options.target || label;
     button.setAttribute("role", "tab");
     button.setAttribute("aria-controls", "review-panel");
     button.setAttribute("aria-selected", String(selected));
@@ -307,6 +309,7 @@ function renderTabs() {
     badge.className = "review-tab-status";
     badge.dataset.state = status;
     badge.textContent = badgeLabel;
+    badge.hidden = !badgeLabel;
     button.append(title, badge);
     if (phase) button.append(part("span", "review-tab-phase", phase));
     if (posted) {
@@ -330,6 +333,11 @@ function renderTabs() {
     wrapper.append(button, close);
     strip.append(wrapper);
   }
+  const active = $("review-tab-" + activeTab)?.parentElement;
+  if (active && strip.scrollWidth > strip.clientWidth) {
+    const delta = active.getBoundingClientRect().left - strip.getBoundingClientRect().left;
+    if (delta < 0 || delta + active.offsetWidth > strip.clientWidth) strip.scrollLeft += delta;
+  }
   if (restoreFocus) ($(focused) || $("review-tab-" + activeTab))?.focus({preventScroll: true});
 }
 
@@ -350,11 +358,18 @@ function deliveryText(delivery) {
 
 function targetLabel(target, kind) {
   if (!target) return "";
+  if (!kind && /^(local|branch|stash|pr): /.test(target)) {
+    const [type, ...label] = target.split(": ");
+    const name = label.join(": ");
+    if (type === "local") return name.charAt(0).toUpperCase() + name.slice(1);
+    return (type === "pr" ? "PR " : type === "stash" ? "Stash " : "Branch ") + name;
+  }
   if (kind === "branch") return "Branch " + target;
   if (kind === "stash") return "Stash " + target;
   if (kind === "staged") return "Staged changes";
   if (kind === "local") return "Local changes";
-  if (/^https?:\/\//.test(target) || /^\d+$/.test(target)) return "PR #" + target.split("/").at(-1);
+  const pr = target.trim().match(/^#?0*([1-9]\d*)$|^https:\/\/[^/]+\/[^/]+\/[^/]+\/pull\/(\d+)(?:[/?#]|$)/);
+  if (pr) return "PR #" + (pr[1] || pr[2]);
   return target;
 }
 
@@ -383,7 +398,9 @@ function renderPlanOutcome(state, surface) {
   } else if (status === "changed") {
     renderCheckResult(id, "changed", "Settings changed", [], "Start with these settings or preview the changes.");
   } else if (status === "ready") {
-    renderCheckResult(id, "ready", "Ready to start", [], job.message);
+    const historical = ["closed", "merged"].includes(job.scope?.state);
+    renderCheckResult(id, historical ? "historical" : "ready",
+      historical ? "This pull request was " + job.scope.state : "Ready to start", [], job.message);
   } else if (status === "refused") {
     renderCheckResult(id, "refused", "Plan refused", job.brief.refusals,
       "Update the recipe or configuration and preview again.");
@@ -391,6 +408,37 @@ function renderPlanOutcome(state, surface) {
     renderCheckResult(id, "empty", "No changes to review", [], "Choose a target with changes to preview a plan.");
   } else {
     renderCheckResult(id, "");
+  }
+}
+
+function renderScope(job) {
+  const panel = $("scope");
+  const scope = job?.scope;
+  panel.hidden = !scope || !["empty", "ready", "refused"].includes(job.status);
+  if (panel.hidden || panel.dataset.preview === job.preview) return;
+  panel.dataset.preview = job.preview;
+  const tags = part("div", "scope-tags");
+  if (scope.state) tags.append(part("strong", "pr-" + scope.state, scope.state.toUpperCase()));
+  tags.append(part("strong", "", scope.label));
+  if (scope.base) tags.append(part("span", "", "Base · " + scope.base));
+  panel.replaceChildren(tags);
+  if (scope.staged !== undefined) {
+    const counts = part("div", "scope-tags");
+    for (const key of ["staged", "unstaged", "untracked"]) {
+      counts.append(part("span", key, scope[key] + " " + key));
+    }
+    if (job.options.kind === "staged") counts.append("Only staged changes included");
+    panel.append(counts);
+  }
+  const n = scope.files.length;
+  if (n) {
+    const files = part("details", "", part("summary", "", n + (n === 1 ? " changed file" : " changed files")));
+    const omitted = new Set(scope.omitted);
+    if (omitted.size) panel.append(part("strong", "omitted", omitted.size + " omitted from review"));
+    files.open = n <= 5;
+    files.append(part("ul", "", ...scope.files.map(path =>
+      part("li", omitted.has(path) ? "omitted" : "", path + (omitted.has(path) ? " · omitted" : "")))));
+    panel.append(files);
   }
 }
 
@@ -412,6 +460,7 @@ function renderBrief(job) {
 const reportTabs = [
   ["findings", "Findings"],
   ["review-evidence", "Review evidence"],
+  ["artifacts", "Artifacts"],
   ["draft-comments", "Draft comments"],
 ];
 let reportTab = "findings";
@@ -480,6 +529,7 @@ function selectReportTab(id) {
   // Each tab starts at its top. Never scrollIntoView here: it also scrolls the
   // page behind the workspace, which is meant to stay put.
   document.querySelector(".content").scrollTop = 0;
+  if (matchMedia("(max-width: 740px)").matches) $("rail-sections").scrollIntoView({block: "start"});
 }
 
 $("rail-sections").addEventListener("keydown", event => {
@@ -514,8 +564,8 @@ function renderToolbar(surface) {
   const runId = pinnedRun || job.run;
   const reading = surface === "report" || surface === "comments";
   const facts = reading && runId ? factsFor(runId) : {};
-  const target = targetLabel((reading && facts.target) || job.options?.target || "",
-    reading ? facts.options?.kind : job.options?.kind);
+  const options = reading ? facts.options || job.options : tabStates.get(activeTab)?.options;
+  const target = targetLabel((reading && facts.target) || options?.target || "", options?.kind);
   if (surface === "home") {
     $("rail-title").textContent = "Home";
     $("rail-status").textContent = "";
@@ -536,7 +586,8 @@ function renderToolbar(surface) {
     $("rail-status").textContent = ["Run " + runId, stateLabel, deliveryText(facts.delivery)]
       .filter(Boolean).join(" · ");
     const recipe = facts.recipe || facts.options?.recipe || "";
-    $("rail-recipe").textContent = [recipe ? "Recipe " + recipe : "", facts.counts?.headline || ""]
+    $("rail-recipe").textContent = [recipe ? "Recipe " + recipe : "",
+      surface === "comments" ? facts.counts?.headline || "" : ""]
       .filter(Boolean).join(" · ");
     $("report-resume").hidden = !facts.resumable;
     $("report-resume").classList.toggle("primary", !facts.gate_heading);
@@ -558,6 +609,39 @@ function invalidateReportLoad() {
 function invalidateReport(id) {
   if (mountedRun === id) mountedRun = 0;
   if (loadingRun === id) invalidateReportLoad();
+}
+
+async function decideFinding(id, finding, reopen) {
+  await api(reopen ? "reopen" : "resolve", {run: id, finding_id: finding});
+  invalidateReport(id);
+  if (commentRun === id && shownSurface === "comments") {
+    await openComments(id, {force: true, preserveEdits: true});
+  } else {
+    if (commentRun === id) comments = null;
+    if (viewedRun() === id && shownSurface === "report") {
+      await loadFindings(id);
+      const mount = reportMount();
+      if (mount && viewedRun() === id && shownSurface === "report") {
+        const row = mount.querySelector("#finding-" + CSS.escape(finding));
+        const note = mount.querySelector(".manual");
+        if (reopen && row) {
+          const summary = row.querySelector("summary");
+          if (summary) summary.parentElement.open = true;
+          (summary || row).scrollIntoView({block: "center"});
+          summary?.focus({preventScroll: true});
+        } else if (note) {
+          const undo = makeButton("Undo", () => decideFinding(id, finding, true));
+          note.setAttribute("role", "status");
+          undo.textContent = "Undo " + finding;
+          undo.setAttribute("aria-label", "Undo resolution of " + finding);
+          note.append(" ", undo);
+          undo.scrollIntoView({block: "center"});
+          undo.focus({preventScroll: true});
+        }
+      }
+    }
+  }
+  await poll();
 }
 
 async function loadFindings(id) {
@@ -595,17 +679,13 @@ async function loadFindings(id) {
       `<link rel="stylesheet" href="/report.css"><link rel="stylesheet" href="/markdown.css">${html}`;
     const mount = shadow.querySelector(".report-mount");
     if (mount) {
-      if (mount.querySelector(".overview.complete")) for (const row of mount.querySelectorAll("[id^=finding-][data-status='open']")) {
-        row.querySelector(".row-action")?.append(makeButton("Mark resolved", async () => {
-          await api("resolve", {run: id, finding_id: row.id.replace(/^finding-/, "")});
-          invalidateReport(id);
-          if (commentRun === id && shownSurface === "comments") {
-            await openComments(id, {force: true, preserveEdits: true});
-          } else {
-            if (commentRun === id) comments = null;
-            if (viewedRun() === id) await loadFindings(id);
-          }
-        }));
+      if (mount.querySelector(".overview.complete")) {
+        for (const row of mount.querySelectorAll("[data-status='open'], [data-reopen]")) {
+          const reopen = row.hasAttribute("data-reopen");
+          const finding = row.id.replace(/^finding-/, "");
+          row.querySelector(".row-action")?.append(makeButton(reopen ? "Reopen" : "Mark resolved",
+            () => decideFinding(id, finding, reopen)));
+        }
       }
       window.mountReport(mount, section => {
         reportTab = section;
@@ -658,7 +738,35 @@ function renderActive() {
   renderToolbar(shown);
 }
 
-function targetFields(kind) {
+let choicesRequest = 0;
+async function loadTargetChoices(kind, suggest) {
+  const request = ++choicesRequest;
+  const hint = $("target-hint");
+  hint.hidden = true;
+  if (kind !== "branch" && kind !== "stash") return;
+  try {
+    const data = await api("target-choices");
+    if (request !== choicesRequest) return;
+    $("branches").replaceChildren(...data.branches.map(name => new Option(name, name)));
+    $("stashes").replaceChildren(...data.stashes.map(([ref, subject]) => new Option(subject, ref)));
+    launch.elements.base.placeholder = "Auto · " + data.base;
+    const branch = kind === "branch";
+    const value = branch ? data.current : data.stashes[0]?.[0];
+    hint.textContent = branch ? "Current branch · " + data.current + "   /   Default base · " + data.base
+      : data.stashes.length ? "Search stashes by number or message." : "No stashes in this checkout.";
+    hint.hidden = false;
+    if (suggest && value && !launch.elements.target.value && !launch.elements.target.disabled) {
+      launch.elements.target.value = value;
+      captureOptions();
+    }
+  } catch {
+    if (request !== choicesRequest) return;
+    hint.textContent = "Suggestions unavailable. Enter the reference directly.";
+    hint.hidden = false;
+  }
+}
+
+function targetFields(kind, suggest = false) {
   const local = kind === "local" || kind === "staged";
   const branch = kind === "branch";
   launch.elements.kind.value = kind;
@@ -668,7 +776,10 @@ function targetFields(kind) {
   $("target-base").hidden = !branch;
   launch.elements.base.disabled = !branch;
   $("target-label").textContent = branch ? "Branch" : kind === "stash" ? "Stash" : "Pull request";
-  launch.elements.target.placeholder = branch ? "feature" : kind === "stash" ? "stash@{0}" : "GitHub PR URL or number";
+  launch.elements.target.placeholder = branch ? "Search branches" : kind === "stash" ? "Search stashes" : "Number, #123 or GitHub PR URL";
+  if (branch || kind === "stash") launch.elements.target.setAttribute("list", branch ? "branches" : "stashes");
+  else launch.elements.target.removeAttribute("list");
+  loadTargetChoices(kind, suggest);
   if (local) launch.elements.target.value = kind;
 }
 
@@ -677,7 +788,7 @@ $("target-kind").addEventListener("change", event => {
   launch.elements.base.value = "";
   launch.elements.prior.value = "";
   showPrior();
-  targetFields(event.target.value);
+  targetFields(event.target.value, true);
 });
 
 function restoreOptions(state) {
@@ -725,6 +836,18 @@ function activateTab(id, showReview = true) {
   renderActive();
 }
 
+function settingsKey(tab) {
+  return tabStorage + "-settings-" + tab;
+}
+
+function savedSettings(job) {
+  if (job.run || busyStatuses.has(job.status)) return;
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(settingsKey(job.tab)));
+    if (saved && JSON.stringify(job.options) === JSON.stringify(saved.original)) return saved.options;
+  } catch { /* Ignore malformed session data. */ }
+}
+
 function readJob(job) {
   const state = tabStates.get(job.tab);
   if (state) {
@@ -732,14 +855,17 @@ function readJob(job) {
       state.selectedStep = undefined;
     }
     if (job.refresh && job.refresh !== state.job.refresh) notify(job.refresh);
-    if (job.preview !== state.job.preview && !state.dirty && !state.request) {
+    if (job.preview !== state.job.preview && !state.request) {
+      sessionStorage.removeItem(settingsKey(job.tab));
+      state.dirty = false;
       state.previewError = undefined;
       state.options = job.options || {};
       if (job.tab === activeTab) restoreOptions(state);
     }
     state.job = job;
   } else {
-    tabStates.set(job.tab, {job, options: job.options || {}, dirty: false});
+    const saved = savedSettings(job);
+    tabStates.set(job.tab, {job, options: saved || job.options || {}, dirty: Boolean(saved)});
   }
 }
 
@@ -748,7 +874,10 @@ function syncTabs(jobs) {
   const order = [...tabStates.keys()];
   const previousIndex = order.indexOf(activeTab);
   for (const id of order) {
-    if (!ids.has(id)) tabStates.delete(id);
+    if (!ids.has(id)) {
+      tabStates.delete(id);
+      sessionStorage.removeItem(settingsKey(id));
+    }
   }
   for (const job of jobs) readJob(job);
   const selected = ids.has(activeTab) ? activeTab
@@ -764,6 +893,9 @@ function captureOptions() {
     ["kind", "base", "target", "recipe", "tool", "model", "effort", "prior"]
       .map(name => [name, launch.elements[name].value])
   );
+  sessionStorage.setItem(settingsKey(activeTab), JSON.stringify({
+    options: state.options, original: state.job.options,
+  }));
   state.dirty = true;
   state.previewError = undefined;
   renderTabs();
@@ -821,7 +953,10 @@ async function tabAction(action, body = {}) {
     generation++;
     if (tabStates.has(id)) {
       readJob(result);
-      if (action === "preview" || action === "start") state.dirty = false;
+      if (action === "preview" || action === "start") {
+        state.dirty = false;
+        sessionStorage.removeItem(settingsKey(id));
+      }
     }
   } catch (error) {
     if (action === "preview") state.previewError = error.message;

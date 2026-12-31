@@ -69,7 +69,8 @@ function createBrowser({tools, count, list, noun, placeholder, scopes, facets, s
     update(rows, description = "", changedAccount = false) {
       items = rows;
       source = description;
-      if (changedAccount) reset();
+      panel.hidden = !items.length;
+      if (changedAccount || panel.hidden) reset();
       facets.forEach(([, options], i) => {
         const s = selects[i], previous = s.value;
         const choices = typeof options === "function" ? options(items) : options;
@@ -267,7 +268,6 @@ const requestBrowser = createBrowser({
 });
 
 function drawRequests(changedAccount = false) {
-  $("request-tools").hidden = false;
   requestBrowser.update(inboxState.rows, "@" + inboxState.login, changedAccount);
 }
 
@@ -353,6 +353,7 @@ function runStatus(row) {
 function findingState(row) {
   if (!row.counts) return "Unknown";
   if (row.counts.blocking) return "Blockers";
+  if (row.counts.manual) return "Manual";
   return Object.keys(row.counts.open).length ? "Non-blocking" : "Clean";
 }
 
@@ -385,13 +386,14 @@ function runRow(run) {
     row.append(extra);
   }
   const tone = run.gate_heading || run.status === "failed" ? "bad" :
-    run.status === "running" ? "accent" : run.status === "done" ? "good" : "warn";
+    run.status === "running" ? "accent" : run.status === "done" ? "" : "warn";
   const counts = part("div", "list-meta");
   if (run.counts) {
     counts.title = run.counts.headline;
     for (const [level, n] of Object.entries(run.counts.open)) {
       counts.append(listTag(level + " · " + n, ["P0","P1"].includes(level) ? "bad" : "warn"));
     }
+    if (run.counts.manual) counts.append(listTag(run.counts.manual + " manually resolved", "warn"));
     if (!counts.children.length) counts.append(listTag("Clean","good"));
   } else counts.append(part("span", "browse-unknown", "—"));
   const status = statusTag(runStatus(run), tone);
@@ -417,8 +419,8 @@ const runBrowser = createBrowser({
     ["Recipe", rows => choicesFor("All recipes", rows.map(r => r.recipe)), (r,v) => r.recipe === v],
     ["Target", [["","All targets"],["pr","Pull request"],["local","Local"],["branch","Branch"],["stash","Stash"]],
       (r,v) => targetKind(r) === v],
-    ["Findings", [["","All findings"],["Blockers","Blockers"],["Non-blocking","Non-blocking"],["Clean","Clean"],["Unknown","Unavailable"]],
-      (r,v) => findingState(r) === v],
+    ["Findings", [["","All findings"],["Blockers","Blockers"],["Non-blocking","Non-blocking"],["Clean","Clean"],["Manual","Manually resolved"],["Unknown","Unavailable"]],
+      (r,v) => v === "Manual" ? r.counts?.manual : findingState(r) === v],
     ["GitHub", [["","Any status"],["posted","Posted"],["unconfirmed","Check GitHub"],["none","Not posted"]],
       (r,v) => (r.delivery?.state || "none") === v],
     dateFilter("Started", r => r.started || r.ended),
