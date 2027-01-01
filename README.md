@@ -3,7 +3,7 @@
 **The code review that tries to prove itself wrong before it reaches you.**
 
 <p align="center">
-  <a href="https://github.com/ivanviragine/magoo-pr/blob/main/docs/images/magoo-demo.mp4"><img src="https://raw.githubusercontent.com/ivanviragine/magoo-pr/main/docs/images/magoo-demo.gif" alt="A tour of Magoo. Codex, Claude and Antigravity review a pull request together, a fresh reviewer drops three of five findings, and the report shows the evidence and a fix for a bug that charges customers twice. The comment is edited and posted, a follow-up confirms the fix, staged changes are reviewed in the terminal, and a recipe shows who reviews what." width="900" /></a>
+  <a href="https://github.com/ivanviragine/magoo-pr/blob/main/docs/images/magoo-demo.mp4"><img src="https://raw.githubusercontent.com/ivanviragine/magoo-pr/main/docs/images/magoo-demo.gif" alt="A tour of Magoo. Codex, Claude and Antigravity review a pull request together, a fresh reviewer drops three of five findings, and the report shows the evidence and a fix for a bug that charges customers twice. The comment is edited and posted, a follow-up confirms the fix, staged changes are reviewed in the terminal, Claude Code runs a review, fixes a finding and checks it again, and a recipe shows who reviews what." width="900" /></a>
 </p>
 
 <p align="center"><sub>The real app and commands on a sample project. The AI answers are scripted, and waiting time and output are shortened.</sub></p>
@@ -113,7 +113,7 @@ Press **⌘K** or **Ctrl+K** in the browser on macOS or Linux, or run `magoo ask
 magoo setup --skills-only
 ```
 
-Then ask your agent to review your staged changes with Magoo. Skills are available for Claude Code, Codex, Cursor, Grok Build, GitHub Copilot CLI and Antigravity CLI. [Skill options](https://github.com/ivanviragine/magoo-pr/blob/main/docs/setup.md#optional-coding-agent-skills)
+Then ask for a review where you're already working. Type `/magoo review my changes` in Claude Code or Antigravity CLI, `$magoo review my changes` in Codex, or ask for a Magoo review in your own words. Your agent shows you the findings. Ask it to fix one, and it can check the fix with Magoo. Skills are available for Claude Code, Codex, Cursor, Grok Build, GitHub Copilot CLI and Antigravity CLI. [Skill options](https://github.com/ivanviragine/magoo-pr/blob/main/docs/setup.md#optional-coding-agent-skills)
 
 For scripts and CI, add `--json` and read the [exit codes](https://github.com/ivanviragine/magoo-pr/blob/main/docs/artifacts-and-exit-codes.md#exit-codes).
 
