@@ -26,15 +26,11 @@
 #ask-panel header { border-bottom: 1px solid var(--border); }
 .ask-heading { display: flex; align-items: center; gap: .5rem; }
 #ask-tool-icon { display: flex; }
-.ai-tool-icon { width: 1em; height: 1em; flex: none; color: var(--accent); fill: none; stroke: currentColor;
-  stroke-width: 1.55; stroke-linecap: round; stroke-linejoin: round; }
-.ai-tool-icon[data-tool=claude] { color: #bd4f31; stroke-width: 1.85; }
-.ai-tool-icon[data-tool=codex] { color: #087a59; stroke-width: 1.25; }
-@media (prefers-color-scheme: dark) {
-  .ai-tool-icon[data-tool=claude] { color: #f08c6a; }
-  .ai-tool-icon[data-tool=codex] { color: #34d399; }
-}
+.ai-tool-icon { width: 1.1em; height: 1.1em; flex: none; vertical-align: -.18em; }
+:is(small, p, .stage-detail) > .ai-tool-icon { margin-right: .4em; }
 #ask-tool-icon .ai-tool-icon { width: 20px; height: 20px; }
+.participant-icon { width: 1.25em; height: 1.25em; flex: none; vertical-align: -.25em; }
+:is(.recipe-tag, th) > .participant-icon { margin-right: .4em; }
 #ask-stop, #ask-stop[hidden] + #ask-expand { margin-left: auto; }
 #ask-close { font-size: 1.2rem; line-height: 1; }
 #ask-scroll { overflow: auto; overscroll-behavior: contain; }

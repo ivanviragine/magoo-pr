@@ -30,8 +30,8 @@
   background: var(--surface); box-shadow: var(--shadow); border-radius: 10px; line-height: 1.36;
 }
 #execution .step-group .step-node { grid-template-columns: auto minmax(0,1fr); }
-.step-node svg { width: 1.18rem; height: 1.18rem; fill: none; color: var(--muted); stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round; }
-.step-group svg {grid-row: span 2}
+.step-node > svg { width: 1.18rem; height: 1.18rem; fill: none; color: var(--muted); stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round; }
+.step-group .step-node > svg {grid-row: span 2}
 #execution :is(.step-text, .step-state, .step-fact, .step-lenses) {min-width: 0; overflow-wrap: anywhere}
 .step-text {display:grid}
 #execution small {font-size: .74rem; font-weight: 470; color: var(--muted)}

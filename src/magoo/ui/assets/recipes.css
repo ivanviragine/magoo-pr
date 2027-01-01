@@ -126,7 +126,7 @@
   box-shadow: 0 0 0 1px var(--primary);
 }
 #recipe-map .stage-button:hover { border-color: var(--accent); }
-.stage-button svg {
+.stage-button > svg {
   width: 1.8rem;
   height: 1.8rem;
   padding: .36rem;
@@ -139,7 +139,7 @@
   background: var(--active);
   color: var(--accent);
 }
-.stage-button[aria-pressed=true] svg { color: var(--primary-ink); background: var(--primary); }
+.stage-button[aria-pressed=true] > svg { color: var(--primary-ink); background: var(--primary); }
 #recipe-map .stage-detail { font-size: .74rem; font-weight: 450; color: var(--muted); text-align: right; }
 #recipe-map strong { font-weight: 660; }
 .reviewer-group {
@@ -164,7 +164,7 @@
 }
 #recipe-reviewers [data-stage=baseline], #recipe-reviewers .full-row { grid-column: 1/-1; }
 #recipe-reviewers .stage-button[data-stage=reviewer] { grid-template-columns: auto 1fr; }
-#recipe-reviewers .stage-button[data-stage=reviewer] svg { grid-row: span 2; }
+#recipe-reviewers .stage-button[data-stage=reviewer] > svg { grid-row: span 2; }
 #recipe-reviewers .stage-button[data-stage=reviewer] .stage-detail { text-align: left; }
 #recipe-inspector {
   min-width: 0;
@@ -239,7 +239,7 @@
   .recipe-info { grid-column: 1 / -1; }
   #recipe-map { padding: .8rem; }
   #recipe-inspector { padding: .9rem; }
-  #recipe-reviewers [data-stage=reviewer] svg { display: none; }
+  #recipe-reviewers [data-stage=reviewer] > svg { display: none; }
   #recipe-reviewers .stage-button[data-stage=reviewer] { grid-template-columns: 1fr; }
 }
 @container recipes (max-width: 45rem) {
