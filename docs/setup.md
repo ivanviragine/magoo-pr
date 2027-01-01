@@ -5,13 +5,16 @@
 ## Ask a coding assistant to install Magoo
 
 ```text
-Set up Magoo for this project. Check my platform, existing tools and PATH.
-If missing, show the plan and ask before running this command.
-uv tool install magoo-pr
-Verify magoo --version and check its help for available setup checks.
-If my workflow needs AI, help me choose one supported CLI and show its
-official install command. Let me sign in privately. Ask before changing
-project files, enabling hooks, querying accounts or making model calls.
+Set up Magoo for this project. Check my OS, uv, Git, PATH and existing
+installs. Show the plan and ask before changing anything. If missing,
+install Magoo with uv tool install magoo-pr after approval.
+Run magoo --version and magoo setup --check. Explain what works now.
+If I want project skills, confirm the host and ask before running
+magoo setup --skills-only --tool codex (replace codex with my host).
+For a review, check for a commit and staged changes. Show the official
+install and sign-in steps for any missing CLI. Let me sign in privately.
+Preview with magoo check local --staged. Ask separately before account
+queries, changes to defaults, model calls or posting to GitHub.
 ```
 
 ## Install and check your setup

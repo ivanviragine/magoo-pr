@@ -22,31 +22,40 @@ If a required step fails, Magoo tells you the review is incomplete. It won't pas
 
 ## Install
 
+[Install all four tools](https://github.com/ivanviragine/crossby/blob/main/docs/install.md#install-the-four-commands-together) · [Copy the suite install prompt](https://github.com/ivanviragine/crossby/blob/main/docs/install.md#install-with-an-assistant) · [AI CLI downloads and sign-in](https://github.com/ivanviragine/crossby/blob/main/docs/install.md#choose-an-ai-cli)
+
+For Magoo alone, use **Python 3.11+** and [uv](https://docs.astral.sh/uv/getting-started/installation/). Run the check in your project to see which features are ready.
+
 ```bash
 uv tool install magoo-pr
-magoo setup --check       # see what's ready on your computer
+magoo setup --check
 ```
 
-You need **Python 3.11+**, [uv](https://docs.astral.sh/uv/getting-started/installation/), **Git 2.41+** and **one** AI tool you're signed in to. Add the [GitHub CLI](https://cli.github.com/) for pull requests. Magoo uses your own accounts and quota. [Sign-in, requirements and platforms](https://github.com/ivanviragine/magoo-pr/blob/main/docs/setup.md)
+**Before signing in**, you can [install project skills](#use-it-inside-your-coding-agent) or run `magoo ui` in a Git checkout to browse saved reports and recipes.
 
-Now review something. Stage a change in your project and run:
+**For a local review**, use Git 2.41+ in a checkout with at least one commit. Sign in to the AI CLI each reviewer uses. One CLI can cover the whole review. Stage a change and preview which tools will receive your code.
 
 ```bash
-magoo check local --staged    # see the plan, no AI is called
-magoo local --staged          # run the review
+magoo check local --staged    # preview without calling a model
+magoo local --staged          # start the review using your quota
 ```
+
+With only Codex, add `--tool codex` to both commands. **For pull requests**, also install the [GitHub CLI](https://cli.github.com/) and run `gh auth login` if needed. [Requirements by feature and platform](https://github.com/ivanviragine/magoo-pr/blob/main/docs/setup.md#requirements-by-feature)
 
 <details>
 <summary>Ask a coding assistant to install Magoo</summary>
 
 ```text
-Set up Magoo for this project. Check my platform, existing tools and PATH.
-If missing, show the plan and ask before running this command.
-uv tool install magoo-pr
-Verify magoo --version and check its help for available setup checks.
-If my workflow needs AI, help me choose one supported CLI and show its
-official install command. Let me sign in privately. Ask before changing
-project files, enabling hooks, querying accounts or making model calls.
+Set up Magoo for this project. Check my OS, uv, Git, PATH and existing
+installs. Show the plan and ask before changing anything. If missing,
+install Magoo with uv tool install magoo-pr after approval.
+Run magoo --version and magoo setup --check. Explain what works now.
+If I want project skills, confirm the host and ask before running
+magoo setup --skills-only --tool codex (replace codex with my host).
+For a review, check for a commit and staged changes. Show the official
+install and sign-in steps for any missing CLI. Let me sign in privately.
+Preview with magoo check local --staged. Ask separately before account
+queries, changes to defaults, model calls or posting to GitHub.
 ```
 
 </details>
