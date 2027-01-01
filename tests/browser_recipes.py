@@ -529,6 +529,11 @@ def test_ask_magoo(
         expect(grip).to_have_attribute("aria-valuenow", str(width))
         panel.locator("#ask-expand").click()
         expect(grip).to_have_attribute("aria-valuenow", "442")
+    model = panel.locator("#ask-model").bounding_box()
+    effort = panel.locator("#ask-effort").bounding_box()
+    assert model is not None and effort is not None
+    assert model["x"] + model["width"] <= effort["x"]
+    assert model["y"] == pytest.approx(effort["y"], abs=1)
     panel.locator("#ask-chips button").filter(has_text="branch ·").click()
     expect(panel.locator("#ask-chips")).not_to_contain_text("branch ·")
     page.locator("#ask-effort").select_option("high")
