@@ -101,7 +101,7 @@ function renderExecution(state, surface) {
     const identity = ["reviewer", "baseline"].includes(s.phase) && s.tone
       ? "reviewer tone-" + s.tone : "";
     const copy = part("span", "step-text", part("strong", identity, stepName(s)));
-    if (meta) copy.append(part("small", "", meta));
+    if (meta) copy.append(part("small", "", ...(s.tool ? [toolIcon(s.tool)] : []), meta));
     const badge = part("span", "step-state", stepStates[s.state] + stepTime(s));
     badge.hidden = preview;
     const button = part("button", "step-node", stageIcon(icon), copy, badge);
@@ -134,7 +134,8 @@ function renderExecution(state, surface) {
   const item = (label, value) => detail.append(part("div", "step-fact",
     part("small", "", label), value instanceof Node ? value : part("p", "", value)));
   if (selected.tool) {
-    item("Tool and model", selected.tool + " · " + (selected.model || "Default model"));
+    item("Tool and model", part("p", "", toolIcon(selected.tool),
+      selected.tool + " · " + (selected.model || "Default model")));
     item("Effort", selected.effort || "Default");
   }
   if (selected.attempt) item("Attempt", String(selected.attempt));

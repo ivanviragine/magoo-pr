@@ -365,6 +365,8 @@ def test_follow_retry_to_finding(page: Page, monkeypatch: pytest.MonkeyPatch) ->
     expected_steps = page.locator(".step-node").evaluate_all(
         "nodes => nodes.map(n => n.dataset.step)"
     )
+    marks = page.locator(".step-node small > .ai-tool-icon")
+    assert set(marks.evaluate_all("all => all.map(mark => mark.dataset.tool)")) == {"claude"}
     graph = page.locator("#execution-map")
     preview_width = graph.evaluate("node => node.getBoundingClientRect().width")
     assert preview_width < 450

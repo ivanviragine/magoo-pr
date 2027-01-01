@@ -50,37 +50,6 @@ window.askMagoo = (() => {
   new ResizeObserver(describeSize).observe(panel);
   window.addEventListener("resize", describeSize);
 
-  // Use the same marks as Crossby's usage dashboard for the tools it shows.
-  const antigravity = "M8 .8Q9 6 15.2 8Q9 10 8 15.2Q7 10 0.8 8Q7 6 8 .8Z";
-  const toolShapes = new Map(Object.entries({
-    claude: "M8 1.8v12.4M1.8 8h12.4M3.5 3.5l9 9m0-9-9 9",
-    codex: "M1.15-6.3a2.25 2.25 0 0 1 2.25 2.25V.05a2.25 2.25 0 0 1-4.5 0v-4.1a2.25 2.25 0 0 1 2.25-2.25Z",
-    copilot: "M5.5 3.5h5a4.5 4.5 0 0 1 0 9h-5a4.5 4.5 0 0 1 0-9ZM5.7 7v2m4.6-2v2",
-    antigravity,
-    "antigravity-cli": antigravity,
-    cursor: "M8 1.2 14.2 4.7v6.6L8 14.8l-6.2-3.5V4.7L8 1.2Z M1.8 4.7 8 8.2l6.2-3.5M8 8.2v6.6",
-    grok: "M12.5 3.5a6.4 6.4 0 1 0 0 9M4 12.2l8-8.4",
-    opencode: "M4 2h8v12H4z M6.5 4.5h3v7h-3z",
-    vscode: "m2 5 2-2 7 6.5v-8L14 3v10l-3 1.5v-8L4 13l-2-2 3-3-3-3Z",
-  }));
-
-  function toolIcon(id) {
-    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-    svg.setAttribute("viewBox", "0 0 16 16");
-    svg.setAttribute("class", "ai-tool-icon");
-    svg.setAttribute("aria-hidden", "true");
-    svg.dataset.tool = id;
-    const codex = id === "codex";
-    const shape = toolShapes.get(id) || "M1.5 2.5h13v11h-13zM4 5.5 6.5 8 4 10.5M8.5 10.5h3";
-    for (let i = 0; i < (codex ? 6 : 1); i++) {
-      const path = document.createElementNS(svg.namespaceURI, "path");
-      path.setAttribute("d", shape);
-      if (codex) path.setAttribute("transform", `translate(8 8) rotate(${i * 60})`);
-      svg.append(path);
-    }
-    return svg;
-  }
-
   let preferredEffort = "";
   effort.onchange = () => { preferredEffort = effort.value; };
   function efforts() {
