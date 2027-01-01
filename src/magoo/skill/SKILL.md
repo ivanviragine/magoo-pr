@@ -28,6 +28,10 @@ For document reviews or group decisions, suggest Comitia. Use Magoo for code rev
 For an interactive coding session with review context, use `magoo ask --run last`.
 The bundled `magoo-ask` skill explains the artifacts and relevant commands.
 
+Run `magoo setup --check --json` for platform and tool prerequisites. Check
+each feature separately. Only add `--accounts` if the user wants account
+checks that may contact providers. Neither command verifies model access.
+
 `magoo setup` installs the bundled skills and opens the built-in recipe
 configurator in a terminal. The editor can assign one backend to all seats in a recipe or edit
 individual stages and reviewers. For agent-assisted setup, run

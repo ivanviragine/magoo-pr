@@ -764,6 +764,45 @@ def cmd_tools(
         console.info(f"Not installed · {', '.join(missing)}. Use magoo tools --all for models.")
 
 
+def _setup_prerequisites(
+    repo: Path, *, accounts: bool, check: bool, as_json: bool, preview: bool
+) -> dict[str, Any]:
+    """Leave feature policy and all account decisions to the installed Crossby."""
+    try:
+        from crossby.prerequisites import format_setup, inspect_setup
+    except ModuleNotFoundError as exc:
+        if exc.name != "crossby.prerequisites":
+            raise
+        message = (
+            "This Crossby lacks setup checks. Upgrade Crossby in Magoo's environment "
+            "or install matching suite builds, then retry magoo setup --check."
+        )
+    else:
+        try:
+            report: dict[str, Any] = inspect_setup(
+                repo.resolve(), product="magoo", accounts=accounts, versions=check
+            )
+            summary = format_setup(report)
+        except (OSError, RuntimeError, ValueError):
+            # Keep provider diagnostics private and skill installation independent.
+            message = "Crossby could not inspect prerequisites. Retry magoo setup --check."
+        else:
+            if as_json:
+                console.raw(json.dumps(report, indent=2))
+            elif not preview:
+                console.untrusted(summary)
+            return report
+
+    unavailable = {"product": "magoo", "error": message}
+    if as_json:
+        console.raw(json.dumps(unavailable))
+    elif not preview:
+        console.warn(message)
+    if check:
+        raise typer.Exit(1)
+    return unavailable
+
+
 def cmd_setup(
     tool: Annotated[
         str,
@@ -802,19 +841,35 @@ def cmd_setup(
     ] = None,
     repo: Annotated[
         Path,
-        typer.Option("--repo-path", "-C", help="Project where setup writes skills."),
+        typer.Option(
+            "--repo-path", "-C", exists=True, file_okay=False, help="Project to check or set up."
+        ),
     ] = Path("."),
+    check: Annotated[
+        bool, typer.Option("--check", help="Show prerequisites without installing or editing.")
+    ] = False,
+    accounts: Annotated[
+        bool, typer.Option("--accounts", help="Also check account signals. May contact providers.")
+    ] = False,
+    as_json: Annotated[
+        bool, typer.Option("--json", help="Print the --check report as JSON.")
+    ] = False,
+    skip_checks: Annotated[bool, typer.Option("--skip-checks", hidden=True)] = False,
 ) -> None:
-    """Install Magoo skills and configure the built-in review recipes."""
-    if preview or defaults_file is not None or review_defaults is True:
-        if review_defaults is False:
-            console.error("Choose either --skills-only or the review defaults options.")
-            raise typer.Exit(2)
-        _configure_review_defaults(preview=preview, defaults_file=defaults_file)
-        return
+    """Check prerequisites, install skills and configure built-in review recipes."""
+    if as_json and not check:
+        raise typer.BadParameter("Use --json with --check. --preview already prints JSON.")
+    if check and (preview or force or defaults_file is not None or review_defaults is not None):
+        raise typer.BadParameter(
+            "Use --check separately from skill or recipe changes and --preview."
+        )
+    if skip_checks and (check or accounts or review_defaults is not False):
+        raise typer.BadParameter("--skip-checks is only available for installing skills.")
+    defaults_only = preview or defaults_file is not None or review_defaults is True
+    if defaults_only and review_defaults is False:
+        raise typer.BadParameter("Choose either --skills-only or the review defaults options.")
 
     roots_map = _GLOBAL_SKILL_ROOTS if global_install else _PROJECT_SKILL_ROOTS
-    base = Path.home() if global_install else _repo_root(repo)
     choice = tool.strip().lower()
     if choice == "antigravity-cli":
         choice = "antigravity"
@@ -827,23 +882,53 @@ def cmd_setup(
         console.error(f"Unknown tool `{tool}`. Choose from: {valid}.")
         raise typer.Exit(1)
 
+    prerequisites = None
+    if not skip_checks:
+        prerequisites = _setup_prerequisites(
+            repo, accounts=accounts, check=check, as_json=as_json, preview=preview
+        )
+    if check:
+        return
+    if defaults_only:
+        _configure_review_defaults(
+            preview=preview, defaults_file=defaults_file, prerequisites=prerequisites
+        )
+        return
+
+    try:
+        base = Path.home().resolve() if global_install else _repo_root(repo)
+    except FileNotFoundError:
+        base = repo.resolve()
+        console.warn(f"Git unavailable. Installing project skills directly in {base}.")
+
     skill_pkg = resources.files("magoo.skill")
     skill_payloads = [
         (skill_dir, skill_pkg.joinpath(rel_resource).read_text(encoding="utf-8"))
         for skill_dir, rel_resource in _BUNDLED_SKILLS
     ]
 
+    targets = {
+        base / root_rel / skill_dir / "SKILL.md": text
+        for root_rel in skill_roots
+        for skill_dir, text in skill_payloads
+    }
     written: list[Path] = []
     skipped: list[Path] = []
-    for root_rel in skill_roots:
-        for skill_dir, skill_text in skill_payloads:
-            dest = base / root_rel / skill_dir / "SKILL.md"
+    try:
+        for dest in targets:
+            if dest.is_symlink() or not dest.resolve().is_relative_to(base):
+                raise ValueError(f"Refusing to install skills through a link at {dest}.")
+        for dest, skill_text in targets.items():
             if dest.exists() and not force:
                 skipped.append(dest)
                 continue
             dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_text(skill_text, encoding="utf-8")
+            with dest.open("w" if force else "x", encoding="utf-8") as output:
+                output.write(skill_text)
             written.append(dest)
+    except (OSError, RuntimeError, ValueError) as exc:
+        console.error(f"Could not install skills: {exc}")
+        raise typer.Exit(1) from exc
 
     for path in written:
         console.success(f"Installed skill: {path}")
@@ -854,14 +939,22 @@ def cmd_setup(
         _configure_review_defaults()
 
 
-def _configure_review_defaults(*, preview: bool = False, defaults_file: Path | None = None) -> None:
+def _configure_review_defaults(
+    *,
+    preview: bool = False,
+    defaults_file: Path | None = None,
+    prerequisites: dict[str, Any] | None = None,
+) -> None:
     from crossby.ui import prompts
 
     from magoo.cli.setup_defaults import configure
 
     try:
         written = configure(
-            preview=preview, defaults_file=defaults_file, interactive=prompts.is_tty()
+            preview=preview,
+            defaults_file=defaults_file,
+            interactive=prompts.is_tty(),
+            prerequisites=prerequisites,
         )
     except typer.Exit:
         raise

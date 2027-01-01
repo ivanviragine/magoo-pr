@@ -315,7 +315,11 @@ def _save(home: Path, proposals: dict[str, RecipeProposal]) -> Path:
 
 
 def configure(
-    *, preview: bool = False, defaults_file: Path | None = None, interactive: bool = True
+    *,
+    preview: bool = False,
+    defaults_file: Path | None = None,
+    interactive: bool = True,
+    prerequisites: dict[str, Any] | None = None,
 ) -> Path | None:
     home = loader.magoo_home()
     saved = starter_defaults.read(home)
@@ -335,7 +339,7 @@ def configure(
             supplied = _read_proposal(defaults_file, recipes)
             proposals, errors = setup.assess({name: data.seats for name, data in supplied.items()})
             if preview:
-                _print_json(tools, proposals, errors, saved)
+                _print_json(tools, proposals, errors, saved, prerequisites)
                 return None
             if errors:
                 _render_proposal(proposals, errors)
@@ -353,7 +357,7 @@ def configure(
                 )
         if preview:
             proposals, errors = setup.assess(selected)
-            _print_json(tools, proposals, errors, saved)
+            _print_json(tools, proposals, errors, saved, prerequisites)
             return None
 
         console.info("Installed AI tools · " + ", ".join(tool["name"] for tool in tools))
@@ -400,8 +404,10 @@ def _print_json(
     proposals: dict[str, RecipeProposal],
     errors: dict[str, str],
     saved: dict[str, Any],
+    prerequisites: dict[str, Any] | None,
 ) -> None:
     result = {
+        "prerequisites": prerequisites,
         "configured_recipes": [name for name in proposals if name in saved],
         "tools": [
             {key: tool[key] for key in ("id", "name", "model_ids", "efforts", "discovered")}
