@@ -233,7 +233,7 @@ function mountReviewer(reviewer) {
     box.type = "checkbox";
     box.value = item.id;
     box.checked = selected.has(item.id);
-    label.append(box, document.createTextNode(item.label));
+    label.append(box, lensIcon(item.id), document.createTextNode(item.label));
     grid.append(label);
     return box;
   });
@@ -460,10 +460,10 @@ function stageIcon(id) {
   return svg;
 }
 
-function stageButton(stage, detail, title = stageNames[stage]) {
+function stageButton(stage, detail, title = stageNames[stage], tool) {
   const id = typeof stage === "string" ? stage : "reviewer";
   const button = part("button", "stage-button", stageIcon(id), part("strong", "", title),
-    part("span", "stage-detail", detail));
+    part("span", "stage-detail", ...(tool ? [toolIcon(tool)] : []), detail));
   button.type = "button";
   button.dataset.stage = id;
   button.setAttribute("aria-controls", "recipe-inspector");
@@ -506,13 +506,13 @@ function drawRecipe() {
   const describe = seat => seat.model || seat.tool || "Default tool";
   const baseline = doc.baseline || doc.challenger;
   const baselineNode = stageButton("baseline",
-    (doc.baseline ? describe(baseline) : "Uses challenger") + " · Parallel");
+    (doc.baseline ? describe(baseline) : "Uses challenger") + " · Parallel", undefined, doc.baseline?.tool);
   $("recipe-baseline").hidden = true;
   $("reviewer-group-title").textContent = "Parallel review";
   const reviewers = doc.reviewers.map((seat, i) => {
     const n = seat.lenses === "all" ? config.lenses.length : seat.lenses.length;
     return stageButton(cards[i], describe(seat) + " · " + n + (n === 1 ? " lens" : " lenses"),
-      reviewerTitle(seat.id));
+      reviewerTitle(seat.id), seat.tool);
   });
   if (reviewers.length % 2) reviewers.at(-1).classList.add("full-row");
   $("recipe-reviewers").replaceChildren(baselineNode, ...reviewers);
@@ -520,9 +520,11 @@ function drawRecipe() {
   const finalLabel = !final ? "Inherits challenger"
     : final.model || final.tool || (Object.hasOwn(final, "model") ? "Default model" : "Challenger model · overrides");
   $("recipe-stages").replaceChildren(
-    stageButton("challenger", (doc.challenger.rigor === "strict" ? "Strict" : "Standard") + " · " + describe(doc.challenger)),
-    stageButton("synthesizer", doc.synthesizer ? describe(doc.synthesizer) : "Uses challenger model"),
-    stageButton("final", finalLabel),
+    stageButton("challenger", (doc.challenger.rigor === "strict" ? "Strict" : "Standard") + " · " + describe(doc.challenger),
+      undefined, doc.challenger.tool),
+    stageButton("synthesizer", doc.synthesizer ? describe(doc.synthesizer) : "Uses challenger model",
+      undefined, doc.synthesizer?.tool),
+    stageButton("final", finalLabel, undefined, final?.tool),
     stageButton("reporting", doc.reporting.min_priority + " and higher · ≥ " + doc.reporting.confidence + "%")
   );
   const count = cards.length;
@@ -569,7 +571,8 @@ function drawMatrix() {
   const head = part("tr", "", ...["Lens", ...names].map(name => part("th", "", name)));
   const body = part("tbody");
   for (const [id, label] of labels) {
-    const row = part("tr", "", part("th", "", label));
+    const builtin = config.lenses.some(lens => lens.id === id);
+    const row = part("tr", "", part("th", "", ...(builtin ? [lensIcon(id)] : []), label));
     row.dataset.lens = id;
     columns.forEach((column, i) => {
       const original = column.get(id);

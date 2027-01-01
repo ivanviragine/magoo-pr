@@ -14,6 +14,7 @@ from tests import test_browser_workspace
 from tests.test_pipeline_and_receipts import _ok_result, _reviewer_payload
 
 from magoo.engine import pipeline
+from magoo.method.lenses import LENSES
 from magoo.recipes.loader import parse_recipe
 from magoo.ui import review_requests, workspace
 from magoo.ui.server import ReviewServer
@@ -184,7 +185,10 @@ def test_project_lens_updates_open_matrix_and_stale_save_keeps_edits(
     lens = page.get_by_label("Reviewer · Billing · Project", exact=True)
     expect(lens).not_to_be_checked()
     lens.check()
+    # Only the built-in lenses have an icon, here and among the seat's choices.
+    expect(page.locator("#coverage-grid tr .participant-icon")).to_have_count(len(LENSES))
     page.get_by_text("Flow", exact=True).click()
+    expect(page.locator(".lens-grid").first.locator(".participant-icon")).to_have_count(len(LENSES))
     page.get_by_role("checkbox", name="Billing").uncheck()
     page.get_by_role("checkbox", name="Billing").check()
     page.get_by_text("Lens checklists", exact=True).click()
@@ -365,6 +369,8 @@ def test_follow_retry_to_finding(page: Page, monkeypatch: pytest.MonkeyPatch) ->
     expected_steps = page.locator(".step-node").evaluate_all(
         "nodes => nodes.map(n => n.dataset.step)"
     )
+    marks = page.locator(".step-node small > .ai-tool-icon")
+    assert set(marks.evaluate_all("all => all.map(mark => mark.dataset.tool)")) == {"claude"}
     graph = page.locator("#execution-map")
     preview_width = graph.evaluate("node => node.getBoundingClientRect().width")
     assert preview_width < 450
@@ -383,6 +389,10 @@ def test_follow_retry_to_finding(page: Page, monkeypatch: pytest.MonkeyPatch) ->
         detail = page.locator("#execution-detail")
         expect(detail).to_contain_text("Previous attempt")
         expect(detail).to_contain_text("Assigned lenses")
+        # Each built-in lens has its own icon.
+        icons = detail.locator(".step-lenses .participant-icon")
+        names = icons.evaluate_all("all => all.map(icon => icon.dataset.icon)")
+        assert len(set(names)) == len(names) == len(LENSES)
         for width in (1440, 390):
             page.set_viewport_size({"width": width, "height": 960})
             assert page.locator(".content").evaluate("node => node.scrollWidth <= node.clientWidth")
