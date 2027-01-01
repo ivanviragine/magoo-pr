@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.36.1](https://github.com/ivanviragine/magoo-pr/compare/v0.36.0...v0.36.1) (2027-01-01)
+
+
+### Documentation
+
+* lead the README with what Magoo does for you ([#153](https://github.com/ivanviragine/magoo-pr/issues/153)) ([fd0d061](https://github.com/ivanviragine/magoo-pr/commit/fd0d0615bacb3a7f083ec22afa544cb42d0d0ca5))
+
 ## [0.36.0](https://github.com/ivanviragine/magoo-pr/compare/v0.35.0...v0.36.0) (2027-01-01)
 
 
