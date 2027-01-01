@@ -138,6 +138,88 @@ under `test-results/<reviewer>/` in the run directory. Other seats see the
 original tree. The first pass runs without recipe tests. For external PRs,
 project recipes come from the pinned base.
 
+## Review from the terminal
+
+### Choose reviewers
+
+With Codex and Claude Code installed and signed in, you can review the same
+staged diff through two lenses at different effort levels.
+
+```bash
+magoo local --staged \
+  --seat correctness:codex::medium \
+  --seat security:claude::high
+```
+
+Empty model slots use the recipe defaults. For a standard review, the
+Claude Code seat uses Sonnet 5.6. To request Opus 5.6, pass
+`--seat security:claude:claude-opus-5.6:high`. Use
+`--seat LENSES:TOOL:MODEL:EFFORT` to select a model for a reviewer. You can
+also set `--tool`, `--model`, and `--effort` across a run or save your choices
+in a recipe.
+
+### Review a pull request
+
+To review a PR from the terminal, pass its URL.
+
+```bash
+magoo pr https://github.com/OWNER/REPO/pull/123 --post draft
+```
+
+`magoo pr` runs the review and prints a findings summary. `--post draft` keeps
+the report and draft comments local. Open the full report after the run.
+
+```bash
+magoo report last --open
+```
+
+When you’re ready to share findings, run `magoo post last --walk` to keep, edit,
+or skip each draft comment and approve the final GitHub review.
+[GitHub comment delivery](comment-delivery.md)
+
+Use `magoo pr 123 --post draft` if the PR is in the current repository. Pass
+`-C path/to/repo` to point Magoo at a checkout from another directory.
+
+For a guided setup, run `magoo start`, select **Pull request**, and paste the
+link. After choosing a recipe, use **Change global tool / model / effort**
+to customize the run before you confirm it.
+
+### Preview a review
+
+`magoo check` shows the recipe, lenses, tools, models, effort levels, and
+providers Magoo will use for a local change or PR. It also shows what
+repository access each reviewer gets and flags configuration problems before
+any AI review sessions start.
+
+```bash
+magoo check pr https://github.com/OWNER/REPO/pull/123 --post draft
+```
+
+Start directly or use the printed command to compare against this preview.
+When inputs change, Magoo shows what changed and runs the current plan.
+For local work and your own PRs, project settings and named recipes come
+from your checkout, including uncommitted changes. Other PRs use the base commit.
+
+For automatic reviewer selection, give a one-reviewer recipe your candidates.
+
+```bash
+magoo branch feature -r quick \
+  --capacity-candidate grok:composer-2.5 \
+  --capacity-candidate antigravity-cli:gemini-4-neon
+```
+
+Magoo prefers candidates with an estimated fit, then those with known
+headroom. A candidate without a quota reading ranks above one with
+insufficient quota.
+A missing quota reading at launch produces a warning.
+
+Check the destinations in the preview. Unknown routes do not stop a review.
+Review reports and drafts are stored locally and can include code excerpts.
+[Trust and isolation](trust-and-isolation.md)
+
+`magoo tools` lists installed tools first. Use `--all` for every model or
+`--json` for the complete catalog.
+
 ## Per-run CLI options
 
 The same review options work on `pr`, `branch`, `local`, and `stash` and on their
