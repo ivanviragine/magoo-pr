@@ -233,7 +233,7 @@ function mountReviewer(reviewer) {
     box.type = "checkbox";
     box.value = item.id;
     box.checked = selected.has(item.id);
-    label.append(box, document.createTextNode(item.label));
+    label.append(box, lensIcon(item.id), document.createTextNode(item.label));
     grid.append(label);
     return box;
   });
@@ -571,7 +571,8 @@ function drawMatrix() {
   const head = part("tr", "", ...["Lens", ...names].map(name => part("th", "", name)));
   const body = part("tbody");
   for (const [id, label] of labels) {
-    const row = part("tr", "", part("th", "", label));
+    const builtin = config.lenses.some(lens => lens.id === id);
+    const row = part("tr", "", part("th", "", ...(builtin ? [lensIcon(id)] : []), label));
     row.dataset.lens = id;
     columns.forEach((column, i) => {
       const original = column.get(id);

@@ -143,7 +143,8 @@ function renderExecution(state, surface) {
   if (selected.lenses.length) {
     const lenses = part("div", "step-lenses");
     for (const id of selected.lenses) {
-      lenses.append(part("span", "recipe-tag", config.lenses.find(l => l.id === id)?.label || id));
+      const lens = config.lenses.find(l => l.id === id);
+      lenses.append(part("span", "recipe-tag", ...(lens ? [lensIcon(id)] : []), lens?.label || id));
     }
     item("Assigned lenses", lenses);
   }

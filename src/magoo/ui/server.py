@@ -13,6 +13,7 @@ from time import monotonic
 from typing import Any, Literal
 from urllib.parse import parse_qs, urlsplit
 
+from crossby.api import icons_script
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from magoo.recipes.form import lens_choices
@@ -174,6 +175,7 @@ _ASSETS = {
     "/report.js": ("magoo.report", "report.js", "text/javascript"),
     "/magoo-logo.png": ("magoo.ui", "magoo-logo.png", "image/png"),
 }
+_ICONS = "/icons.js"  # Served from Crossby.
 
 
 class ReviewServer(ThreadingHTTPServer):
@@ -287,11 +289,13 @@ class _Handler(BaseHTTPRequestHandler):
         request = urlsplit(self.path)
         path = request.path
         report = path.startswith("/report/")
-        if not self._authorize(api=path not in _ASSETS and not report):
+        if not self._authorize(api=path not in (*_ASSETS, _ICONS) and not report):
             return
         workspace = self.server.workspace
         try:
-            if path in _ASSETS:
+            if path == _ICONS:
+                self._send(icons_script(), "text/javascript")
+            elif path in _ASSETS:
                 package, name, content_type = _ASSETS[path]
                 asset = resources.files(package).joinpath("assets", name).read_bytes()
                 self._send(asset, content_type)

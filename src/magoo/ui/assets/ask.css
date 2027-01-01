@@ -29,6 +29,8 @@
 .ai-tool-icon { width: 1.1em; height: 1.1em; flex: none; vertical-align: -.18em; }
 :is(small, p, .stage-detail) > .ai-tool-icon { margin-right: .4em; }
 #ask-tool-icon .ai-tool-icon { width: 20px; height: 20px; }
+.participant-icon { width: 1.25em; height: 1.25em; flex: none; vertical-align: -.25em; }
+:is(.recipe-tag, th) > .participant-icon { margin-right: .4em; }
 #ask-stop, #ask-stop[hidden] + #ask-expand { margin-left: auto; }
 #ask-close { font-size: 1.2rem; line-height: 1; }
 #ask-scroll { overflow: auto; overscroll-behavior: contain; }
