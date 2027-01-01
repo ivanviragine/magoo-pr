@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.36.0](https://github.com/ivanviragine/magoo-pr/compare/v0.35.0...v0.36.0) (2027-01-01)
+
+
+### Features
+
+* check prerequisites for Magoo skills and reviews ([#151](https://github.com/ivanviragine/magoo-pr/issues/151)) ([9321f54](https://github.com/ivanviragine/magoo-pr/commit/9321f54283e12c3885839bf63a0582563e9fe5fe))
+* **ui:** show an icon for each AI tool and review lens ([#150](https://github.com/ivanviragine/magoo-pr/issues/150)) ([8df05b6](https://github.com/ivanviragine/magoo-pr/commit/8df05b6e377e25353f21ab25415816837ef6889e))
+
 ## [0.35.0](https://github.com/ivanviragine/magoo-pr/compare/v0.34.0...v0.35.0) (2026-12-31)
 
 
