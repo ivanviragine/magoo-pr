@@ -2,9 +2,7 @@
 
 **The code review that tries to prove itself wrong before it reaches you.**
 
-<p align="center">
-  <a href="https://github.com/ivanviragine/magoo-pr/blob/main/docs/images/magoo-demo.mp4"><img src="https://raw.githubusercontent.com/ivanviragine/magoo-pr/main/docs/images/magoo-demo.gif" alt="A tour of Magoo. Codex, Claude and Antigravity review a pull request together, a fresh reviewer drops three of five findings, and the report shows the evidence and a fix for a bug that charges customers twice. The comment is edited and posted, a follow-up confirms the fix, staged changes are reviewed in the terminal, Claude Code runs a review, fixes a finding and checks it again, and a recipe shows who reviews what." width="900" /></a>
-</p>
+https://github.com/user-attachments/assets/aaade501-44c7-437c-8c7a-f57777cac5f5
 
 <p align="center"><sub>The real app and commands on a sample project. The AI answers are scripted, and waiting time and output are shortened.</sub></p>
 
