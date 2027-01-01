@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.36.2](https://github.com/ivanviragine/magoo-pr/compare/v0.36.1...v0.36.2) (2027-01-01)
+
+
+### Bug Fixes
+
+* **docs:** distinguish Magoo skill setup from review prerequisites ([#157](https://github.com/ivanviragine/magoo-pr/issues/157)) ([b3a767e](https://github.com/ivanviragine/magoo-pr/commit/b3a767e8f15f362a946c1b8af835fccbeb85706c))
+* **ui:** align the Ask Magoo model field ([#155](https://github.com/ivanviragine/magoo-pr/issues/155)) ([5600c49](https://github.com/ivanviragine/magoo-pr/commit/5600c49944811bc107795943091f57b1cad9757e))
+
 ## [0.36.1](https://github.com/ivanviragine/magoo-pr/compare/v0.36.0...v0.36.1) (2027-01-01)
 
 
