@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -1984,21 +1985,35 @@ def test_managed_target_preview(server: ReviewServer, repo_with_branch: Path, ki
 
 
 def test_a_new_review_starts_with_local_changes_when_no_pull_request_can_load(
-    server: ReviewServer, repo_with_branch: Path, monkeypatch: pytest.MonkeyPatch
+    server: ReviewServer, repo_with_branch: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def default() -> str:
         return str(_request(server, "/api/config")[1]["default_kind"])
 
-    monkeypatch.setattr(workspace.shutil, "which", lambda name: f"/bin/{name}")
+    gh = tmp_path / "gh"
+    gh.write_text("""#!/bin/sh
+case "$*" in
+    "auth token --hostname=github.com" | "auth token --hostname=git.acme.com") echo secret ;;
+    *) exit 1 ;;
+esac
+""")
+    gh.chmod(0o755)
+    monkeypatch.setattr(shutil, "which", lambda name: str(gh))
     assert default() == "pr"
     (repo_with_branch / "app.py").write_text("changed = True\n")
     assert default() == "local"
     # A remote that is only a folder has no pull requests.
     git("remote", "add", "origin", str(repo_with_branch), cwd=repo_with_branch)
     assert default() == "local"
-    git("remote", "set-url", "origin", "https://github.com/acme/demo.git", cwd=repo_with_branch)
-    assert default() == "pr"
-    monkeypatch.setattr(workspace.shutil, "which", lambda name: None)
+    for url, kind in (
+        ("https://github.com/acme/demo.git", "pr"),
+        ("git@git.acme.com:acme/demo.git", "pr"),
+        ("https://gitlab.com/acme/demo.git", "local"),
+        ("git@bitbucket.org:acme/demo.git", "local"),
+    ):
+        git("remote", "set-url", "origin", url, cwd=repo_with_branch)
+        assert default() == kind, url
+    monkeypatch.setattr(shutil, "which", lambda name: None)
     assert default() == "local"
 
 

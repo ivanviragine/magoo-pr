@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import shlex
+import shutil
+import subprocess
 import sys
 from contextlib import ExitStack, suppress
 from importlib import resources
@@ -63,9 +65,24 @@ def checkouts(root: Path) -> dict[Path, str]:
     return folders
 
 
-def has_github_remote(root: Path) -> bool:
+def can_load_pull_requests(root: Path) -> bool:
+    """Whether gh has an account for the host of a remote. That covers GitHub Enterprise."""
+    gh = shutil.which("gh")
+    if gh is None:
+        return False
     remotes = run_git("remote", "-v", cwd=root).stdout.splitlines()
-    return any(_remote_identity(line.split()[1]) for line in remotes)
+    hosts = {repo[0] for line in remotes if (repo := _remote_identity(line.split()[1]))}
+    # This reads local settings only. The output is the token, so keep only the exit code.
+    return any(
+        subprocess.run(
+            [gh, "auth", "token", f"--hostname={host}"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        ).returncode
+        == 0
+        for host in sorted(hosts)
+    )
 
 
 def page_context(root: Path, page: Page, live: dict[str, LivePullRequest]) -> dict[str, Any]:

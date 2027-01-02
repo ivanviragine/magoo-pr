@@ -6,7 +6,6 @@ import contextlib
 import difflib
 import re
 import secrets
-import shutil
 import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -282,7 +281,7 @@ class Workspace:
 
     def default_kind(self) -> str:
         """Start with local changes when this checkout cannot load a pull request."""
-        if shutil.which("gh") and session.has_github_remote(self.root):
+        if session.can_load_pull_requests(self.root):
             return "pr"
         changes = git.run_git("status", "--porcelain", cwd=self.root, check=False).stdout
         return "local" if changes.strip() else "pr"
