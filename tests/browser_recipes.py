@@ -91,7 +91,7 @@ def test_build_review_and_check_draft(page: Page, repo_with_branch: Path) -> Non
     expect(page.locator("#recipe-check-text")).to_contain_text("qa [reviewer]")
     expect(page.locator("#recipe-editor")).to_be_visible()
     expect(page.locator("#review-workspace")).to_be_hidden()
-    expect(page.locator(".review-tab")).to_have_count(1)
+    expect(page.locator(".review-tab")).to_have_count(0)
     assert not draft.exists()
     page.locator("#review-changes").click()
     page.locator("#save-recipe").click()
@@ -120,7 +120,7 @@ def test_build_review_and_check_draft(page: Page, repo_with_branch: Path) -> Non
 def test_plan_outcome_keeps_refusals_and_errors_next_to_start(
     page: Page, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    page.locator(".review-tab").locator(".review-select").click()
+    page.locator("#new-tab").click()
     outcome = page.locator("#plan-outcome")
     target = page.locator("#launch [name=target]")
     preview = page.locator("#preview")
@@ -210,7 +210,7 @@ def test_project_lens_updates_open_matrix_and_stale_save_keeps_edits(
 
 
 def test_start_review_directly(page: Page, server: ReviewServer) -> None:
-    page.locator(".review-tab").locator(".review-select").click()
+    page.locator("#new-tab").click()
     page.locator("#target-kind").select_option("branch")
     page.locator("#launch [name=target]").fill("feature")
     page.locator("#launch [name=base]").fill("main")
@@ -221,7 +221,7 @@ def test_start_review_directly(page: Page, server: ReviewServer) -> None:
 
 
 def test_branch_review_and_missing_run_link(page: Page, server: ReviewServer) -> None:
-    page.locator(".review-tab").locator(".review-select").click()
+    page.locator("#new-tab").click()
     page.locator("#target-kind").select_option("branch")
     page.locator("#launch [name=target]").fill("feature")
     page.locator("#launch [name=base]").fill("main")
@@ -237,8 +237,31 @@ def test_branch_review_and_missing_run_link(page: Page, server: ReviewServer) ->
     expect(page.locator("#target-kind")).to_have_value("branch")
 
 
+def test_new_review_reuses_the_one_that_is_still_empty(page: Page, server: ReviewServer) -> None:
+    new = page.get_by_role("button", name="New review", exact=True)
+    reviews = page.get_by_role("group", name="Reviews", exact=True)
+    target = page.locator("#launch [name=target]")
+    for _ in range(2):
+        new.click()
+        expect(target).to_be_focused()
+        expect(new).to_have_attribute("aria-current", "page")
+    assert len(server.workspace.tabs) == 1
+    expect(reviews).to_be_hidden()
+    target.fill("123")
+    expect(page.locator("#review-tab-1")).to_have_attribute("aria-pressed", "true")
+    expect(new).not_to_have_attribute("aria-current", "page")
+    new.click()
+    expect(target).to_have_value("")
+    expect(reviews.locator(".review-tab")).to_have_count(1)
+    page.locator("#review-tab-1").click()
+    expect(target).to_have_value("123")
+    page.get_by_role("button", name="Close PR #123, tab 1", exact=True).click()
+    expect(reviews).to_be_hidden()
+    expect(new).to_be_focused()
+
+
 def test_use_recipe_keeps_the_pr_in_an_idle_review(page: Page) -> None:
-    page.locator(".review-tab").locator(".review-select").click()
+    page.locator("#new-tab").click()
     target = page.locator("#launch [name=target]")
     target.fill("123")
     page.get_by_role("button", name="Recipes", exact=True).click()
@@ -357,7 +380,7 @@ def test_follow_retry_to_finding(page: Page, monkeypatch: pytest.MonkeyPatch) ->
         return test_browser_workspace._ask(request, **kwargs)
 
     monkeypatch.setattr(pipeline, "execute_run", partial(pipeline.execute_run, ask=retry))
-    page.locator(".review-tab").locator(".review-select").click()
+    page.locator("#new-tab").click()
     page.locator("#launch [name=target]").fill("123")
     page.locator("#review-recipe").select_option("standard")
     page.locator("#customize summary").click()
@@ -463,7 +486,7 @@ def test_stop_parallel_review(page: Page, monkeypatch: pytest.MonkeyPatch) -> No
         return test_browser_workspace._ask(request, **kwargs)
 
     monkeypatch.setattr(pipeline, "execute_run", partial(pipeline.execute_run, ask=slow_review))
-    page.locator(".review-tab").locator(".review-select").click()
+    page.locator("#new-tab").click()
     page.locator("#launch [name=target]").fill("123")
     page.locator("#review-recipe").select_option("deep")
     page.locator("#preview").click()
@@ -586,9 +609,8 @@ def test_ask_magoo(
     expect(page.locator(".run-row").first).to_contain_text(f"Run {first} ·")
     tools.locator("input").fill(f"Run {first}")
     expect(page.locator(".run-row")).to_have_count(1)
-    page.locator(".run-row").filter(has_text=f"Run {first} ·").get_by_text("Ask Magoo").click(
-        timeout=10000
-    )
+    page.get_by_label(f"More actions for run {first}", exact=True).click()
+    page.locator(".run-row").get_by_text("Ask Magoo").click(timeout=10000)
     expect(page.locator("#ask-chips")).to_contain_text(f"run {first}")
     page.locator("#ask-select").select_option(str(second))
     expect(page.locator("#ask-chips")).to_contain_text(f"run {second}")
@@ -608,7 +630,7 @@ def test_ask_inbox_to_live_review(page: Page, monkeypatch: pytest.MonkeyPatch) -
         return test_browser_workspace._ask(request, **kwargs)
 
     monkeypatch.setattr(pipeline, "execute_run", partial(pipeline.execute_run, ask=slow))
-    page.locator(".review-tab").locator(".review-select").click()
+    page.locator("#new-tab").click()
     url = "https://github.com/acme/demo/pull/123"
     pull = {
         "direct": True,
@@ -677,7 +699,7 @@ def test_request_filters_and_personal_tags(page: Page, monkeypatch: pytest.Monke
 
     monkeypatch.setattr(review_requests, "pending_review_requests", pending)
     page.unroute("**/api/review-requests")
-    page.locator(".review-tab").locator(".review-select").click()
+    page.locator("#new-tab").click()
     page.locator("#refresh-review-requests").click()
     tools = page.locator("#request-tools")
     rows = page.locator(".request-group li")
@@ -763,7 +785,7 @@ def test_pull_request_statuses_in_home_and_runs(
         ),
     )
 
-    home = page.get_by_role("button", name="Home", exact=True)
+    home = page.get_by_role("button", name="New review", exact=True)
     runs = page.get_by_role("button", name="Runs", exact=True)
     home.click()
     page.locator("#refresh-review-requests").click()
@@ -825,7 +847,7 @@ def test_pull_request_statuses_in_home_and_runs(
 
 
 def _open_comments(page: Page) -> None:
-    page.locator("#review-tab-1").click()
+    page.locator("#new-tab").click()
     page.locator("#launch [name=target]").fill("123")
     page.locator("#customize summary").click()
     page.locator("#tool").select_option("claude")
@@ -1030,7 +1052,7 @@ def test_comment_reload_recovers_text_without_confirmation(
 
 
 def test_switch_targets_and_recover_unsent_settings(page: Page) -> None:
-    page.locator("#review-tab-1").click()
+    page.locator("#new-tab").click()
     target = page.locator("#launch input[name=target]")
     kind = page.locator("#target-kind")
     kind.select_option("branch")
