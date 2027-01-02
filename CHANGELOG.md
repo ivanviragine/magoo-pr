@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.37.0](https://github.com/ivanviragine/magoo-pr/compare/v0.36.2...v0.37.0) (2027-01-02)
+
+
+### Features
+
+* **stats:** backfill review cost estimates with Crossby 0.100.0 ([#158](https://github.com/ivanviragine/magoo-pr/issues/158)) ([5ee778d](https://github.com/ivanviragine/magoo-pr/commit/5ee778d5a5fb0691eb71bfb5b3fa140270c1c629))
+
 ## [0.36.2](https://github.com/ivanviragine/magoo-pr/compare/v0.36.1...v0.36.2) (2027-01-01)
 
 
