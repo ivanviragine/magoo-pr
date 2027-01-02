@@ -52,7 +52,7 @@ def render_markdown(data: dict[str, Any]) -> str:
     open_count = sum(counts.values())
     held_back = data.get("held_back", [])
     if blocking:
-        bottom = f"{blocking} item(s) to fix before merge."
+        bottom = f"{blocking} finding{'' if blocking == 1 else 's'} to fix before merge."
     elif open_count:
         bottom = f"{open_count} non-blocking finding(s)."
     elif held_back:
@@ -83,10 +83,20 @@ def render_markdown(data: dict[str, Any]) -> str:
     )
     lines.extend(token_usage_lines(data.get("usage") or {}))
     lines.append("")
-    for finding in data["findings"]:
+    # A held P0 or P1 still decides the result, so it gets the same detail.
+    blockers = [
+        item
+        for item in held_back
+        if item["finding"]["status"] == "open" and item["finding"]["priority"] in {"P0", "P1"}
+    ]
+    held_back = [item for item in held_back if item not in blockers]
+    reasons = {item["finding"]["id"]: item["reason"] for item in blockers}
+    for finding in [*data["findings"], *(item["finding"] for item in blockers)]:
         lines.append(
             f"## {finding['id']} [{finding['priority']}] ({finding['status']}) — {finding['title']}"
         )
+        if reason := reasons.get(finding["id"]):
+            lines.append(f"- Held back by reporting policy, still counted: {reason}")
         lens_text = f" · Lenses: {', '.join(finding['lenses'])}" if finding.get("lenses") else ""
         lines.append(
             f"- Location: `{finding['location']}` · Confidence: {finding['confidence']} "

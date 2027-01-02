@@ -111,6 +111,10 @@ class Finding(_Model):
         return PRIORITY_ORDER[self.priority]
 
     @property
+    def open_blocker(self) -> bool:
+        return self.status == "open" and self.rank <= 1
+
+    @property
     def number(self) -> int:
         digits = "".join(ch for ch in self.id if ch.isdigit())
         return int(digits) if digits else 0
@@ -203,10 +207,7 @@ class RunOutcome(_Model):
 
     @property
     def held_blockers(self) -> int:
-        return sum(
-            item.finding.status == "open" and item.finding.priority in {"P0", "P1"}
-            for item in self.held_back
-        )
+        return sum(item.finding.open_blocker for item in self.held_back)
 
     @property
     def blocking(self) -> list[Finding]:

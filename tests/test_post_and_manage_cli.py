@@ -316,6 +316,24 @@ def test_reports_show_findings_held_back_by_policy(
     assert reason in html and reason in markdown
 
 
+def test_a_held_blocker_is_shown_with_the_findings_to_fix(
+    repo_with_branch: Path, magoo_home: Path, tmp_path: Path
+) -> None:
+    folder = _seed_pr_run(repo_with_branch, tmp_path, priority="P1", confidence=60)
+    html = folder.report_html.read_text(encoding="utf-8")
+    opening = html.split("id='open-findings'", 1)[1].split("id='history'", 1)[0]
+    assert "<h1>1 finding to fix before merge</h1>" in html
+    assert "aria-pressed='true'>Open 1</button>" in html
+    # The count and the cards agree, and the card says why the policy held it back.
+    assert opening.count("<article class='finding'") == 1
+    assert "Held back by the reporting policy: confidence 60 is below 80." in opening
+    assert "P0 and P1 findings still count toward the result." in opening
+    assert "id='held-back'" not in html
+    markdown = folder.report_md.read_text(encoding="utf-8")
+    assert "still counted: confidence 60 is below 80" in markdown
+    assert "## Held back by reporting policy" not in markdown
+
+
 def test_recipe_list_exposes_a_new_project_recipe_by_path(repo: Path, magoo_home: Path) -> None:
     runner = CliRunner()
     created = runner.invoke(app, ["recipe", "new", "triage", "--from", "ci", "-C", str(repo)])
@@ -414,6 +432,10 @@ with store.run_lock(run, "review"):
             assert active_row["status"] == "running"
             assert "resume_command" not in active_row
             assert workspace.runs()[0]["status"] == "running"
+            report = cli.invoke(app, ["report", str(run.id), "-C", str(repo)])
+            assert report.exit_code == 1
+            assert f"Run {run.id} is still running." in report.output
+            assert "Error" not in report.output
             _, stderr = worker.communicate(input="exit\n", timeout=10)
             assert worker.returncode == 7, stderr
         finally:

@@ -250,7 +250,11 @@ def cmd_report(
             elif not open_browser:
                 render_result(result)
             raise typer.Exit(code) from exc
-        console.error(str(exc))
+        if state.get("status") == "running":
+            console.info(f"Run {folder.id} is still running. Its report is saved when it finishes.")
+            console.hint("Follow its progress with `magoo runs` or `magoo ui`.")
+        else:
+            console.error(str(exc))
         raise typer.Exit(1) from exc
 
     if insights and open_browser and not as_json:

@@ -105,6 +105,9 @@ def _check_target(
         if as_json:
             console.raw(json.dumps(data, indent=2))
         else:
+            if target.is_empty() and prior is None:
+                console.warn(f"Nothing to review in {target.label}. The plan below has no changes.")
+                console.empty()
             console.untrusted(render_plan(plan))
             console.empty()
             console.hint(f"To run with these options: {run_command}")

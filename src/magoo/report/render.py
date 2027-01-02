@@ -53,6 +53,10 @@ def render_result(result: SessionResult) -> None:
         console.error("Review receipts did not pass — result is not trustworthy.")
         for reason in result.receipts.reasons:
             console.detail(reason)
+        final = result.receipts.final_challenge
+        if final and final.objection:
+            console.info("The final challenge rejected Magoo's report, not your code.")
+            console.detail("A resume corrects the report and challenges it again.")
         console.empty()
         if checkpoint := result.checkpoint:
             console.warn(f"Incomplete review. Saved through {checkpoint.phase}.")
@@ -114,8 +118,8 @@ def render_outcome(
     elif total_open == 0:
         console.warn("No open findings met the configured reporting policy.")
     elif blocking:
-        noun = "item" if blocking == 1 else "items"
-        console.error(f"{blocking} {noun} to fix before merge.")
+        noun = "finding" if blocking == 1 else "findings"
+        console.warn(f"{blocking} {noun} to fix before merge.")
     else:
         console.warn(f"{total_open} non-blocking finding(s).")
 
@@ -146,15 +150,18 @@ def render_outcome(
             for f in open_items:
                 _render_finding(f)
 
-    if outcome.held_back:
+    for hb in outcome.held_back:
+        if hb.finding.open_blocker:
+            _render_finding(hb.finding)
+            console.untrusted(f"    Held back ({hb.reason}), but P0 and P1 findings still count.")
+    quiet = [hb for hb in outcome.held_back if not hb.finding.open_blocker]
+    if quiet:
         console.empty()
-        console.info(f"{len(outcome.held_back)} valid finding(s) held back by reporting policy.")
-        for hb in outcome.held_back:
+        console.info(f"{len(quiet)} valid finding(s) held back by reporting policy.")
+        for hb in quiet:
             console.untrusted(
                 f"  · {hb.finding.id} {hb.finding.priority} — {hb.finding.title}: {hb.reason}"
             )
-        if outcome.held_blockers:
-            console.warn(f"{outcome.held_blockers} held blocker(s) count toward the verdict.")
 
     if outcome.release_checks:
         console.empty()
