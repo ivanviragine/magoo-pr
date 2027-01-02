@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.38.0](https://github.com/ivanviragine/magoo-pr/compare/v0.37.0...v0.38.0) (2027-01-02)
+
+
+### Features
+
+* resume rejected reports and recheck local fixes from the browser ([#160](https://github.com/ivanviragine/magoo-pr/issues/160)) ([dcc2e35](https://github.com/ivanviragine/magoo-pr/commit/dcc2e35d01076ae98519d5cfb4ad855ef4083295))
+
 ## [0.37.0](https://github.com/ivanviragine/magoo-pr/compare/v0.36.2...v0.37.0) (2027-01-02)
 
 
