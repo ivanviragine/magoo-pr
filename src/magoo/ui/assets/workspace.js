@@ -1893,7 +1893,9 @@ function fillLensPicker() {
   builtin.label = "Built-in";
   for (const lens of config.lenses || []) builtin.append(new Option(lens.label, "builtin:" + lens.id));
   select.append(...(lenses.length ? [project, builtin] : [builtin]));
+  select.size = Math.min(14, select.options.length + select.children.length);
   if ([...select.options].some(option => option.value === selected && selected)) select.value = selected;
+  else select.selectedIndex = 0;
 }
 
 function setLensFields(fields) {
@@ -1959,6 +1961,7 @@ function applyLensCatalog(catalog) {
 }
 
 $("open-lens").addEventListener("click", openSelectedLens);
+$("lens-pick").addEventListener("dblclick", openSelectedLens);
 
 function templateLensId(base) {
   const taken = new Set([...(config.lenses || []).map(item => item.id), ...projectLenses().map(item => item.id)]);
