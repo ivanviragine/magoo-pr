@@ -441,6 +441,7 @@ def reconcile_classify_prompt(
     reviewed_diff: str = "",
     related_snapshots: Sequence[tuple[str, str]] = (),
     evidence_pending_ids: Collection[str] = (),
+    rejected: tuple[str, str] | None = None,
 ) -> str:
     """Phases 7-8 — reconcile sealed baseline vs confirmed findings, classify P0-P3, draft fixes."""
     baseline_text = (
@@ -496,6 +497,23 @@ def reconcile_classify_prompt(
     )
     b_ids = ", ".join(c.id for c in baseline_concerns) or "(none)"
     f_ids = ", ".join(c.draft.id for c in confirmed) or "(none)"
+
+    rejected_block = ""
+    if rejected:
+        objection, previous = rejected
+        rejected_block = (
+            "\n## Correct the rejected report\n"
+            "A final challenge read your previous report on this same evidence and found it "
+            "incomplete or contradictory. Check its objection in the source. Restore what was "
+            "left out, resolve the contradiction, and return the whole corrected report. If the "
+            "objection is wrong, keep your decision and explain why in that item's `reason` or "
+            "`investigation`.\n\n"
+            f"<untrusted-objection>\n{objection}\n</untrusted-objection>\n"
+        )
+        if previous:
+            rejected_block += (
+                f"\n<untrusted-previous-report>\n{previous}\n</untrusted-previous-report>\n"
+            )
 
     policy_note = (
         f"Reporting policy (applied in Python AFTER validation — include EVERY genuine survivor "
@@ -582,7 +600,7 @@ You are the **Reconciler & Classifier** executing **Phases 7-8 (Reconciliation &
 {killed_text}
 When citations verify the surrounding code and the triggering condition remains speculative,
 record the uncertainty in `dropped`, or in `release_checks` if it warrants a concrete check.
-{pending_block}
+{pending_block}{rejected_block}
 
 {prior_block.context if prior_block else ""}
 

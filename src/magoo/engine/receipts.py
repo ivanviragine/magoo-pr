@@ -136,6 +136,15 @@ class FinalChallengeReceipt(_Model):
     turn_id: str = ""
     error: str | None = None
 
+    @property
+    def objection(self) -> str:
+        """Why the challenger rejected the report itself, rather than a finding in it.
+
+        Only another reconciliation can correct that. The same report fails again.
+        """
+        rejected = self.status == "failed" and self.turn_id and self.review_complete is False
+        return self.summary if rejected and not self.blockers else ""
+
 
 class RunReceipts(_Model):
     """Top-level receipt document persisted at ``receipts.json``."""
