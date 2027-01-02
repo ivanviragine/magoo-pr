@@ -227,6 +227,20 @@ def _follow_up_message(
     )
 
 
+def _local_follow_up_message(prior: int, reviewed_diff: str, target: ReviewTarget) -> str:
+    if store.sha256(target.diff.encode()) == reviewed_diff:
+        return (
+            f"The changes are the same as in run {prior}. Starting repeats the review and "
+            "rechecks its findings."
+        )
+    scope = (
+        f"branch {target.label}"
+        if target.kind == "branch"
+        else "every uncommitted change, staged or not"
+    )
+    return f"Reviews {scope}, and checks whether run {prior}'s findings still apply."
+
+
 def _discussion_for_browser(
     disc: pipeline.FindingDiscussion, outcome: RunOutcome
 ) -> dict[str, Any]:
@@ -264,6 +278,13 @@ class Workspace:
         self.next_tab = 2
         self.pending: dict[int, PostPreview] = {}
         self._facts_cache: dict[int, tuple[tuple[int, ...], dict[str, Any]]] = {}
+
+    def default_kind(self) -> str:
+        """Start with local changes when this checkout cannot load a pull request."""
+        if session.can_load_pull_requests(self.root):
+            return "pr"
+        changes = git.run_git("status", "--porcelain", cwd=self.root, check=False).stdout
+        return "local" if changes.strip() else "pr"
 
     def target_choices(self) -> dict[str, Any]:
         refs = git.run_git(
@@ -566,17 +587,21 @@ class Workspace:
             return cached[1]
         state = run.read_state() if state is None else state
         gate_heading = review_gate_heading(state)
+        report_rejected = False
         if gate_heading:
             with contextlib.suppress(store.StoreError, ValueError):
                 receipts = RunReceipts.model_validate(store.read_json(run.receipts))
                 gate_heading = review_gate_heading(state, receipts)
+                final = receipts.final_challenge
+                report_rejected = bool(final and final.objection)
         identity = self._run_pr_identity(run, state)
         url = pr_url(identity)
         facts = {
             "delivery": _delivery_view(run),
             "counts": _counts_view(run),
             "gate_heading": gate_heading,
-            "follow_up": state.get("status") == "done" and identity is not None,
+            "report_rejected": report_rejected,
+            "follow_up": self.follow_up_kind(run.id),
             "pull_request": {"url": url, "reviewed_head": identity.reviewed_head_sha}
             if identity is not None and url
             else None,
@@ -697,8 +722,6 @@ class Workspace:
     ) -> dict[str, Any]:
         if kind not in {"pr", "local", "staged", "branch", "stash"}:
             raise ValueError("Unknown review target.")
-        if prior is not None and kind != "pr":
-            raise ValueError("A pull request follow-up requires a PR target.")
         reference = pr.normalize_pr_reference(target) if kind == "pr" else target.strip()
         if kind in ("local", "staged"):
             reference = kind
@@ -711,8 +734,12 @@ class Workspace:
         prior_identity = None
         if prior is not None:
             prior_identity = self._follow_up_identity(self._run(prior))
-            if prior_identity is None:
+            if kind != "pr" and prior_identity is not None:
+                raise ValueError("A pull request follow-up requires a PR target.")
+            if kind == "pr" and prior_identity is None:
                 raise ValueError(f"Run {prior} is not a completed pull request review.")
+            if kind != "pr" and self._local_follow_up(self._run(prior)) is None:
+                raise ValueError(f"Run {prior} is not a completed review of this checkout.")
         options = {
             "target": reference,
             **({"kind": kind, "base": base} if kind != "pr" else {}),
@@ -833,6 +860,9 @@ class Workspace:
             message = ""
             if prior_identity is not None:
                 message = _follow_up_message(prior, prior_identity, target.pull_request)
+            elif prior is not None:
+                reviewed = Plan.model_validate(store.read_json(self._run(prior).plan)).target
+                message = _local_follow_up_message(prior, reviewed.diff_sha256, target)
             config = self._pr_config(
                 target,
                 recipe_ref=recipe or None,
@@ -901,18 +931,35 @@ class Workspace:
             return None
         return self._run_pr_identity(run, state)
 
-    def can_follow_up(self, run_id: int) -> bool:
-        try:
-            return self._follow_up_identity(self._run(run_id)) is not None
-        except (store.StoreError, ValueError):
-            return False
+    def _local_follow_up(self, run: store.RunFolder) -> dict[str, str] | None:
+        """Return the target that holds the fixes for a completed local review."""
+        if store.listed_run_state(run).get("status") != "done":
+            return None
+        target = Plan.model_validate(store.read_json(run.plan)).target
+        if target.kind == "local":
+            # A fix for staged changes can still be unstaged, so look at all of them.
+            return {"kind": "local", "target": "", "base": ""}
+        if target.kind == "branch":
+            return {"kind": "branch", "target": target.label, "base": target.base or ""}
+        return None
+
+    def follow_up_kind(self, run_id: int) -> str | None:
+        """Say whether a new review can recheck this run: of its ``pr`` or the ``local`` code."""
+        with contextlib.suppress(store.StoreError, ValueError):
+            run = self._run(run_id)
+            if self._follow_up_identity(run):
+                return "pr"
+            if self._local_follow_up(run):
+                return "local"
+        return None
 
     def follow_up(self, run_id: int, tab_id: int) -> dict[str, Any]:
-        """Preview a review of the PR's current head that rechecks this run's findings."""
+        """Preview a review of the current code that rechecks this run's findings."""
         run = self._run(run_id)
         identity = self._follow_up_identity(run)
-        if identity is None:
-            raise ValueError(f"Run {run_id} is not a completed pull request review.")
+        checkout = None if identity else self._local_follow_up(run)
+        if identity is None and checkout is None:
+            raise ValueError(f"Run {run_id} is not a completed review that can be rechecked.")
         with self.lock:
             job = self._tab(tab_id).job
             previous = job.get("options") if job.get("run") == run_id else None
@@ -932,7 +979,10 @@ class Workspace:
                 "model": "",
                 "effort": "",
             }
-        choices["target"] = choices["target"] or pr_url(identity)
+        if checkout is not None:
+            choices.update(checkout)
+        else:
+            choices["target"] = choices["target"] or pr_url(identity)
         return self.preview(tab=tab_id, prior=run_id, **choices)
 
     def pr_status(self, run_id: int) -> dict[str, Any]:

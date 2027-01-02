@@ -949,6 +949,15 @@ def render_plan(plan: Plan) -> str:
     if plan.keep_worktree:
         lines.append("Keep the disposable worktree after review.")
     lines.append("")
+    # Say what every seat shares once, so the differences between seats stand out.
+    shared = [
+        item
+        for item in (plan.seats[0].restrictions.items() if len(plan.seats) > 1 else ())
+        if all(item in seat.restrictions.items() for seat in plan.seats)
+    ]
+    if shared:
+        lines.append("Every seat: " + " · ".join(f"{name}: {state}" for name, state in shared))
+        lines.append("")
     lines.append("Seats:")
     for seat in plan.seats:
         model = seat.model or f"{seat.tool} default"
@@ -962,7 +971,9 @@ def render_plan(plan: Plan) -> str:
             details.append(seat.route_notice)
         if seat.model_source:
             details.append(f"model source: {seat.model_source}")
-        details.extend(f"{name}: {state}" for name, state in seat.restrictions.items())
+        details.extend(
+            f"{item[0]}: {item[1]}" for item in seat.restrictions.items() if item not in shared
+        )
         if seat.skills:
             details.append(f"skills: {', '.join(seat.skills)}")
         if seat.mcp:

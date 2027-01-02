@@ -685,6 +685,8 @@ def execute_run(
         challenger_seat = plan.seat("challenger")
         rigor = _challenger_rigor(config, plan)
         deferred: list[_UnreconciledDraft] = []
+        rejected = receipts.final_challenge
+        objection = rejected.objection if resume and rejected else ""
 
         if plan.combine_challenge_and_classify:
             outcome = _run_quick_stage2(
@@ -740,6 +742,7 @@ def execute_run(
                 receipts=receipts,
                 ci_snapshot=ci_snapshot,
                 ci_block=ci_block,
+                objection=objection,
             )
 
         if outcome is not None and receipts.reconciler.baseline_seal_intact:
@@ -1066,6 +1069,7 @@ def _run_full_stages2_and_3(
     receipts: rc.RunReceipts,
     ci_snapshot: CISnapshot | None = None,
     ci_block: str = "",
+    objection: str = "",
 ) -> tuple[RunOutcome | None, list[_UnreconciledDraft]]:
     """Full Stage 2 (fresh Challenger) + Stage 3 (Reconciler & Classifier)."""
     draft_ids = [d.id for d in drafts]
@@ -1274,7 +1278,8 @@ def _run_full_stages2_and_3(
     # --- Stage 3: Verify baseline seal, Reconcile & Classify ---
     runner.emit_progress(
         f"Stage 3: reconciler & classifier ({synthesizer_seat.tool}) "
-        f"on {len(baseline_concerns)} baseline + {len(confirmed)} confirmed finding(s)"
+        + ("corrects the report the final challenge rejected, " if objection else "")
+        + f"on {len(baseline_concerns)} baseline + {len(confirmed)} confirmed finding(s)"
     )
     seal_before = rc.verify_baseline_seal(run, receipts.baseline.sha256)
     confirmed_ids = [c.draft.id for c in confirmed]
@@ -1298,7 +1303,7 @@ def _run_full_stages2_and_3(
         if challenge_reused
         else None
     )
-    if reused_syn is not None:
+    if reused_syn is not None and not objection:
         runner.notify(SeatUpdate("synthesizer", synthesizer_seat.id, "reused"))
         syn_out = reused_syn
     else:
@@ -1319,6 +1324,9 @@ def _run_full_stages2_and_3(
             prior_block=prior_block,
             reviewed_diff=_reviewed_diff(diff_text, diff_path),
             related_snapshots=related_pairs,
+            rejected=(objection, (reused_syn.raw_text or "") if reused_syn else "")
+            if objection
+            else None,
         )
         syn_out = runner.run_project_turn(
             seat=synthesizer_seat,
@@ -1349,6 +1357,9 @@ def _run_full_stages2_and_3(
             error=syn_out.error or "reconciler/classifier failed",
         )
         return None, []
+    if objection:
+        # The corrected report answers this objection. A later resume must not repeat it.
+        receipts.final_challenge = None
 
     syn_parsed: ReconcileClassifyOutput = syn_out.parsed
     rec = syn_parsed.reconciliation

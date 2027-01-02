@@ -1537,11 +1537,22 @@ def test_final_challenge_reviews_baseline_promotions_and_gates_publication(
     else:
         assert not receipt.review_complete and not receipt.blockers
 
+    seats: list[str] = []
+
     def ask_on_resume(request: AskRequest, **_kwargs: object) -> AskResult:
+        if "Phases 7-8" in request.prompt:
+            # Only a new reconciliation can answer an objection to the report itself.
+            seats.append("reconciler")
+            assert "Correct the rejected report" in request.prompt
+            assert "A material contradiction remains." in request.prompt
+            assert "<untrusted-previous-report>" in request.prompt
+            return ask(request)
+        seats.append("final challenge")
         assert "Final Challenge (Phase 9)" in request.prompt
         return _ok_result(request, _final_challenge_payload(request.prompt))
 
     resumed = pipeline.execute_run(run, ask=ask_on_resume, resume=True)
+    assert seats == ["reconciler"] * (verdict == "incomplete") + ["final challenge"]
     assert resumed.trustworthy
     assert resumed.exit_code == EXIT_P1
     assert not run.checkpoint.exists()

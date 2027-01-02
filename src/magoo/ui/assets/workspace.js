@@ -591,8 +591,10 @@ function renderToolbar(surface) {
       surface === "comments" ? facts.counts?.headline || "" : ""]
       .filter(Boolean).join(" · ");
     $("report-resume").hidden = !facts.resumable;
-    $("report-resume").classList.toggle("primary", !facts.gate_heading);
+    // A resume corrects a rejected report. Other gate failures need a look at the run first.
+    $("report-resume").classList.toggle("primary", !facts.gate_heading || facts.report_rejected);
     $("report-follow-up").hidden = !facts.follow_up;
+    $("report-follow-up").textContent = followUpLabel(facts);
   } else {
     $("rail-title").textContent = target || "Review a pull request";
     $("rail-status").textContent = "";
@@ -795,7 +797,9 @@ async function loadTargetChoices(kind, suggest) {
     hint.textContent = branch ? "Current branch · " + data.current + "   /   Default base · " + data.base
       : data.stashes.length ? "Search stashes by number or message." : "No stashes in this checkout.";
     hint.hidden = false;
-    if (suggest && value && !launch.elements.target.value && !launch.elements.target.disabled) {
+    // Never fill a field that someone is already typing in.
+    const typing = document.activeElement === launch.elements.target;
+    if (suggest && value && !typing && !launch.elements.target.value && !launch.elements.target.disabled) {
       launch.elements.target.value = value;
       captureOptions();
     }
@@ -835,7 +839,7 @@ function restoreOptions(state) {
   const options = state.options;
   launch.elements.target.value = options.target || "";
   launch.elements.base.value = options.base || "";
-  targetFields(options.kind || "pr");
+  targetFields(options.kind || (options.target ? "pr" : config.default_kind || "pr"));
   const recipe = $("review-recipe");
   recipe.querySelector("[data-saved]")?.remove();
   if (options.recipe && ![...recipe.options].some(o => o.value === options.recipe)) {
@@ -1141,16 +1145,21 @@ $("report-host").addEventListener("magoo-preview-finding", async event => {
   }
 });
 
+// A pull request review ends in comments. A local one ends in fixes to check.
+const followUpLabel = run => run.follow_up === "local" ? "Check my fixes" : "Follow-up review";
+
 function runActions(run, resume = () => resumeRun(run.id)) {
   const completed = run.status === "done";
   const allowPost = completed && run.target.startsWith("pr:");
-  const gateFailed = Boolean(run.gate_heading);
+  const gateFailed = Boolean(run.gate_heading) && !run.report_rejected;
   const buttons = [makeButton(completed ? "Read report" : "Inspect run",
     () => readReport(run.id), gateFailed || (completed && !allowPost))];
   if (allowPost) {
     buttons.push(makeButton("Edit comments", () => openComments(run.id), true));
-    const followUpButton = makeButton("Follow-up review", () => followUp(run.id));
-    followUpButton.title = "Review the PR's current head and check whether these findings still apply.";
+  }
+  if (run.follow_up) {
+    const followUpButton = makeButton(followUpLabel(run), () => followUp(run.id));
+    followUpButton.title = "Review the current code and check whether these findings still apply.";
     buttons.push(followUpButton);
   }
   if (run.resumable) buttons.push(makeButton("Resume review", resume, !gateFailed));
@@ -1876,7 +1885,6 @@ function fillLensPicker() {
   const project = document.createElement("optgroup");
   project.label = "This project";
   const lenses = projectLenses();
-  if (!lenses.length) project.append(new Option("No project lenses yet", ""));
   for (const lens of lenses) {
     const label = lens.heading && lens.heading !== lens.id ? lens.heading + " (" + lens.id + ")" : lens.id;
     project.append(new Option(label, lens.id));
@@ -1884,8 +1892,10 @@ function fillLensPicker() {
   const builtin = document.createElement("optgroup");
   builtin.label = "Built-in";
   for (const lens of config.lenses || []) builtin.append(new Option(lens.label, "builtin:" + lens.id));
-  select.append(project, builtin);
+  select.append(...(lenses.length ? [project, builtin] : [builtin]));
+  select.size = Math.min(14, select.options.length + select.children.length);
   if ([...select.options].some(option => option.value === selected && selected)) select.value = selected;
+  else select.selectedIndex = 0;
 }
 
 function setLensFields(fields) {
@@ -1951,6 +1961,7 @@ function applyLensCatalog(catalog) {
 }
 
 $("open-lens").addEventListener("click", openSelectedLens);
+$("lens-pick").addEventListener("dblclick", openSelectedLens);
 
 function templateLensId(base) {
   const taken = new Set([...(config.lenses || []).map(item => item.id), ...projectLenses().map(item => item.id)]);

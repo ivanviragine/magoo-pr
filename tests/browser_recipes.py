@@ -626,7 +626,7 @@ def test_ask_inbox_to_live_review(page: Page, monkeypatch: pytest.MonkeyPatch) -
     page.locator(".request-group").get_by_text("Ask Magoo").click()
     expect(page.locator("#ask-chips")).to_contain_text(url)
     page.locator("#ask-close").click()
-    page.locator(".request-group").get_by_text("Use PR").click()
+    page.locator(".request-group").get_by_text("Set up review").click()
     page.locator("#preview").click()
     expect(page.locator("#start")).to_be_enabled(timeout=12000)
     try:

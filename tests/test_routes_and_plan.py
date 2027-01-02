@@ -403,6 +403,12 @@ def test_quick_plan_and_explain_show_pinned_models(
     monkeypatch.setattr(plan_mod, "build_plan", build_with_fake_preflight)
     root = ["-C", str(repo_with_branch), "-r", "quick", "--tool", "codex"]
     runner = CliRunner()
+    shown = runner.invoke(app, ["check", "branch", "feature", *root]).output
+    # Restrictions that every seat shares are listed once.
+    assert shown.count("Every seat:") == 1
+    assert shown.count("shell_writes") == 1
+    empty = runner.invoke(app, ["check", "branch", "main", *root]).output
+    assert "Nothing to review in main." in empty
     check = runner.invoke(app, ["check", "branch", "feature", *root, "--json"])
     assert check.exit_code == 0, check.output
     seats = json.loads(check.stdout)["seats"]

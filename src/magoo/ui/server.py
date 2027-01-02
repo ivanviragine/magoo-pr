@@ -311,6 +311,7 @@ class _Handler(BaseHTTPRequestHandler):
                         "lenses": lens_choices(),
                         "project_lenses": catalog["lenses"],
                         "lens_errors": catalog["errors"],
+                        "default_kind": workspace.default_kind(),
                     }
                 )
             elif path == "/api/lenses":
@@ -411,7 +412,7 @@ class _Handler(BaseHTTPRequestHandler):
                             report.run, embedded=report.embedded
                         ),
                         "resumable": workspace.resumable(report.run),
-                        "follow_up": workspace.can_follow_up(report.run),
+                        "follow_up": workspace.follow_up_kind(report.run),
                     }
                 )
             elif self.path == "/api/follow-up":

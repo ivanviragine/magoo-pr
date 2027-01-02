@@ -133,14 +133,21 @@ window.askMagoo = (() => {
     select.replaceChildren(new Option("Select a run…", ""),
       ...latestRuns.filter(r => !launchPage.runs.includes(String(r.id)))
         .map(r => new Option("#" + r.id + " · " + r.target, r.id)));
-    $("ask-chips").replaceChildren(...Object.entries(data.fields).map(([key, value]) =>
-      makeButton(key + " · " + value + " ×", () => {
+    // The folder picker already names the checkout, so show its path once.
+    const chips = Object.entries(data.fields)
+      .filter(([key, value]) => key !== "folder" || value !== data.fields.repository);
+    $("ask-chips").replaceChildren(...chips.map(([key, value]) => {
+      const short = /^[0-9a-f]{40}$/.test(value) ? value.slice(0, 10) : value;
+      const chip = makeButton(key + " · " + short + " ×", () => {
         const run = key.match(/^run (\d+)$/);
         if (run) launchPage.runs = launchPage.runs.filter(id => id !== run[1]);
         else removed.add(key);
         launchPage.omit = [...removed];
         return preview();
-      })));
+      });
+      if (short !== value) chip.title = value;
+      return chip;
+    }));
     $("ask-send").disabled = !tool.value;
     if (!tool.value) error.textContent = "Install Claude Code or Codex to start Ask.";
   }

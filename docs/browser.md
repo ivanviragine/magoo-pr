@@ -16,7 +16,7 @@ It does not imply that the author has pushed changes since your review. Search b
 number or author, filter by repository, team, state, label or update date,
 and sort within repositories or across the whole list. **+ Tag** saves
 personal tags locally under `MAGOO_HOME/review-tags` for your account and
-PR URL. GitHub labels stay unchanged. Select **Use PR** to fill the review
+PR URL. GitHub labels stay unchanged. Select **Set up review** to fill the review
 form or **Refresh** to update the list.
 
 ## Start and follow a review
@@ -53,9 +53,13 @@ findings defaults to **Approve**. The approval includes Magoo's review summary,
 with the verdict, bottom line, and review stages, or you can post a bare
 approval.
 If a review fails, stops, or is interrupted, choose **Resume review** to rerun
-only the stages that didn't finish. When the PR gets new commits, Magoo pauses
+only the stages that didn't finish. If the final challenge rejected the report,
+resuming corrects the report with that objection and challenges it again. When the PR gets new commits, Magoo pauses
 posting for the older run. Choose **Follow-up review** to review the current head
 and check whether each earlier finding was resolved or still applies.
+After fixing findings from a review of local changes or a branch, choose
+**Check my fixes**. It reviews the current code, including unstaged changes, and
+checks each earlier finding. You can preview the plan before it starts.
 
 ## Find earlier runs
 

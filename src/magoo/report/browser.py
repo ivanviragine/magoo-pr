@@ -292,6 +292,7 @@ def _finding(
     has_draft_challenge: bool,
     opened: bool = False,
     checkout: Path | None = None,
+    held: str = "",
 ) -> str:
     fid = finding.id
     location = finding.location
@@ -302,6 +303,15 @@ def _finding(
             status = lifecycle_badge("Verified fix")
         elif finding.author_resolution:
             status = lifecycle_badge("Manually resolved")
+    held_note = ""
+    if held:
+        status += lifecycle_badge("Held back")
+        counts = finding.status == "open" and finding.rank <= 1
+        held_note = (
+            f"<p class='muted'>Held back by the reporting policy: {_esc(held)}."
+            + (" P0 and P1 findings still count toward the result." if counts else "")
+            + "</p>"
+        )
     reopen = " data-reopen" if finding.can_reopen(run_id) else ""
     evidence = finding.challenge_summary
     if verdict:
@@ -418,7 +428,8 @@ def _finding(
         f"{finding.priority}</span> <code>{_esc(fid)}</code> "
         f"<strong>{_esc(finding.title)}</strong> {status}</span>"
         f"<code class='location'>{_esc(location)}</code></summary>"
-        f"<div class='finding-body'>{lens_row}<h4 class='evidence tone-blue'>Trigger</h4>"
+        f"<div class='finding-body'>{held_note}{lens_row}"
+        "<h4 class='evidence tone-blue'>Trigger</h4>"
         f"{render_markdown(finding.evidence)}"
         f"<h4>Impact</h4>{render_markdown(finding.impact)}"
         f"{_excerpt(index, finding)}{_copy('Copy location', location, fid) if location else ''}"
@@ -855,7 +866,7 @@ def review_gate_heading(state: dict[str, Any], receipts: RunReceipts | None = No
                 "Review finished · posting blocked" if is_pr else "Review finished · gate blocked"
             )
         return "Final challenge left blocking findings unconfirmed"
-    return "Review gate failed"
+    return "Final challenge rejected this report" if final.objection else "Review gate failed"
 
 
 def _comparison(run: store.RunFolder, outcome: RunOutcome) -> str:
@@ -937,9 +948,18 @@ def _incomplete_summary(
             priority = blocker.priority or "priority unverified"
             summary.append(
                 f"<li><strong>{_esc(blocker.id)} ({_esc(priority)}) · "
-                f"{_esc(blocker.title)}</strong>{label}<p>{_esc(blocker.evidence)}</p></li>"
+                f"{_esc(blocker.title)}</strong>{label}{render_markdown(blocker.evidence)}</li>"
             )
         summary.append("</ul>")
+    if final and final.objection:
+        shown = " open" if len(final.objection) <= 400 else ""
+        summary.append(
+            "<p>Something in Magoo's own report is missing or contradictory. This is not a "
+            "decision about your code. Resume the review to correct the report and challenge "
+            "it again. Completed reviewer work is reused.</p>"
+            f"<details class='objection'{shown}><summary>What the final challenge found</summary>"
+            f"{render_markdown(final.objection)}</details>"
+        )
     if not summary or (receipts is not None and len(receipts.reasons) != 1):
         summary.append(f"<p class='{style}'>{_esc(reason)}</p>")
     if final and final.status == "failed" and run.final_challenge_md.is_file():
@@ -949,7 +969,8 @@ def _incomplete_summary(
     if stage := _last_review_stage(run):
         summary.append(f"<p class='muted'>Last recorded stage · {_esc(stage)}</p>")
     command = state.get("resume_command")
-    if status == "interrupted" and isinstance(command, str) and command:
+    rejected = final is not None and bool(final.objection)
+    if (status == "interrupted" or rejected) and isinstance(command, str) and command:
         summary.append(
             f"<p>Resume with <code>{_esc(command)}</code> "
             f"{_copy('Copy resume command', command)}</p>"
@@ -999,7 +1020,10 @@ def render_html(
     show_drafts = trusted and plan.target.kind == "pr"
     counts = outcome.counts() if outcome else {}
     open_count = sum(counts.values())
+    # A held P0 or P1 still decides the result, so it belongs with the findings to fix.
     held_back = outcome.held_back if outcome else []
+    held_blockers = [item for item in held_back if item.finding.open_blocker]
+    held_back = [item for item in held_back if not item.finding.open_blocker]
     blocking = counts.get("P0", 0) + counts.get("P1", 0)
     count_labels = " · ".join(f"{n} open {priority}" for priority, n in counts.items() if n)
     diagnostics = ""
@@ -1043,7 +1067,7 @@ def render_html(
         "<a class='skip' href='#findings'>Skip to findings</a>"
         if trusted
         else "<a class='skip' href='#review-evidence'>Skip to review evidence</a>",
-        "<header class='topbar'><div class='brand'><span aria-hidden='true'>◉</span> Magoo PR"
+        "<header class='topbar'><div class='brand'>Magoo PR"
         f"</div><span class='project'>{_esc(project)}</span>{pr_link}</header>"
         if not embedded
         else "",
@@ -1068,8 +1092,12 @@ def render_html(
         parts.append(
             f"<p><a href='#held-back'>{len(held_back)} {noun} held back by reporting policy</a></p>"
         )
-    if outcome and outcome.held_blockers:
-        parts.append(f"<p>Held blockers included in the verdict: {outcome.held_blockers}</p>")
+    if held_blockers:
+        reasons = "; ".join(f"{item.finding.id}: {item.reason}" for item in held_blockers)
+        parts.append(
+            f"<p class='muted'>Includes {_plural(len(held_blockers), 'finding')} held back by the "
+            f"reporting policy ({_esc(reasons)}). P0 and P1 findings always count.</p>"
+        )
     parts.append("</div>")
     if outcome is not None:
         parts.append(
@@ -1088,6 +1116,11 @@ def render_html(
     index = DiffIndex.parse(diff, include_text=True)
     findings = sorted(outcome.findings, key=lambda f: (f.rank, f.number, f.id)) if outcome else []
     open_findings = [f for f in findings if f.status == "open"]
+    held_reasons = {item.finding.id: item.reason for item in [*held_blockers, *held_back]}
+    shown_open = sorted(
+        [*open_findings, *(item.finding for item in held_blockers)],
+        key=lambda f: (f.rank, f.number, f.id),
+    )
     history = [f for f in findings if f.status != "open"]
     verdicts = (
         {v.id: v for v in receipts.final_challenge.verdicts}
@@ -1097,9 +1130,25 @@ def render_html(
     sources: dict[str, tuple[str, str]] = {}
     if trusted and outcome:
         parts.append(_comparison(run, outcome))
-    if findings:
+    if findings or held_reasons:
         for i, (key, data) in enumerate(store.turns(run).items()):
             sources[key] = (f"turn-{i}", str(data.get("text", "")))
+
+    def card(finding: Finding, *, opened: bool = False) -> str:
+        return _finding(
+            finding,
+            verdict=verdicts.get(finding.id),
+            run_id=run.id,
+            revision=revision if plan.target.kind in ("pr", "branch") else "",
+            index=index,
+            sources=sources,
+            has_draft_challenge=run.challenge_md.is_file(),
+            checkout=checkout if embedded else None,
+            opened=opened,
+            held=held_reasons.get(finding.id, ""),
+        )
+
+    if findings or held_blockers:
         parts.append(
             "<div id='filters' hidden><div class='views' aria-label='Finding views'>"
             f"<button id='view-open' aria-pressed='true'>Open {open_count}</button>"
@@ -1121,44 +1170,23 @@ def render_html(
             [
                 "<div id='open-findings'><h2>Open findings</h2>",
                 "<p class='muted'>Use History to see earlier decisions and evidence.</p>"
-                if history and not open_findings
+                if history and not shown_open
                 else "",
             ]
         )
-        for items in (open_findings, history):
+        for items in (shown_open, history):
             if items is history:
                 parts.append("</div><div id='history'><h2>Finding history</h2>")
                 if not history:
                     parts.append("<p class='muted'>No findings in history.</p>")
             for i, finding in enumerate(items):
-                parts.append(
-                    _finding(
-                        finding,
-                        verdict=verdicts.get(finding.id),
-                        run_id=run.id,
-                        revision=revision if plan.target.kind in ("pr", "branch") else "",
-                        index=index,
-                        sources=sources,
-                        has_draft_challenge=run.challenge_md.is_file(),
-                        checkout=checkout if embedded else None,
-                        opened=items is open_findings and i == 0 and finding.rank <= 1,
-                    )
-                )
+                opened = items is shown_open and i == 0 and finding.rank <= 1
+                parts.append(card(finding, opened=opened))
         parts.append("</div>")
     if held_back:
-        parts.append("<section id='held-back'><h3>Held back by reporting policy</h3><ul>")
-        for item in held_back:
-            f = item.finding
-            status = "Manually resolved" if f.author_resolution else f.status
-            reopen = " data-reopen" if f.can_reopen(run.id) else ""
-            parts.append(
-                f"<li id='finding-{_esc(f.id)}' data-status='{f.status}'{reopen}>"
-                f"{_esc(f.id)} · {_esc(f.priority)} · {_esc(f.title)} · "
-                f"{_esc(item.reason)} · {status}"
-                + ("<span class='row-action'></span>" if trusted else "")
-                + "</li>"
-            )
-        parts.append("</ul></section>")
+        parts.append("<section id='held-back'><h3>Held back by reporting policy</h3>")
+        parts.extend(card(item.finding) for item in held_back)
+        parts.append("</section>")
     if outcome is not None:
         parts.append("</div></details>")
     if usage:

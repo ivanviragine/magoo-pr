@@ -63,7 +63,9 @@ automatic repair retry). New plans require the full sequence.
 2. The final challenge tries to refute the proposed report, including baseline
    promotions. It gives one evidence-backed verdict per finding and checks the
    whole report against both witnesses. Missing receipts, an incomplete final
-   challenge, or an unresolved P0/P1 fail the gate (exit code `4`).
+   challenge, or an unresolved P0/P1 fail the gate (exit code `4`). When it rejects the
+   report itself, `magoo resume` corrects the report with that objection and
+   challenges it again.
 3. After Phase 9, Magoo applies `min_priority`, `confidence`, and `max_findings` to confirmed
    findings. P0 findings are exempt from `max_findings`. Refuted or unconfirmed
    candidates remain in the audit history with their disposition.
