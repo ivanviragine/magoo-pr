@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Annotated
 
 import typer
+from crossby import api
 from rich.table import Table
 from rich.text import Text
 
@@ -29,12 +30,18 @@ def stats(
     project: Annotated[Path | None, typer.Option(help="Filter to a project or worktree.")] = None,
     since: Annotated[str | None, typer.Option(help="First UTC start date to include.")] = None,
     until: Annotated[str | None, typer.Option(help="First UTC start date to exclude.")] = None,
+    insights: Annotated[
+        bool, typer.Option("--insights", help="Price eligible calls from shared Crossby history.")
+    ] = False,
     as_json: Annotated[bool, typer.Option("--json", help="Print a usage JSON document.")] = False,
 ) -> None:
     """Summarize recorded usage across Magoo projects."""
     start, end = _boundary(since, "--since"), _boundary(until, "--until")
     if start is not None and end is not None and start >= end:
         raise typer.BadParameter("--since must precede --until.")
+    if insights:
+        _insights(project, start, end, as_json)
+        return
     gaps = {"skipped_journals": 0, "skipped_records": 0, "finish_time_fallbacks": 0}
     groups = review_usage(project=project, since=start, until=end, gaps=gaps)
     if as_json:
@@ -93,3 +100,39 @@ def stats(
 
 def _reported(value: int | float | None, count: int) -> str:
     return "—" if value is None else f"{value:,} ({count})"
+
+
+def _insights(
+    project: Path | None, start: datetime | None, end: datetime | None, as_json: bool
+) -> None:
+    try:
+        data = api.usage_insights(app="magoo", project=project, since=start, until=end)
+    except (api.UsageHistoryError, OSError, ValueError) as exc:
+        raise typer.BadParameter(f"Cannot read Magoo history or pricing. {exc}") from exc
+    if as_json:
+        console.raw(json.dumps(data))
+        return
+    if data["skipped_records"]:
+        console.detail(f"{data['skipped_records']} unreadable history records skipped.")
+    if not data["groups"]:
+        console.detail("No matching Magoo attempts in Crossby history.")
+        return
+    labels = {
+        "provider": "Provider",
+        "calculated_public": "Calculated · public plan",
+        "calculated_manual": "Calculated · manual fee",
+        "calculated_history": "Calculated · history",
+        "calculated_api": "Calculated · API equivalent",
+        "calculated_manual_api": "Calculated · custom API equivalent",
+    }
+    for group in data["groups"]:
+        console.out.print(Text(f"{group['key']} · {group['attempts']} calls", style="bold"))
+        percentages = group["coverage"]["percentages"]
+        console.out.print(Text("  " + " · ".join(f"{k} {n:.1f}%" for k, n in percentages.items())))
+        for name, amount in group["cost_sources"].items():
+            console.out.print(Text(f"  [{labels.get(name, name)}] USD {amount}"))
+        for reason, count in group["gaps"].items():
+            console.out.print(Text(f"  {count} {reason.replace('_', ' ')}"))
+    console.detail(
+        "Estimates stay outside review receipts. API equivalents use standard token rates."
+    )
