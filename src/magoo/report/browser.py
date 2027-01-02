@@ -1088,15 +1088,15 @@ def render_html(
         diagnostics,
     ]
     if held_back:
-        noun = "finding" if len(held_back) == 1 else "findings"
-        parts.append(
-            f"<p><a href='#held-back'>{len(held_back)} {noun} held back by reporting policy</a></p>"
-        )
+        one = len(held_back) == 1
+        rest = "is listed separately and doesn't" if one else "are listed separately and don't"
+        link = f"<a href='#held-back'>{_plural(len(held_back), 'less serious finding')}</a>"
+        parts.append(f"<p>{link} {rest} affect the result.</p>")
     if held_blockers:
-        reasons = "; ".join(f"{item.finding.id}: {item.reason}" for item in held_blockers)
+        reasons = "; ".join(f"{item.finding.id} ({item.reason})" for item in held_blockers)
         parts.append(
-            f"<p class='muted'>Includes {_plural(len(held_blockers), 'finding')} held back by the "
-            f"reporting policy ({_esc(reasons)}). P0 and P1 findings always count.</p>"
+            f"<p class='muted'>Counted despite the reporting policy: {_esc(reasons)}. "
+            "P0 and P1 findings always count.</p>"
         )
     parts.append("</div>")
     if outcome is not None:

@@ -52,7 +52,7 @@
   display: grid; gap: 12px; padding: 15px 20px; overflow-wrap: anywhere;
   grid-template-columns: minmax(0, 1fr) 14% 9% 9% 196px;
 }
-.run-cols { grid-template-columns: minmax(0, 1fr) 13% 14% 9% 254px; }
+.run-cols { grid-template-columns: minmax(0, 1fr) 13% 14% 9% 180px; }
 .list-head { padding-block: 10px; border-radius: 15px 15px 0 0; color: var(--muted); font-size: 12px; font-weight: 650; background: var(--subtle); }
 .list-head > :last-child { text-align: right; }
 .request-cols.list-head > :first-child { color: var(--ink); font: 650 13px var(--mono); }

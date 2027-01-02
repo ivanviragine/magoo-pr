@@ -366,25 +366,21 @@ function runRow(run) {
   if (run.phase) meta.append(run.phase);
   if (run.delivery) meta.append(deliveryText(run.delivery));
   if (run.resume_command && !run.resumable) meta.append("Resume with ", part("code", "", run.resume_command));
-  const actions = runActions(run);
-  const buttons = part("div", "list-actions", actions.shift(),
+  const [read, ...actions] = runActions(run);
+  const extra = part("div", "list-extra actions", ...actions,
     makeButton("Ask Magoo", () => askMagoo.open({run: run.id})));
-  const row = part("div", "run-row");
-  if (actions.length) {
-    const extra = part("div", "list-extra actions", ...actions);
-    extra.hidden = !expandedRuns.has(run.id);
-    const more = part("button", "list-more", "•••");
+  extra.hidden = !expandedRuns.has(run.id);
+  const more = part("button", "list-more", "•••");
+  more.setAttribute("aria-expanded", String(!extra.hidden));
+  more.setAttribute("aria-label", "More actions for run " + run.id);
+  more.onclick = () => {
+    extra.hidden = !extra.hidden;
+    if (extra.hidden) expandedRuns.delete(run.id);
+    else expandedRuns.add(run.id);
     more.setAttribute("aria-expanded", String(!extra.hidden));
-    more.setAttribute("aria-label", "More actions for run " + run.id);
-    more.onclick = () => {
-      extra.hidden = !extra.hidden;
-      if (extra.hidden) expandedRuns.delete(run.id);
-      else expandedRuns.add(run.id);
-      more.setAttribute("aria-expanded", String(!extra.hidden));
-    };
-    buttons.append(more);
-    row.append(extra);
-  }
+  };
+  const buttons = part("div", "list-actions", read, more);
+  const row = part("div", "run-row", extra);
   const tone = run.gate_heading || run.status === "failed" ? "bad" :
     run.status === "running" ? "accent" : run.status === "done" ? "" : "warn";
   const counts = part("div", "list-meta");

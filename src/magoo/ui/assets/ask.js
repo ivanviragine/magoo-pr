@@ -96,7 +96,7 @@ window.askMagoo = (() => {
 
   function current(context = {}) {
     const navPage = document.querySelector("nav [aria-current]")?.dataset.page;
-    const page = ["home", "review"].includes(navPage) ? shownSurface : navPage || shownSurface;
+    const page = ["new", "review"].includes(navPage) ? shownSurface : navPage || shownSurface;
     const reading = page === "report" || page === "comments";
     const run = context.run || (context.pr ? null : reading ? viewedRun() :
       page === "running" ? tabStates.get(activeTab)?.job.run : null);

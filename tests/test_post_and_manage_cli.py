@@ -309,7 +309,7 @@ def test_reports_show_findings_held_back_by_policy(
     html = folder.report_html.read_text(encoding="utf-8")
     markdown = folder.report_md.read_text(encoding="utf-8")
     assert "<h1>No open findings met the reporting policy</h1>" in html
-    assert "href='#held-back'>1 finding held back by reporting policy" in html
+    assert "href='#held-back'>1 less serious finding</a> is listed separately" in html
     assert "id='held-back'" in html
     assert "Nothing to change to merge." not in markdown
     assert "**Held back by reporting policy:** 1" in markdown
@@ -324,6 +324,7 @@ def test_a_held_blocker_is_shown_with_the_findings_to_fix(
     opening = html.split("id='open-findings'", 1)[1].split("id='history'", 1)[0]
     assert "<h1>1 finding to fix before merge</h1>" in html
     assert "aria-pressed='true'>Open 1</button>" in html
+    assert "Counted despite the reporting policy: F1 (confidence 60 is below 80)." in html
     # The count and the cards agree, and the card says why the policy held it back.
     assert opening.count("<article class='finding'") == 1
     assert "Held back by the reporting policy: confidence 60 is below 80." in opening

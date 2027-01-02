@@ -32,7 +32,6 @@ let preparingPreview = false;
 let noticeTimeout;
 let pinnedRun = null;
 let heldSurface = null;
-let homeRequested = false;
 let latestRuns = [];
 let reportSeq = 0;
 let mountedRun = 0;
@@ -111,17 +110,17 @@ function showSurface(name) {
   const form = name === "form" || preview;
   const running = name === "running";
   const reading = name === "report" || name === "comments";
-  const home = name === "home" || name === "form";
-  $("review").hidden = !form && !running && !home;
+  const choosing = name === "form";
+  $("review").hidden = !form && !running;
   $("launch").hidden = !form;
-  $("review-requests").hidden = !home;
-  $("recent-prs").hidden = !home || !$("recent-pr-list").childElementCount;
+  $("review-requests").hidden = !choosing;
+  $("recent-prs").hidden = !choosing || !$("recent-pr-list").childElementCount;
   $("start").hidden = !preview || state.job.status !== "ready";
   $("start-direct").hidden = !$("start").hidden;
   $("report").hidden = name !== "report";
   $("comments").hidden = name !== "comments";
   shownSurface = name;
-  setCurrentPage(home ? "home" : "review");
+  setCurrentPage(choosing && isUnused(state) ? "new" : "review");
   renderPlanOutcome(state, name);
   renderScope(form && !state.dirty && !state.previewError && !state.request ? state.job : null);
   renderExecution(state, name);
@@ -140,8 +139,7 @@ function showSurface(name) {
 
 function page(name) {
   navigation++;
-  homeRequested = name === "home";
-  const reviewMode = ["home", "review", "report", "comments"].includes(name);
+  const reviewMode = ["review", "report", "comments"].includes(name);
   $("review-workspace").hidden = !reviewMode;
   $("runs").hidden = name !== "runs";
   $("recipes").hidden = name !== "recipes";
@@ -158,14 +156,13 @@ function page(name) {
   } else if (name === "report") {
     heldSurface = null;
     showSurface("report");
-  } else if (name === "review" || name === "home") {
+  } else if (name === "review") {
     heldSurface = null;
     pinnedRun = null;
     renderActive();
   }
   if (!reviewMode) setCurrentPage(name);
-  if (name === "home") $("rail-title").scrollIntoView({block: "nearest"});
-  if (name === "home" || name === "runs") refreshRunPullRequests();
+  if (name === "runs" || !$("review-requests").hidden) refreshRunPullRequests();
 }
 
 function setCurrentPage(current) {
@@ -176,7 +173,9 @@ function setCurrentPage(current) {
   }
 }
 
-for (const button of nav) button.addEventListener("click", () => page(button.dataset.page));
+for (const button of nav) {
+  if (button.dataset.page !== "new") button.addEventListener("click", () => page(button.dataset.page));
+}
 
 async function copy(value) {
   try {
@@ -270,8 +269,13 @@ function tabLabel(job) {
   return targetLabel(reference, options.kind) + (job.run ? " · Run " + job.run : "");
 }
 
+function isUnused(state) {
+  return state?.job.status === "idle" && !state.dirty && !state.request && !state.previewError;
+}
+
 function renderTabs() {
-  const tabs = [...tabStates.values()].map(state => {
+  // New review leads to the unused one, so the list holds only reviews with something in them.
+  const tabs = [...tabStates.values()].filter(state => !isUnused(state)).map(state => {
     const {job} = state;
     const status = reviewStatus(state);
     const phase = status === "running" ? activeExecutionPhase(job.execution) : "";
@@ -284,6 +288,7 @@ function renderTabs() {
   tabKey = key;
   const focused = document.activeElement?.id;
   const strip = $("review-tabs");
+  $("reviews-label").hidden = strip.hidden = !tabs.length;
   const restoreFocus = strip.contains(document.activeElement);
   strip.replaceChildren();
   for (const {job, phase, status} of tabs) {
@@ -325,7 +330,7 @@ function renderTabs() {
       const {tabs} = await api("close-tab", {tab: job.tab});
       generation++;
       syncTabs(tabs);
-      if (!$("review-workspace").hidden) $("review-tab-" + activeTab)?.focus();
+      if (!$("review-workspace").hidden) activeTabButton().focus();
     });
     close.id = "close-tab-" + job.tab;
     close.className = "close-tab";
@@ -334,12 +339,17 @@ function renderTabs() {
     wrapper.append(button, close);
     strip.append(wrapper);
   }
+  $("review-panel").setAttribute("aria-labelledby", activeTabButton().id);
   const active = $("review-tab-" + activeTab)?.parentElement;
   if (active && strip.scrollWidth > strip.clientWidth) {
     const delta = active.getBoundingClientRect().left - strip.getBoundingClientRect().left;
     if (delta < 0 || delta + active.offsetWidth > strip.clientWidth) strip.scrollLeft += delta;
   }
-  if (restoreFocus) ($(focused) || $("review-tab-" + activeTab))?.focus({preventScroll: true});
+  if (restoreFocus) ($(focused) || activeTabButton()).focus({preventScroll: true});
+}
+
+function activeTabButton() {
+  return $("review-tab-" + activeTab) || $("new-tab");
 }
 
 function deliveryText(delivery) {
@@ -567,11 +577,7 @@ function renderToolbar(surface) {
   const facts = reading && runId ? factsFor(runId) : {};
   const options = reading ? facts.options || job.options : tabStates.get(activeTab)?.options;
   const target = targetLabel((reading && facts.target) || options?.target || "", options?.kind);
-  if (surface === "home") {
-    $("rail-title").textContent = "Home";
-    $("rail-status").textContent = "";
-    $("rail-recipe").textContent = "";
-  } else if (!target && job.status === "idle") {
+  if (!target && job.status === "idle") {
     $("rail-title").textContent = "Review a change";
     $("rail-status").textContent = "Choose a target and a recipe.";
     $("rail-recipe").textContent = "";
@@ -761,11 +767,7 @@ function renderActive() {
   $("stop").disabled = Boolean(request);
   let shown = surface;
   if (!$("review-workspace").hidden) {
-    if (homeRequested && surface !== "form") {
-      shown = "home";
-      $("stop").hidden = true;
-      showSurface(shown);
-    } else if (pinnedRun) {
+    if (pinnedRun) {
       shown = heldSurface === "comments" && commentRun === pinnedRun ? "comments" : "report";
       showSurface(shown);
       loadFindings(pinnedRun).catch(error => notify(error.message));
@@ -880,7 +882,6 @@ function activateTab(id, showReview = true) {
     activeTab = id;
     sessionStorage.setItem(tabStorage, String(id));
     restoreOptions(state);
-    $("review-panel").setAttribute("aria-labelledby", "review-tab-" + id);
   }
   if (showReview) page("review");
   renderTabs();
@@ -958,7 +959,7 @@ launch.addEventListener("change", captureOptions);
 
 $("review-tabs").addEventListener("keydown", event => {
   if (!event.target.matches(".review-select")) return;
-  const ids = [...tabStates.keys()];
+  const ids = [...tabStates.keys()].filter(id => $("review-tab-" + id));
   const index = ids.indexOf(Number(event.target.id.slice("review-tab-".length)));
   const next = {
     ArrowLeft: (index + ids.length - 1) % ids.length,
@@ -973,10 +974,14 @@ $("review-tabs").addEventListener("keydown", event => {
 });
 
 async function newReviewTab() {
-  const job = await api("new-tab", {});
-  generation++;
-  readJob(job);
-  activateTab(job.tab);
+  let tab = [...tabStates.values()].find(isUnused)?.job.tab;
+  if (!tab) {
+    const job = await api("new-tab", {});
+    generation++;
+    readJob(job);
+    tab = job.tab;
+  }
+  activateTab(tab);
   launch.elements.target.focus();
 }
 
@@ -1022,7 +1027,6 @@ async function tabAction(action, body = {}) {
 launch.addEventListener("submit", event => {
   event.preventDefault();
   if ($("preview").disabled) return;
-  homeRequested = false;
   const options = Object.fromEntries(new FormData(launch));
   options.prior = options.prior ? Number(options.prior) : null;
   tabAction(event.submitter?.id === "start-direct" ? "start" : "preview", options);
@@ -1073,9 +1077,9 @@ function movedText(status) {
 
 function reusableTab(id) {
   // Prefer the tab already showing this run, then an unused tab, over opening another.
-  const states = [...tabStates.values()].filter(state => !state.request);
-  return states.find(state => state.job.run === id && !busyStatuses.has(state.job.status))
-    || states.find(state => state.job.status === "idle" && !state.dirty);
+  const states = [...tabStates.values()];
+  return states.find(state => !state.request && state.job.run === id && !busyStatuses.has(state.job.status))
+    || states.find(isUnused);
 }
 
 async function resumeRun(id) {
