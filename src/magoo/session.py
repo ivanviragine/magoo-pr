@@ -63,6 +63,11 @@ def checkouts(root: Path) -> dict[Path, str]:
     return folders
 
 
+def has_github_remote(root: Path) -> bool:
+    remotes = run_git("remote", "-v", cwd=root).stdout.splitlines()
+    return any(_remote_identity(line.split()[1]) for line in remotes)
+
+
 def page_context(root: Path, page: Page, live: dict[str, LivePullRequest]) -> dict[str, Any]:
     folders = checkouts(root)
     pr = page.pr

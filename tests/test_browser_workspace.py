@@ -939,7 +939,7 @@ def test_browser_surfaces_final_challenge_blockers(
     run_id = job["run"]
     opened = _request(server, "/api/open-report", {"run": run_id, "embedded": True})[1]
     report = _request(server, opened["url"], token=False)[1]
-    overview = report.split("<div class='overview'>", 1)[1].split("</div>", 1)[0]
+    overview = report.split("<div class='overview'>", 1)[1].split("<details id='", 1)[0]
     assert f"<h1>{heading}</h1>" in overview
     assert "F1 (P1) · Division by zero in div()" in overview
     assert evidence in overview
@@ -963,6 +963,35 @@ def test_browser_surfaces_final_challenge_blockers(
         saved_heading = "Final challenge left blocking findings unconfirmed"
         assert _request(server, "/api/status")[1]["runs"][0]["gate_heading"] == saved_heading
         assert f"<h1>{saved_heading}</h1>" in _request(server, opened["url"], token=False)[1]
+
+
+def test_a_rejected_report_explains_itself_and_offers_the_correction(
+    server: ReviewServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def ask(request: AskRequest, **kwargs: Any) -> AskResult:
+        if "Final Challenge (Phase 9)" not in request.prompt:
+            return _ask(request, **kwargs)
+        payload = _final_challenge_payload(request.prompt)
+        payload["review_complete"] = False
+        payload["summary"] = "**F2** was confirmed but the report leaves it out."
+        return _ok_result(request, payload)
+
+    monkeypatch.setattr(pipeline, "execute_run", partial(pipeline.execute_run, ask=ask))
+    assert _request(server, "/api/preview", {"tab": 1, "target": "123", "tool": "claude"})[0] == 202
+    _wait_for_worker(server)
+    job = server.workspace.review_tabs()[0]
+    assert _request(server, "/api/start", {"tab": 1, "preview": job["preview"]})[0] == 202
+    _wait_for_worker(server)
+
+    job = _request(server, "/api/status")[1]["tabs"][0]
+    assert job["gate_heading"] == "Final challenge rejected this report"
+    assert job["report_rejected"] and job["resumable"]
+    opened = _request(server, "/api/open-report", {"run": job["run"], "embedded": True})[1]
+    report = _request(server, opened["url"], token=False)[1]
+    overview = report.split("<div class='overview'>", 1)[1].split("<details id='", 1)[0]
+    assert "This is not a decision about your code." in overview
+    assert "<strong>F2</strong> was confirmed" in overview
+    assert "Final challenge did not pass" not in overview
 
 
 def test_preview_estimates_only_comparable_uninterrupted_runs(server: ReviewServer) -> None:
@@ -1139,7 +1168,7 @@ def test_browser_follow_up_rechecks_findings_after_the_pr_moves(
     first = server.workspace.review_tabs()[0]["run"]
     status, unchanged = _request(server, f"/api/pr-status?run={first}")
     assert status == 200 and unchanged["moved"] is False, unchanged
-    assert _request(server, "/api/open-report", {"run": first})[1]["follow_up"] is True
+    assert _request(server, "/api/open-report", {"run": first})[1]["follow_up"] == "pr"
 
     # The author pushes a fix, so the reviewed head is no longer the PR's head.
     git("checkout", "-q", "feature", cwd=repo_with_branch)
@@ -1952,6 +1981,64 @@ def test_managed_target_preview(server: ReviewServer, repo_with_branch: Path, ki
     assert review.prepared.plan.post == "never"
     assert review.prepared.target.kind == ("local" if kind == "staged" else kind)
     assert not store.run_ids(repo_with_branch)
+
+
+def test_a_new_review_starts_with_local_changes_when_no_pull_request_can_load(
+    server: ReviewServer, repo_with_branch: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def default() -> str:
+        return str(_request(server, "/api/config")[1]["default_kind"])
+
+    monkeypatch.setattr(workspace.shutil, "which", lambda name: f"/bin/{name}")
+    assert default() == "pr"
+    (repo_with_branch / "app.py").write_text("changed = True\n")
+    assert default() == "local"
+    # A remote that is only a folder has no pull requests.
+    git("remote", "add", "origin", str(repo_with_branch), cwd=repo_with_branch)
+    assert default() == "local"
+    git("remote", "set-url", "origin", "https://github.com/acme/demo.git", cwd=repo_with_branch)
+    assert default() == "pr"
+    monkeypatch.setattr(workspace.shutil, "which", lambda name: None)
+    assert default() == "local"
+
+
+@pytest.mark.parametrize("kind", ["staged", "branch"])
+def test_a_local_review_can_be_rechecked_after_fixes(
+    server: ReviewServer, repo_with_branch: Path, kind: str
+) -> None:
+    source = git("show", "feature:app.py", cwd=repo_with_branch)
+    if kind == "staged":
+        (repo_with_branch / "app.py").write_text(source)
+        git("add", "app.py", cwd=repo_with_branch)
+    body = {"tab": 1, "target": "feature", "kind": kind, "recipe": "quick", "tool": "claude"}
+    assert _request(server, "/api/start", body)[0] == 202
+    _wait_for_worker(server)
+    job = server.workspace.review_tabs()[0]
+    assert job["status"] == "done", job
+    run_id = job["run"]
+    assert job["follow_up"] == "local"
+    assert _request(server, "/api/open-report", {"run": run_id})[1]["follow_up"] == "local"
+
+    status, follow = _request(server, "/api/follow-up", {"tab": 1, "run": run_id})
+    assert status == 202, follow
+    # Staged changes are often fixed in the working tree before they are staged again.
+    assert follow["options"]["kind"] == ("local" if kind == "staged" else kind)
+    assert follow["options"]["prior"] == run_id and follow["options"]["tool"] == "claude"
+    _wait_for_worker(server)
+    job = server.workspace.review_tabs()[0]
+    assert job["status"] == "ready", job
+    assert f"The changes are the same as in run {run_id}." in job["message"]
+    assert f"Checking against earlier run: #{run_id}" in job["plan"]
+
+    if kind == "staged":
+        (repo_with_branch / "app.py").write_text(source.replace("a / b", "a / (b or 1)"))
+        assert _request(server, "/api/follow-up", {"tab": 1, "run": run_id})[0] == 202
+        _wait_for_worker(server)
+        message = server.workspace.review_tabs()[0]["message"]
+        assert "every uncommitted change" in message
+    # An earlier local run cannot anchor a pull request review.
+    options = {"tab": 1, "target": "123", "tool": "claude", "prior": run_id}
+    assert _request(server, "/api/preview", options)[0] == 400
 
 
 def test_manual_resolution_revokes_approval_and_reopens(server: ReviewServer) -> None:

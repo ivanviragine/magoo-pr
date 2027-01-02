@@ -191,7 +191,7 @@ function requestRow(row, grouped) {
   edit.setAttribute("aria-label", "Edit personal tags for " + row.repository + "#" + row.number);
   edit.onclick = () => editTags(row);
   meta.append(edit);
-  const use = makeButton("Use PR", () => useRequestedPR(row.url));
+  const use = makeButton("Set up review", () => useRequestedPR(row.url));
   const light = makeButton("Ask Magoo", () => askMagoo.open({pr: row.url}));
   for (const button of [use, light]) {
     button.setAttribute("aria-label", button.textContent + " #" + row.number + " from " + row.repository);

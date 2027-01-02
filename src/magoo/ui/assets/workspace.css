@@ -125,9 +125,8 @@ a { color: var(--accent); text-underline-offset: .2em; }
 #app-nav {
   display: grid;
   gap: .2rem;
-  margin-top: auto;
-  padding-top: .7rem;
-  border-top: 1px solid var(--border);
+  padding-bottom: .7rem;
+  border-bottom: 1px solid var(--border);
 }
 #app-nav button, #new-tab { text-align: left; background: transparent; border-color: transparent; }
 .content {
@@ -278,7 +277,14 @@ input, textarea, button, select, .button-link {
 }
 input[type="checkbox"] { accent-color: var(--primary); }
 input::placeholder { color: var(--muted); }
-textarea { width: 100%; min-height: 5rem; resize: vertical; }
+textarea {
+  width: 100%;
+  min-height: 5rem;
+  /* Grow with the text so a draft can be read without scrolling inside the box. */
+  field-sizing: content;
+  max-height: 60vh;
+  resize: vertical;
+}
 textarea, pre, code { font-family: var(--mono); font-size: .86rem; font-weight: 400; }
 pre {
   margin: .35rem 0;

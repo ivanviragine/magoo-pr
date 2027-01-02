@@ -26,18 +26,18 @@
     <aside class="sidebar">
       <div class="brand"><img class="brand-mark" src="/magoo-logo.png" alt="" width="32" height="32"><strong>Magoo PR</strong></div>
       <span id="project" class="repo-context"></span>
-      <button id="ask-open" type="button" aria-haspopup="dialog" aria-controls="ask-panel" aria-keyshortcuts="Meta+k Control+k">Ask Magoo <kbd aria-hidden="true">⌘ K</kbd></button>
-      <button id="new-tab" type="button">+ New review</button>
-      <p class="side-label">Reviews</p>
-      <div id="review-tabs" role="group" aria-label="Reviews"></div>
       <nav id="app-nav" aria-label="Workspace">
         <button type="button" data-page="home">Home</button>
         <button type="button" data-page="runs">Runs</button>
         <button type="button" data-page="recipes">Recipes</button>
         <button type="button" data-page="lenses">Lenses</button>
       </nav>
+      <button id="ask-open" type="button" aria-haspopup="dialog" aria-controls="ask-panel" aria-keyshortcuts="Meta+k Control+k">Ask Magoo <kbd aria-hidden="true">⌘ K</kbd></button>
+      <button id="new-tab" type="button">+ New review</button>
+      <p class="side-label">Reviews</p>
+      <div id="review-tabs" role="group" aria-label="Reviews"></div>
     </aside>
-    <div class="content">
+    <main class="content">
     <div id="review-workspace" class="workspace">
       <div id="context-rail" class="page-toolbar">
         <div class="context-identity">
@@ -456,7 +456,7 @@
       </form>
     </section>
     <p id="startup" role="status">Connecting to Magoo…</p>
-    </div>
+    </main>
   </div>
   <p id="notice" role="status" hidden><span id="notice-text"></span> <button id="notice-close" type="button">Close</button></p>
   <template id="draft-assistant">
