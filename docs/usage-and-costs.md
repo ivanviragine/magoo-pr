@@ -12,6 +12,22 @@ role. It reports latency and provider-reported usage with per-metric
 coverage. New provider attempts also contribute usage metadata to
 `crossby stats --all-projects`.
 
+## Automatic cost coverage
+
+Run `magoo stats --insights` for a tool breakdown of Magoo attempts in local Crossby
+history, including older calls, failures and retries. Filter with
+`--project . --since 2027-01-01 --until 2027-02-01` (UTC, end exclusive).
+Use `--json` for method counts, sources, confidence and reasons for missing prices.
+This view excludes test projects by default. It cannot recover missing history
+from older journals. It can overlap saved reports. Do not add their totals.
+
+Provider prices, including zero, take priority. Remaining calls can use a
+saved subscription allocation, token-based API equivalent or historical
+median. API equivalents use standard text rates and do not indicate charges.
+Configure recurring shares and rate overrides once with
+[Crossby pricing](https://github.com/ivanviragine/crossby/blob/main/docs/usage-history.md#remember-prices-across-applications).
+Reads are offline and never change saved decisions or receipts.
+
 ## Costs and token counts in a report
 
 **Provider** marks reported invocation costs. **Calculated · history** marks an

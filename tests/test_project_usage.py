@@ -243,3 +243,44 @@ def test_insights_reconcile_direct_parent_and_exclude_discussion(repo, magoo_hom
     assert evidence(run, data)["insights_v1"] == stats
     first.plan.unlink()
     assert evidence(run, data)["insights_v1"]["material_changed"] is None
+
+
+def test_automatic_price_coverage_is_scoped_and_private(tmp_path, monkeypatch):
+    for name in ("XDG_STATE_HOME", "XDG_CONFIG_HOME", "LOCALAPPDATA"):
+        monkeypatch.setenv(name, str(tmp_path))
+    start = datetime(2026, 12, 5, tzinfo=UTC)
+    root = Path(tmp_path.anchor) / "usage-examples"
+    for index, (owner, cost) in enumerate([("magoo", None), ("magoo", 0), ("other", 123)]):
+        row = api.UsageAttempt(
+            attempt_id=f"private-{index}",
+            app=owner,
+            workflow="private-workflow",
+            tool="codex",
+            model="gpt-6.2-sol",
+            project=root,
+            started_at=start,
+            finished_at=start,
+            outcome="succeeded",
+            usage=api.RunUsage(
+                scope="invocation",
+                source="test",
+                input_tokens=1000000,
+                output_tokens=0,
+                reported_cost_usd=cost,
+            ),
+        )
+        assert api.record_usage_attempt(row)
+    runner = CliRunner()
+    args = ["stats", "--insights"]
+    result = runner.invoke(app, [*args, "--json"])
+    assert result.exit_code == 0, result.output
+    assert "private-" not in result.stdout and "price_url" not in result.stdout
+    [group] = json.loads(result.stdout)["groups"]
+    assert group["coverage"]["counts"] == dict(provider=1, calculated=1, unknown=0)
+    assert group["coverage"]["percentages"]["calculated"] == 50
+    assert float(group["cost_sources"]["calculated_api"]) == 2
+    assert float(group["cost_sources"]["provider"]) == 0
+    assert "API equivalent" in runner.invoke(app, args).output
+    filtered = runner.invoke(app, [*args, "--since", "2027-01-01", "--json"])
+    assert not json.loads(filtered.stdout)["groups"]
+    assert runner.invoke(app, [*args, "--since", "bad"]).exit_code != 0
